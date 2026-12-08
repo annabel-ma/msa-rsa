@@ -1,0 +1,156 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpe645q3qn.wppl:104
+
+103|         var goal_vs = ['honest', 'nice', 'mean']
+104|         var goal = categorical(goal_ps, goal_vs)
+     -------------------^
+105|         var probs = map(function(word) {
+*/
+<START_WEBPPL_MODEL>
+// Helper: maps each utterance word to its canonical target heart level (1-5 scale)
+var word_target_hearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var targets = [1, 2, 3, 4, 5]
+    return targets[words.indexOf(word)]
+}
+
+// Computes probability of saying a given word under a given goal,
+// given the speaker's true hearts rating (1-5).
+// Under honesty: Gaussian centered at true hearts.
+// Under niceness: Gaussian centered at 5 (inflate to make listener feel good).
+// Under meanness: Gaussian centered at 1 (deflate to make listener feel bad).
+var p_word_given_goal = function(hearts, word, goal) {
+    var target = word_target_hearts(word)
+    var center = goal === 'honest' ? hearts : goal === 'nice' ? 5 : 1
+    // Tightness parameter: how sharply the goal constrains word choice
+    var sigma_sq = 0.5
+    return Math.exp(-Math.pow(target - center, 2) / sigma_sq)
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Nathan has an internal feeling about the recital on a 1-to-5 heart scale.
+    // Prior: uniform over possible heart ratings.
+    var nathan_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Nathan has three internal motivational goals whose relative strengths
+    // determine what he says. Each strength is drawn from Beta(2,2),
+    // a symmetric prior centered at 0.5.
+    var nathan_honesty = mem(function() {
+        return Beta({a: 2, b: 2})
+    })
+    var nathan_niceness = mem(function() {
+        return Beta({a: 2, b: 2})
+    })
+    var nathan_meanness = mem(function() {
+        return Beta({a: 2, b: 2})
+    })
+
+    // Normalize the three goal strengths into a probability distribution over goals.
+    var goal_weights = function() {
+        var h = nathan_honesty()
+        var n = nathan_niceness()
+        var m = nathan_meanness()
+        var total = h + n + m
+        return {
+            honest: h / total,
+            nice: n / total,
+            mean: m / total
+        }
+    }
+
+    // The set of available words Nathan could say.
+    var all_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Nathan draws a goal according to goal weights, then picks a word
+    // according to the likelihood of that word under the chosen goal.
+    var nathan_said = mem(function() {
+        var weights = goal_weights()
+        var goal_ps = [weights.honest, weights.nice, weights.mean]
+        var goal_vs = ['honest', 'nice', 'mean']
+        var goal = categorical(goal_ps, goal_vs)
+        var probs = map(function(word) {
+            return p_word_given_goal(nathan_hearts(), word, goal)
+        }, all_words)
+        var total_prob = sum(probs)
+        var normalized_probs = map(function(p) { return p / total_prob }, probs)
+        return categorical(normalized_probs, all_words)
+    })
+
+    // CONDITIONS
+    // Nathan actually felt that Patrick's recital performance deserved 5 out of 5 hearts.
+    condition(nathan_hearts() == 5)
+    // "Your recital performance was terrible," Nathan said to Patrick.
+    observe(nathan_said(), 'terrible')
+
+    // QUERIES
+    // Query 1: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    // For each query, we re-run inference over the goal that drove the utterance,
+    // using the known hearts=5 and the observed word 'terrible'.
+    // We enumerate over discrete goal values and factor in the marginal likelihood
+    // of observing 'terrible' under each goal, weighted by the prior over goal strengths.
+    return {
+        query1: Infer({method: 'enumerate', model: function() {
+            var nathan_honesty_q = Beta({a: 2, b: 2})
+            var nathan_niceness_q = Beta({a: 2, b: 2})
+            var nathan_meanness_q = Beta({a: 2, b: 2})
+            var total = nathan_honesty_q + nathan_niceness_q + nathan_meanness_q
+            var p_honest = nathan_honesty_q / total
+            var p_nice = nathan_niceness_q / total
+            var p_mean = nathan_meanness_q / total
+            var nathan_hearts_q = 5
+            var p_terrible_given_honest = p_word_given_goal(nathan_hearts_q, 'terrible', 'honest')
+            var p_terrible_given_nice = p_word_given_goal(nathan_hearts_q, 'terrible', 'nice')
+            var p_terrible_given_mean = p_word_given_goal(nathan_hearts_q, 'terrible', 'mean')
+            factor(p_honest * p_terrible_given_honest + p_nice * p_terrible_given_nice + p_mean * p_terrible_given_mean)
+            return 'honest'
+        }}) == 'honest',
+        query2: Infer({method: 'enumerate', model: function() {
+            var nathan_honesty_q = Beta({a: 2, b: 2})
+            var nathan_niceness_q = Beta({a: 2, b: 2})
+            var nathan_meanness_q = Beta({a: 2, b: 2})
+            var total = nathan_honesty_q + nathan_niceness_q + nathan_meanness_q
+            var p_honest = nathan_honesty_q / total
+            var p_nice = nathan_niceness_q / total
+            var p_mean = nathan_meanness_q / total
+            var nathan_hearts_q = 5
+            var p_terrible_given_honest = p_word_given_goal(nathan_hearts_q, 'terrible', 'honest')
+            var p_terrible_given_nice = p_word_given_goal(nathan_hearts_q, 'terrible', 'nice')
+            var p_terrible_given_mean = p_word_given_goal(nathan_hearts_q, 'terrible', 'mean')
+            factor(p_honest * p_terrible_given_honest + p_nice * p_terrible_given_nice + p_mean * p_terrible_given_mean)
+            return 'nice'
+        }}) == 'nice',
+        query3: Infer({method: 'enumerate', model: function() {
+            var nathan_honesty_q = Beta({a: 2, b: 2})
+            var nathan_niceness_q = Beta({a: 2, b: 2})
+            var nathan_meanness_q = Beta({a: 2, b: 2})
+            var total = nathan_honesty_q + nathan_niceness_q + nathan_meanness_q
+            var p_honest = nathan_honesty_q / total
+            var p_nice = nathan_niceness_q / total
+            var p_mean = nathan_meanness_q / total
+            var nathan_hearts_q = 5
+            var p_terrible_given_honest = p_word_given_goal(nathan_hearts_q, 'terrible', 'honest')
+            var p_terrible_given_nice = p_word_given_goal(nathan_hearts_q, 'terrible', 'nice')
+            var p_terrible_given_mean = p_word_given_goal(nathan_hearts_q, 'terrible', 'mean')
+            factor(p_honest * p_terrible_given_honest + p_nice * p_terrible_given_nice + p_mean * p_terrible_given_mean)
+            return 'mean'
+        }}) == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

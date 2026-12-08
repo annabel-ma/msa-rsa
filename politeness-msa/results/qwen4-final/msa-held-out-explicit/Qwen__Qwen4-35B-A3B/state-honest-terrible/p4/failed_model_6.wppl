@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpbtl1mzq_.wppl:104
+
+103|     // "Your poem was terrible," Kelly said to Justine.
+104|     observe(kelly_said(), 'terrible')
+     ----^
+105|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Kelly's true feeling about the poem on a scale from 1 heart (worst) to 5 hearts (best).
+    var kelly_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for honesty, niceness, and meanness, drawn independently per person/situation.
+    // Using exponential distribution with rate 1 (mean ~1).
+    var honesty_weight = mem(function(person) {
+        return exponential(1)
+    })
+
+    var niceness_weight = mem(function(person) {
+        return exponential(1)
+    })
+
+    var meanness_weight = mem(function(person) {
+        return exponential(1)
+    })
+
+    // Whether someone wanted to be honest: their honesty weight exceeds both other goal weights.
+    var wanted_to_be_honest = function(person) {
+        return honesty_weight(person) > niceness_weight(person) &&
+               honesty_weight(person) > meanness_weight(person)
+    }
+
+    // The five words Kelly could use to describe the poem.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Helper to compute unnormalized log-probability for each word given hearts and weights.
+    // Honesty pushes toward words matching her true hearts; niceness inflates; meanness deflates.
+    var word_log_probs = function(hearts, hw, nw, mw) {
+        return map(function(word) {
+            var h = literal_meaning({word: word, hearts: hearts})
+            var inflated = literal_meaning({word: word, hearts: Math.min(hearts + 2, 5)})
+            var deflated = literal_meaning({word: word, hearts: Math.max(hearts - 2, 1)})
+            return hw * h + nw * inflated + mw * deflated
+        }, words)
+    }
+
+    // Kelly's distribution over what she would say, given her true feeling and goal weights.
+    // Returns a distribution object (not a sampled value) so that observe/dist.score works.
+    var kelly_said = function() {
+        var hearts = kelly_hearts('kelly')
+        var hw = honesty_weight('kelly')
+        var nw = niceness_weight('kelly')
+        var mw = meanness_weight('kelly')
+        var logPs = word_log_probs(hearts, hw, nw, mw)
+
+        // Normalize log probabilities to get probabilities
+        var max_logP = Math.max.apply(null, logPs)
+        var probs = map(function(logP) { return Math.exp(logP - max_logP) }, logPs)
+        var sum_probs = sum(probs)
+        var normalized_probs = map(function(p) { return p / sum_probs }, probs)
+
+        return categorical(normalized_probs, words)
+    }
+
+    // CONDITIONS
+    // Kelly wanted to be honest.
+    condition(wanted_to_be_honest('kelly'))
+
+    // "Your poem was terrible," Kelly said to Justine.
+    observe(kelly_said(), 'terrible')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt about Justine's poem?
+    return {
+        query1: kelly_hearts('kelly')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

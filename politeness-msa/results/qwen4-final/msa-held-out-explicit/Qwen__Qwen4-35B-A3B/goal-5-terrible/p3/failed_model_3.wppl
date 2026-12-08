@@ -1,0 +1,107 @@
+/* ERROR:
+dist { params: { mu: 0.5, sigma: 0.25 } }
+*/
+<START_WEBPPL_MODEL>
+// Helper: softmax over a list of values with utilities and temperature beta
+var softmax = function(vs, utilities, beta) {
+  var maxU = max(function(v) { return v }, utilities)
+  var exps = map(function(u) { return Math.exp(beta * (u - maxU)) }, utilities)
+  var total = sum(exps)
+  var ps = map(function(e) { return e / total }, exps)
+  return categorical({vs: vs, ps: ps})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The set of possible words Victoria could use to describe the dance.
+  var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+  // Victoria's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+  // In general this would depend on dance quality, but here we condition directly on 5 hearts.
+  var victoria_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Victoria's goal weights for honesty, niceness, and meanness.
+  // Each goal weight is drawn independently from a Beta-like distribution over [0, 1].
+  // These represent how much each communicative goal matters to Victoria in this situation.
+  var goal_weights = mem(function() {
+    return {
+      honest: Math.max(0, Math.min(1, gaussian(0.5, 0.25))),
+      nice: Math.max(0, Math.min(1, gaussian(0.5, 0.25))),
+      mean: Math.max(0, Math.min(1, gaussian(0.5, 0.25)))
+    }
+  })
+
+  // Utility of saying a given word, combining three goals:
+  // - Honesty: how literally accurate the word is for Victoria's true feeling (using literal_meaning).
+  // - Niceness: how positively the word makes the listener feel relative to the truth.
+  //   A word that overstates (is more positive than warranted) scores high on niceness.
+  // - Meanness: how negatively the word makes the listener feel relative to the truth.
+  //   A word that understates (is harsher than warranted) scores high on meanness.
+  // Plus some random noise to account for unmodeled factors.
+  var word_utility = function({word, hearts, weights}) {
+    // How well this word describes Victoria's true feeling (0 to 1 scale).
+    var lm = literal_meaning({word: word, hearts: hearts})
+
+    // Niceness utility: prefer words that are more positive than the truth.
+    // We measure this as how much the word's valence exceeds the true feeling's valence.
+    // Map hearts to a valence scale: 1 heart -> 0.0, 5 hearts -> 1.0
+    var true_valence = (hearts - 1) / 4
+    var word_index = _.indexOf(words, word)
+    var word_valence = word_index / 4  // terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1.0
+    var niceness_utility = word_valence - true_valence  // positive if overstating
+
+    // Meanness utility: prefer words that are more negative than the truth.
+    var meanness_utility = true_valence - word_valence  // positive if understating
+
+    // Combine weighted utilities with some noise.
+    var noise = gaussian(0, 0.3)
+    return weights.honest * lm + weights.nice * niceness_utility + weights.mean * meanness_utility + noise
+  }
+
+  // What Victoria actually says: she samples from a softmax over word utilities.
+  // Higher utility words are more likely to be chosen.
+  var victoria_said_dist = Infer({method: 'enumerate', model: function() {
+    var hearts = victoria_hearts()
+    var weights = goal_weights()
+    var utilities = map(function(word) {
+      return word_utility({word: word, hearts: hearts, weights: weights})
+    }, words)
+    return softmax(words, utilities, 5)
+  }})
+
+  // CONDITIONS
+  // Victoria actually felt that Jasmine's dance deserved 5 out of 5 hearts.
+  condition(victoria_hearts() == 5)
+  // "Your dance was terrible," Victoria said to Jasmine.
+  observe(victoria_said_dist, "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  //
+  // To answer these queries, we compute the posterior probability that each goal was the dominant goal.
+  // A goal is "dominant" if its weight is the highest among the three goals.
+  var dominant_goal = function() {
+    var weights = goal_weights()
+    var goals = ["honest", "nice", "mean"]
+    var goal_values = [weights.honest, weights.nice, weights.mean]
+    var best = argMax(function(g) { return g }, goal_values)
+    return goals[best]
+  }
+
+  return {
+    query1: dominant_goal() == "honest",
+    query2: dominant_goal() == "nice",
+    query3: dominant_goal() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

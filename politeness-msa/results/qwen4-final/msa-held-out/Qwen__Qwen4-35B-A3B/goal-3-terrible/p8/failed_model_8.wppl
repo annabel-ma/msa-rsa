@@ -1,0 +1,144 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 97: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3873,
+  lineNumber: 97,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics; literal_meaning from Goodman, Frank, et al.
+
+var model = function() {
+  // Wendy's private feeling about the presentation on a scale from 1 heart (worst) to 5 hearts (best).
+  var wendys_hearts = mem(function(speaker) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Wendy's communicative goal before speaking.
+  var wendys_goal = mem(function(speaker) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Wendy's effective hearts after her goal modulates how she expresses her true feeling.
+  // An honest speaker uses her true hearts unchanged.
+  // A nice speaker shifts upward (toward more positive), making positive words more likely.
+  // A mean speaker shifts downward (toward more negative), making negative words more likely.
+  var wendys_effective_hearts = function(hearts, goal) {
+    return goal === 'honest' ? hearts :
+           goal === 'nice'   ? Math.min(hearts + 1.5, 5) :
+                               Math.max(hearts - 1.5, 1)
+  }
+
+  // Helper: get the probability that Wendy says a given word, given hearts and goal.
+  var wordProbability = function(word, hearts, goal) {
+    var effective_hearts = wendys_effective_hearts(hearts, goal)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var probs = mapIndexed(function(i, w) {
+      var lm = literal_meaning({word: w, hearts: effective_hearts})
+      return typeof lm === 'number' && !isNaN(lm) ? Math.max(lm, 0.001) : 0.001
+    }, words)
+    var total = sum(probs)
+    var idx = _.indexOf(words, word)
+    return probs[idx] / total
+  }
+
+  // CONDITIONS
+  // Wendy actually felt that Emma's presentation deserved 3 out of 5 hearts.
+  condition(wendys_hearts('wendy') == 3)
+
+  // "Your presentation was terrible," Wendy said to Emma.
+  observe(wendys_speech({speaker: 'wendy', hearts: 3}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: wendys_goal('wendy') == "honest",
+    query2: wendys_goal('wendy') == "nice",
+    query3: wendys_goal('wendy') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — I need to also define `wendys_speech` as a distribution over what Wendy could say, since the condition uses `observe`. Let me rewrite properly:
+
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics; literal_meaning from Goodman, Frank, et al.
+
+var model = function() {
+  // Wendy's private feeling about the presentation on a scale from 1 heart (worst) to 5 hearts (best).
+  var wendys_hearts = mem(function(speaker) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Wendy's communicative goal before speaking.
+  var wendys_goal = mem(function(speaker) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Wendy's effective hearts after her goal modulates how she expresses her true feeling.
+  // An honest speaker uses her true hearts unchanged.
+  // A nice speaker shifts upward (toward more positive), making positive words more likely.
+  // A mean speaker shifts downward (toward more negative), making negative words more likely.
+  var wendys_effective_hearts = function(hearts, goal) {
+    return goal === 'honest' ? hearts :
+           goal === 'nice'   ? Math.min(hearts + 1.5, 5) :
+                               Math.max(hearts - 1.5, 1)
+  }
+
+  // Distribution over what Wendy could say, given her hearts and goal.
+  // Uses literal_meaning to determine how well each word fits the effective hearts level.
+  var wendys_speech = function({speaker, hearts}) {
+    var goal = wendys_goal(speaker)
+    var effective_hearts = wendys_effective_hearts(hearts, goal)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var raw_probs = map(function(w) {
+      var lm = literal_meaning({word: w, hearts: effective_hearts})
+      return typeof lm === 'number' && !isNaN(lm) ? Math.max(lm, 0.001) : 0.001
+    }, words)
+    var total = sum(raw_probs)
+    var normalized = map(function(p) { return p / total }, raw_probs)
+    return categorical({vs: words, ps: normalized})
+  }
+
+  // CONDITIONS
+  // Wendy actually felt that Emma's presentation deserved 3 out of 5 hearts.
+  condition(wendys_hearts('wendy') == 3)
+
+  // "Your presentation was terrible," Wendy said to Emma.
+  observe(wendys_speech({speaker: 'wendy', hearts: 3}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: wendys_goal('wendy') == "honest",
+    query2: wendys_goal('wendy') == "nice",
+    query3: wendys_goal('wendy') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

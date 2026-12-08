@@ -1,0 +1,113 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// The five possible utterances Victoria could use.
+var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+// Given Victoria's true hearts and her communicative goal, compute the distribution over what she says.
+// An honest speaker picks proportional to literal meaning of each word for her true feeling.
+// A nice speaker inflates the perceived hearts upward (toward 5), shifting toward positive words.
+// A mean speaker deflates the perceived hearts downward (toward 1), shifting toward negative words.
+var victoria_utterance_distribution = function({hearts, goal}) {
+  // Adjusted hearts depending on goal:
+  // Honest: uses true hearts. Nice: shifts up by 2 hearts (capped at 5). Mean: shifts down by 2 hearts (floored at 1).
+  var adjusted_hearts = goal == "nice" ? Math.min(hearts + 2, 5) :
+                        goal == "mean" ? Math.max(hearts - 2, 1) :
+                        hearts
+
+  // Compute how well each word describes the adjusted feeling.
+  var ps = map(function(word) {
+    return literal_meaning({word: word, hearts: adjusted_hearts})
+  }, words)
+
+  // Normalize to ensure valid probabilities.
+  var total = sum(ps)
+  var normalized_ps = map(function(p) { return p / total }, ps)
+
+  // Return a categorical distribution over words.
+  return categorical({vs: words, ps: normalized_ps})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Victoria watched Jasmine's tap dance performance and formed a private feeling about it.
+  // Her feeling is captured as a number of hearts from 1 (worst) to 5 (best).
+  var victoria_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Victoria has a communicative goal that shapes what she says.
+  // Each goal is equally likely a priori.
+  var victoria_goal = mem(function() {
+    return uniformDraw(["honest", "nice", "mean"])
+  })
+
+  // Define victoria_says as a function that returns a distribution over words,
+  // given the sampled hearts and goal. Wrapped in Infer to produce a proper distribution.
+  var victoria_says = function() {
+    return Infer({method: 'enumerate', model: function() {
+      return victoria_utterance_distribution({hearts: victoria_hearts(), goal: victoria_goal()})
+    }})
+  }
+
+  // CONDITIONS
+  // Victoria actually felt that Jasmine's dance deserved 2 out of 5 hearts.
+  condition(victoria_hearts() == 2)
+  // "Your dance was good," Victoria said to Jasmine.
+  observe(victoria_says(), "good")
+
+  // QUERIES
+  // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: victoria_goal() == "honest",
+    query2: victoria_goal() == "nice",
+    query3: victoria_goal() == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

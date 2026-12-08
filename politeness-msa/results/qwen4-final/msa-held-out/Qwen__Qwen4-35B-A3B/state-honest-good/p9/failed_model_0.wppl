@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpzw6uonbm.wppl:98
+
+97|     // "Your cake was good," Justine said to Kelly.
+98|     observe(justine_said(), "good");
+    ----^
+99|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Cake quality varies widely for home-baked cakes due to ingredient freshness, baking time, recipe execution, etc.
+    // Prior over cake quality on a 0-1 scale, centered around moderate since outcomes vary widely.
+    var cake_quality = mem(function() {
+        return gaussian(0.5, 0.2);
+    });
+
+    // Justine's actual felt hearts (1=worst to 5=best) depends on the cake quality, with some personal variation in perception.
+    var justine_felt_hearts = mem(function() {
+        var q = cake_quality();
+        // Map cake quality [0,1] to hearts [1,5], then add perceptual noise
+        var base_hearts = 1 + q * 4;
+        return Math.max(1, Math.min(5, gaussian(base_hearts, 0.5)));
+    });
+
+    // Whether a person wants to be honest (communicate truthfully vs. sugarcoat or downplay).
+    var honest = function(person) {
+        return flip(0.8); // Most people generally want to be honest
+    };
+
+    // The set of possible utterances Justine could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+    // How Justine chooses what to say, depending on her felt hearts and whether she is honest.
+    // An honest speaker picks the word whose literal meaning best matches her feeling, with some noise.
+    // A less honest speaker may shift upward (to be nicer) or downward.
+    var justine_said = mem(function() {
+        var hearts = justine_felt_hearts();
+        var is_honest = honest('justine');
+
+        // Compute how well each word describes Justine's actual feeling using literal_meaning
+        var word_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: hearts});
+        }, utterances);
+
+        if (is_honest) {
+            // Honest speaker: choose word proportional to how well it matches her feeling
+            // Add small uniform component to allow occasional noise
+            var noisy_scores = map(function(s) { return s + 0.05; }, word_scores);
+            return categorical(noisy_scores, utterances);
+        } else {
+            // Dishonest speaker: shift toward more positive words (be nicer)
+            // Use a shifted version of the feeling (pretend it was better than it was)
+            var shifted_hearts = Math.min(5, hearts + 1.0);
+            var shifted_scores = map(function(word) {
+                return literal_meaning({word: word, hearts: shifted_hearts}) + 0.05;
+            }, utterances);
+            return categorical(shifted_scores, utterances);
+        }
+    });
+
+    // CONDITIONS
+    // Justine wanted to be honest.
+    condition(honest('justine'));
+
+    // "Your cake was good," Justine said to Kelly.
+    observe(justine_said(), "good");
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Justine actually felt about Kelly's cake?
+    return {
+        query1: justine_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

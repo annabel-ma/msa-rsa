@@ -1,0 +1,107 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 121: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4039,
+  lineNumber: 121,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Diana's communicative goal inference given her felt hearts and her utterance.
+
+var diana_hearts = cache(function(person) {
+  // The dance has an intrinsic quality on a 1-5 heart scale.
+  var dance_quality = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Diana's genuine feeling is influenced by the dance quality but may vary with personal taste.
+  var heart_shift = mem(function() {
+    return uniformDraw([-1, 0, 1])
+  })
+
+  return Math.max(1, Math.min(5, dance_quality() + heart_shift))
+})
+
+var diana_goal_prior = function() {
+  // Most speakers aim to be honest; fewer aim to be nice or mean.
+  return categorical({
+    vs: ['honest', 'nice', 'mean'],
+    ps: [0.7, 0.2, 0.1]
+  })
+}
+
+var diana_goal = mem(function() {
+  return diana_goal_prior()
+})
+
+var diana_said = mem(function() {
+  // Given her true feeling and goal, choose an utterance.
+  var hearts = diana_hearts('diana')
+  var goal = diana_goal()
+
+  if (goal == 'honest') {
+    // An honest speaker maps their feeling to the most appropriate word.
+    // Add a small baseline probability so every word remains possible.
+    var utterance_probs_with_baseline = map(function(word) {
+      return 0.01 + literal_meaning({word: word, hearts: hearts})
+    }, ['terrible', 'bad', 'okay', 'good', 'amazing'])
+
+    return categorical({
+      vs: ['terrible', 'bad', 'okay', 'good', 'amazing'],
+      ps: normalize(utterance_probs_with_baseline)
+    })
+  } else if (goal == 'nice') {
+    // A nice speaker biases toward positive words regardless of true feeling.
+    return categorical({
+      vs: ['terrible', 'bad', 'okay', 'good', 'amazing'],
+      ps: [0.01, 0.04, 0.15, 0.4, 0.4]
+    })
+  } else {
+    // A mean speaker biases toward negative words regardless of true feeling.
+    return categorical({
+      vs: ['terrible', 'bad', 'okay', 'good', 'amazing'],
+      ps: [0.4, 0.4, 0.15, 0.04, 0.01]
+    })
+  }
+})
+
+var model = function() {
+  // CONDITIONS
+  // Diana actually felt that Ann's dance deserved 4 out of 5 hearts.
+  condition(diana_hearts('diana') == 4)
+  // "Your dance was terrible," Diana said to Ann.
+  observe(diana_said(), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: diana_goal() == 'honest',
+    query2: diana_goal() == 'nice',
+    query3: diana_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+The fix: `diana_said` was defined as a plain value (the result of calling `mem(...)`) rather than as a distribution. When used in `observe(diana_said, "terrible")`, WebPPL couldn't properly evaluate it as a stochastic function. Changed it to `observe(diana_said(), "terrible")` — calling it as a function so the distribution is properly generated within the model context.
+<END_WEBPPL_MODEL>

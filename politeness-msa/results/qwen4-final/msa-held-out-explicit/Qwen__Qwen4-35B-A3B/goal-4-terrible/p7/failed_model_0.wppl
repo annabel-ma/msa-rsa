@@ -1,0 +1,133 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmppy49cxoo.wppl:140
+
+139|     // "Your app was terrible," Nathan said to Patrick.
+140|     observe(nathan_says(), "terrible")
+     ----^
+141|
+*/
+<START_WEBPPL_MODEL>
+// Model of Nathan's communication about Patrick's app, using the RSA-style framework
+// with competing goals: honesty, niceness, and meanness.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Nathan could use, ordered from most negative to most positive.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Each word maps to a typical heart rating (1-5) that it conveys.
+    var implied_hearts = function(word) {
+        return word === 'terrible' ? 1 :
+               word === 'bad'      ? 2 :
+               word === 'okay'     ? 3 :
+               word === 'good'     ? 4 :
+                                     5
+    }
+
+    // Nathan's actual feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: uniform over 1-5 since Patrick had no idea what people thought.
+    var nathan_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for each of the three goals. These vary from person to person
+    // and situation to situation. We draw them from a Dirichlet-like distribution
+    // (uniform prior over the simplex), giving each goal an equal chance of being dominant.
+    var goal_weights = mem(function() {
+        // Draw from a symmetric Dirichlet(1,1,1) which is equivalent to normalizing
+        // three exponential draws, or equivalently sampling uniformly from the simplex.
+        var raw = mapN(function(x) { return -Math.log(uniform(0, 1)) }, 3)
+        var total = sum(raw)
+        return {
+            honest: raw[0] / total,
+            nice:   raw[1] / total,
+            mean:   raw[2] / total
+        }
+    })
+
+    // The dominant goal is the one with the highest weight.
+    var nathan_goal = mem(function() {
+        var weights = goal_weights()
+        var goals = ['honest', 'nice', 'mean']
+        var wts = [weights.honest, weights.nice, weights.mean]
+        return argMax(function(i) { return i }, wts) === 0 ? 'honest' :
+               argMax(function(i) { return i }, wts) === 1 ? 'nice' :
+                                                             'mean'
+    })
+
+    // Utility of saying each word under the HONESTY goal: how literally accurate
+    // the word is for the true feeling. Uses the empirically measured literal_meaning function.
+    var honest_utility = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Utility of saying each word under the NICENESS goal: how much the word inflates
+    // beyond the truth, making the listener feel better than reality warrants.
+    // If the word implies higher hearts than the truth, it's nice; if lower, it's not nice.
+    var nice_utility = function(word, hearts) {
+        var implied = implied_hearts(word)
+        // Positive when the word overstates quality (nice), negative when it understates.
+        return Math.max(0, implied - hearts) / 4
+    }
+
+    // Utility of saying each word under the MEANNESS goal: how much the word deflates
+    // below the truth, making the listener feel worse than reality warrants.
+    // If the word implies lower hearts than the truth, it's mean; if higher, it's not mean.
+    var mean_utility = function(word, hearts) {
+        var implied = implied_hearts(word)
+        // Positive when the word understates quality (mean), negative when it overstates.
+        return Math.max(0, hearts - implied) / 4
+    }
+
+    // Combined score for saying a given word, blending the three utilities by goal weights.
+    // A temperature parameter controls noise in the speaker's word choice.
+    var combined_word_score = function(word, hearts, weights) {
+        var h_u = honest_utility(word, hearts)
+        var n_u = nice_utility(word, hearts)
+        var m_u = mean_utility(word, hearts)
+        return weights.honest * h_u + weights.nice * n_u + weights.mean * m_u
+    }
+
+    // Temperature parameter for softmax (lower = more deterministic, higher = more noisy).
+    var temperature = 0.5
+
+    // Nathan's utterance: choose a word via softmax over combined scores.
+    var nathan_says = mem(function() {
+        var hearts = nathan_hearts()
+        var weights = goal_weights()
+        var scores = map(function(w) {
+            return combined_word_score(w, hearts, weights) / temperature
+        }, words)
+        return categorical({vs: words, ps: scores})
+    })
+
+    // CONDITIONS
+    // Nathan actually felt that Patrick's app deserved 4 out of 5 hearts.
+    condition(nathan_hearts() == 4)
+    // "Your app was terrible," Nathan said to Patrick.
+    observe(nathan_says(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: nathan_goal() == "honest",
+        query2: nathan_goal() == "nice",
+        query3: nathan_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

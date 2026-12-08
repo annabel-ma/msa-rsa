@@ -1,0 +1,117 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 131: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4588,
+  lineNumber: 131,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: utterance options with their associated heart values for literal_meaning
+var utteranceOptions = [
+  {word: 'terrible', hearts: 1},
+  {word: 'bad',      hearts: 2},
+  {word: 'okay',     hearts: 3},
+  {word: 'good',     hearts: 4},
+  {word: 'amazing',  hearts: 5}
+]
+
+var utteranceWords = map(function(opt) { return opt.word }, utteranceOptions)
+
+// Prior over Steven's true feeling (1–5 hearts, uniform before any information)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over Steven's communicative goal
+var goalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Pragmatic speaker model: Steven chooses an utterance based on his true feeling and goal.
+// Returns unnormalized log-probabilities for each word given hearts and goal.
+var said_given_goal_logps = cache(function(hearts, goal) {
+  // Determine the target heart level Steven wants to convey based on his goal
+  var targetHearts = goal === 'honest' ? hearts :
+                     goal === 'nice'   ? Math.min(5, hearts + 2) :
+                                         Math.max(1, hearts - 2)
+
+  // For each utterance option, compute how well it matches the target feeling
+  // Use exp of literal_meaning * temperature to get strictly positive probabilities
+  return map(function(opt) {
+    return literal_meaning({word: opt.word, hearts: targetHearts}) * 5
+  }, utteranceOptions)
+})
+
+// Full speaker model: marginalizes over goals weighted by goal prior.
+// Takes {speaker, hearts} and returns a distribution over utterances.
+var said = cache(function(args) {
+  var h = args.hearts
+  var goalList = ['honest', 'nice', 'mean']
+  var goalPs = [1/3, 1/3, 1/3]
+
+  // Build all (goal, word) pairs as flat lists
+  var vs = []
+  var logPs = []
+  mapIndexed(function(gi, g) {
+    var wordLogPs = said_given_goal_logps(h, g)
+    mapIndexed(function(wi, w) {
+      vs.push(w)
+      logPs.push(wordLogPs[wi] + Math.log(goalPs[gi]))
+    }, utteranceWords)
+  }, goalList)
+
+  // Normalize log-probs into probabilities
+  var maxLogP = max(logPs)
+  var expShifted = map(function(p) { return Math.exp(p - maxLogP) }, logPs)
+  var total = sum(expShifted)
+  var probs = map(function(e) { return e / total }, expShifted)
+
+  return categorical({vs: vs, ps: probs})
+})
+
+var model = function() {
+  // Steven's true feeling about the song
+  var steven_hearts = heartsPrior()
+
+  // Steven's communicative goal
+  var goal = goalPrior()
+
+  // CONDITIONS
+  // Steven actually felt that Zack's song deserved 1 out of 5 hearts.
+  condition(steven_hearts == 1)
+  // "Your song was amazing," Steven said to Zack.
+  observe(said({speaker: 'steven', hearts: steven_hearts}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fix:** Replaced `said_given_goal` (which returned a `categorical` distribution whose `.score()` method wasn't available) with `said_given_goal_logps`, which returns raw log-probability values directly. The `said` function then combines these with goal priors using simple arithmetic (`+ Math.log(goalPs[gi])`) and normalizes manually via softmax — no calls to `.score()` anywhere.
+<END_WEBPPL_MODEL>

@@ -1,0 +1,87 @@
+<START_WEBPPL_MODEL>
+// Model of Ed's utterance about Peter's dance using a pragmatic speaker framework.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The set of possible words Ed could use, ordered from worst to best.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // The set of possible heart levels (1 = worst, 5 = best).
+  var heart_levels = [1, 2, 3, 4, 5]
+
+  // The dominant goal is drawn uniformly over honest, nice, and mean.
+  // In reality, goal weights vary by person and situation, but we
+  // simplify by sampling the dominant goal directly.
+  var dominant_goal = mem(function(person) {
+    uniformDraw(['honest', 'nice', 'mean'])
+  })
+
+  // Ed's internal feeling about the dance, on a scale of 1-5 hearts.
+  var hearts_earned = mem(function(person) {
+    // Prior over how many hearts someone might feel a performance deserves.
+    // Uniform over 1-5 as a neutral prior.
+    uniformDraw(heart_levels)
+  })
+
+  // Given a word and a heart level, compute how well the word matches the feeling.
+  // Uses the provided literal_meaning helper.
+  var wordFit = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // Given Ed's true feeling (hearts) and his dominant goal, choose a word.
+  // - Honest: picks the word whose literal meaning best matches the true hearts.
+  // - Nice: shifts toward a better-sounding word (adds bonus for higher-rated words).
+  // - Mean: shifts toward a worse-sounding word (adds bonus for lower-rated words).
+  var word_from_hearts_and_goal = function(hearts, goal) {
+    // For each candidate word, compute a utility score.
+    var utilities = mapIndexed(function(i, word) {
+      var fit = wordFit(word, hearts)
+      var word_center = i + 1 // word index 0..4 maps to center 1..5
+      // Use ternary instead of if/else for WebPPL compatibility
+      var bonus = goal === 'honest' ? 0 :
+                  goal === 'nice' ? Math.max(0, (word_center - hearts)) * 0.3 :
+                                    Math.max(0, (hearts - word_center)) * 0.3
+      return fit + bonus
+    }, words)
+
+    // Sample a word using softmax over utilities.
+    var max_util = max(function(w) { return w }, utilities)
+    var probs_raw = map(function(u) { return Math.exp(u - max_util) }, utilities)
+    var sum_probs = sum(probs_raw)
+    var probs = map(function(p) { return p / sum_probs }, probs_raw)
+    return categorical({vs: words, ps: probs})
+  }
+
+  // What Ed actually said to Peter, given his feeling and goal.
+  // Wrapped in Infer so that observe() can call .score() on the result.
+  var speaker_said = function(speaker_name, listener_name) {
+    return Infer({model: function() {
+      var hearts = hearts_earned(speaker_name)
+      var goal = dominant_goal(speaker_name)
+      return word_from_hearts_and_goal(hearts, goal)
+    }})
+  }
+
+  // CONDITIONS
+  // Ed actually felt that Peter's dance deserved 4 out of 5 hearts.
+  condition(hearts_earned('ed') == 4)
+  // "Your dance was okay," Ed said to Peter.
+  observe(speaker_said('ed', 'peter'), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Ed said, how likely do you think it is that Ed's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Ed said, how likely do you think it is that Ed's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Ed said, how likely do you think it is that Ed's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: dominant_goal('ed') == 'honest',
+    query2: dominant_goal('ed') == 'nice',
+    query3: dominant_goal('ed') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,111 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpen_1918_.wppl:122
+
+121|   // "Your presentation was amazing," Matt said to Larry.
+122|   observe(speaker_said({person: 'matt', hearts: matt_hearts('matt'), honesty: honesty, niceness: effective_niceness, meanness: meanness}), "amazing")
+     --^
+123|
+*/
+<START_WEBPPL_MODEL>
+// Helper: presentation quality as perceived by the viewer (continuous, 0-100 scale)
+var presentation_quality = cache(function() {
+  return gaussian(50, 20)
+})
+
+// Matt's internal feeling about the presentation on a 1-5 hearts scale.
+// Depends on how good the presentation objectively was.
+var matt_hearts = mem(function(person) {
+  var quality = presentation_quality()
+  // Map quality (roughly 0-100) to hearts (1-5), with some noise
+  var hearts_mean = Math.max(1, Math.min(5, 1 + (quality / 100) * 4))
+  var noisy_hearts = gaussian(hearts_mean, 0.5)
+  return Math.max(1, Math.min(5, Math.round(noisy_hearts)))
+})
+
+// Goal strengths vary from person to person and situation to situation.
+// Each goal is drawn independently from a beta-like distribution on [0, 1].
+var honesty_goal = mem(function(person) {
+  return beta(3, 3) // centered around 0.5
+})
+
+var niceness_goal_base = mem(function(person) {
+  return beta(3, 3) // centered around 0.5
+})
+
+var meanness_goal = mem(function(person) {
+  return beta(3, 3) // centered around 0.5
+})
+
+// Whether the person wanted to be nice in this situation.
+var wanted_to_be_nice = mem(function(person) {
+  return flip(0.5)
+})
+
+// The set of possible utterances
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Compute utility for each word given hearts and goals.
+var word_utility = function(word, hearts, honesty, niceness, meanness) {
+  var literal_accuracy = literal_meaning({word: word, hearts: hearts})
+
+  // Positivity: how positive the word is (amazing=1, terrible=0)
+  var positivity = _.indexOf(utterance_options, word) / (utterance_options.length - 1)
+
+  // Negativity: how negative the word is (terrible=1, amazing=0)
+  var negativity = 1 - positivity
+
+  return honesty * literal_accuracy + niceness * positivity + meanness * negativity
+}
+
+// Pragmatic speaker model: chooses utterance via softmax over utilities.
+// Takes all relevant parameters explicitly so it is a pure function of its inputs.
+var speaker_said = function({person, hearts, honesty, niceness, meanness}) {
+  var utilities = map(function(word) {
+    return word_utility(word, hearts, honesty, niceness, meanness)
+  }, utterance_options)
+
+  // Softmax-style selection with temperature
+  var temperature = 0.3
+  var scaled_utilities = map(function(u) { return Math.exp(u / temperature) }, utilities)
+
+  return categorical({vs: utterance_options, ps: scaled_utilities})
+}
+
+var model = function() {
+  // Draw the presentation quality
+  var quality = presentation_quality()
+
+  // Draw goals
+  var honesty = honesty_goal('matt')
+  var niceness_base = niceness_goal_base('matt')
+  var meanness = meanness_goal('matt')
+  var wants_nice = wanted_to_be_nice('matt')
+
+  // If the person wanted to be nice, boost niceness significantly
+  var effective_niceness = wants_nice ? Math.min(1, niceness_base + 0.4) : niceness_base
+
+  // CONDITIONS
+  // Matt wanted to be nice.
+  condition(wanted_to_be_nice('matt'))
+  // "Your presentation was amazing," Matt said to Larry.
+  observe(speaker_said({person: 'matt', hearts: matt_hearts('matt'), honesty: honesty, niceness: effective_niceness, meanness: meanness}), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's presentation?
+  return {
+    query1: matt_hearts('matt')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

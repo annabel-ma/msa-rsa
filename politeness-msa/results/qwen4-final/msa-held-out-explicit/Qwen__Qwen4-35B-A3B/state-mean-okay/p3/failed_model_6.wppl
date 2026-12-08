@@ -1,0 +1,111 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp8swkasev.wppl:78
+
+77|     var log_utilities = map(function(u) { return (u - max_u) / temp }, utilities)
+78|     var chosen = categorical(log_utilities, utterances)
+    -----------------^
+79|     factor(sum(log_utilities))
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, RSA models of politeness and meanness.
+
+// set of possible utterances and their implied valence levels (0 = worst, 1 = best)
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_valences = [0.0, 0.25, 0.5, 0.75, 1.0]
+
+// Compute utility of each utterance given felt valence and goal weights
+// goal_weights is [honesty_weight, niceness_weight, meanness_weight], summing to 1
+var utterance_utility = function(felt_valence, goal_weights) {
+  var honesty_w = goal_weights[0]
+  var niceness_w = goal_weights[1]
+  var meanness_w = goal_weights[2]
+
+  return mapIndexed(function(i, u) {
+    var implied_v = utterance_valences[i]
+
+    // Honesty: how literally accurate is this word for the true feeling? (uses literal_meaning)
+    var hearts_for_lm = Math.max(1, Math.min(5, Math.round(felt_valence * 4) + 1))
+    var honesty_score = literal_meaning({word: u, hearts: hearts_for_lm})
+
+    // Niceness: reward when implied valence exceeds true feeling (uplift for listener)
+    var niceness_score = Math.max(0, implied_v - felt_valence)
+
+    // Meanness: reward when implied valence falls below true feeling (downgrade for listener)
+    var meanness_score = Math.max(0, felt_valence - implied_v)
+
+    return honesty_w * honesty_score + niceness_w * niceness_score + meanness_w * meanness_score
+  }, utterances)
+}
+
+// Softmax choice over utterances using Infer with enumerate
+var choose_utterance = function(felt_valence, goal_weights) {
+  return Infer({method: 'enumerate', model: function() {
+    var utilities = utterance_utility(felt_valence, goal_weights)
+    var temp = 0.3
+    var max_u = max(function(x) { return x }, utilities)
+    var log_utilities = map(function(u) { return (u - max_u) / temp }, utilities)
+    var chosen = categorical(log_utilities, utterances)
+    factor(sum(log_utilities))
+    return chosen
+  }})
+}
+
+// Whether a person wanted to be mean (meanness is the dominant communicative goal)
+var wanted_to_be_mean = function(person) {
+  // This will be computed inside the model; here we just define the interface.
+  // The actual check happens via conditioning on goal_weights inside the model.
+  return true // placeholder; real logic is in the model
+}
+
+var model = function() {
+  // Latent quality of Jasmine's song (0-1 scale, centered around 0.5)
+  var song_quality = beta(2, 2)
+
+  // Victoria's felt valence depends on song quality with individual variation (noisy perception)
+  var felt_valence_raw = gaussian(song_quality, 0.2)
+  var felt_valence = Math.max(0, Math.min(1, felt_valence_raw))
+
+  // Goal weights: honesty, niceness, meanness drawn from Dirichlet(1,1,1) = uniform over simplex
+  // Approximate via three Gamma draws normalized to sum to 1
+  var raw_h = gamma(1, 1)
+  var raw_n = gamma(1, 1)
+  var raw_m = gamma(1, 1)
+  var total_raw = raw_h + raw_n + raw_m
+  var goal_weights = [raw_h / total_raw, raw_n / total_raw, raw_m / total_raw]
+
+  // Whether Victoria wanted to be mean (meanness weight is high)
+  var victoria_wanted_to_be_mean = goal_weights[2] > 0.4
+
+  // What Victoria said: stochastic choice via softmax over utterances
+  var victoria_said = choose_utterance(felt_valence, goal_weights)
+
+  // Map felt valence to hearts (1-5 scale)
+  var felt_hearts = Math.max(1, Math.min(5, Math.round(felt_valence * 4) + 1))
+
+  // CONDITIONS
+  // Victoria wanted to be mean.
+  condition(victoria_wanted_to_be_mean)
+
+  // "Your song was okay," Victoria said to Jasmine.
+  observe(victoria_said, 'okay')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's song?
+  return {
+    query1: felt_hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

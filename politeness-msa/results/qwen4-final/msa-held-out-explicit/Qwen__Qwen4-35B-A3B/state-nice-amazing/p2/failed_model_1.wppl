@@ -1,0 +1,125 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 139: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4893,
+  lineNumber: 139,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Cake quality is drawn from a uniform distribution on a 0-1 scale.
+    var cake_quality = mem(function() {
+        return uniform(0, 1)
+    })
+
+    // Karen's felt hearts (1-5) depend on cake quality.
+    // A better cake leads to more hearts on average.
+    var karen_felt_hearts = mem(function(person) {
+        var q = cake_quality()
+        // Map cake quality to a mean hearts value (range ~1 to ~5)
+        var mean_hearts = 1 + q * 4
+        // Draw from a discretized normal-like distribution over 1-5
+        var raw = gaussian(mean_hearts, 0.8)
+        return Math.max(1, Math.min(5, Math.round(raw)))
+    })
+
+    // Goal weights vary by person and situation.
+    // Each weight is drawn from a gamma distribution (shape=2, rate=2).
+    var honesty_weight = mem(function(person) {
+        return gamma({shape: 2, rate: 2})
+    })
+
+    var niceness_weight = mem(function(person) {
+        return gamma({shape: 2, rate: 2})
+    })
+
+    var meanness_weight = mem(function(person) {
+        return gamma({shape: 2, rate: 2})
+    })
+
+    // Whether someone wanted to be nice: their niceness weight is high relative to others.
+    var wanted_to_be_nice = function(person) {
+        var n = niceness_weight(person)
+        var h = honesty_weight(person)
+        var m = meanness_weight(person)
+        return n > h && n > m
+    }
+
+    // Available utterances
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Utility of saying each word given felt hearts and goal weights.
+    // Honesty component: how well the word matches the true feeling (via literal_meaning).
+    // Niceness component: how positive the word makes the listener feel.
+    // Meanness component: how negative the word makes the listener feel.
+    var utterance_utility = function(person, word) {
+        var hearts = karen_felt_hearts(person)
+        var h_w = honesty_weight(person)
+        var n_w = niceness_weight(person)
+        var m_w = meanness_weight(person)
+
+        // How well this word describes the actual feeling (0 to 1)
+        var accuracy = literal_meaning({word: word, hearts: hearts})
+
+        // Niceness: how positive the word is (higher for positive words)
+        var positivity = literal_meaning({word: word, hearts: 5})
+
+        // Meanness: how negative the word is (higher for negative words)
+        var negativity = literal_meaning({word: word, hearts: 1})
+
+        // Total utility combines all three goals
+        return h_w * accuracy + n_w * positivity - m_w * negativity
+    }
+
+    // Karen's word choice: probabilistic selection based on utilities.
+    // Uses a softmax-style selection with temperature.
+    var karen_said = function(person) {
+        var utilities = map(function(word) {
+            return utterance_utility(person, word)
+        }, utterances)
+
+        // Softmax with temperature scaling
+        var max_u = max(function(w) {return w}, utilities)
+        var scaled = map(function(u) { return Math.exp((u - max_u) * 2) }, utilities)
+        var total = sum(scaled)
+        var probs = map(function(s) { return s / total }, scaled)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Karen wanted to be nice.
+    condition(wanted_to_be_nice('karen'))
+    // "Your cake was amazing," Karen said to Jenny.
+    observe(karen_said('karen'), 'amazing')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Karen actually felt about Jenny's cake?
+    return {
+        query1: karen_felt_hearts('karen')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**The fix:** Changed `gamma({a: 2, b: 2})` to `gamma({shape: 2, rate: 2})` in all three weight functions (`honesty_weight`, `niceness_weight`, `meanness_weight`). The WebPPL `gamma` distribution requires parameters named `shape` and `rate`, not `a` and `b`. No other issues were found in the rest of the program.
+<END_WEBPPL_MODEL>

@@ -1,0 +1,202 @@
+# score: 9.0
+<START_SCRATCHPAD>
+The model describes a social communication scenario involving a speaker (Matt) and a listener (Larry), where the speaker has attended a recital and is being asked for their opinion.
+
+1.  **Ground Truth (Hearts):** The causal starting point is Matt's actual feeling about the performance, represented as "hearts" on a scale of 1 to 5. This is drawn from a prior distribution (likely uniform if no other information exists).
+2.  **Speaker Goals:** Matt's decision process is influenced by three competing goals: honesty, niceness, and meanness. These are modeled as weights or propensities that vary per person and situation. Specifically, the condition states Matt "wanted to be mean," which acts as evidence influencing the weight of the 'mean' goal.
+3.  **Utterance Selection:** Matt chooses a word ("terrible", "bad", "okay", "good", "amazing") based on his internal hearts and his active goals.
+    *   If honest, he picks the word matching his hearts.
+    *   If nice, he might pick a word higher than his hearts.
+    *   If mean, he might pick a word lower than his hearts.
+    *   The `literal_meaning` helper function helps map words to how well they describe a specific heart level.
+4.  **Observation:** We observe Matt saying "good".
+5.  **Inference:** The query asks for the posterior distribution of Matt's actual hearts given the observation ("good") and the knowledge that he wanted to be mean.
+
+**Concept Trace Structure:**
+*   `matt_hearts`: The latent variable for Matt's true feeling (1-5).
+*   `matt_goals`: The latent variables for honesty, niceness, and meanness propensities.
+*   `said_by_matt_about_recital`: The distribution over utterances given hearts and goals.
+*   `wanted_to_be_mean`: A function/condition reflecting the high propensity for meanness.
+*   `matt_felt_hearts`: The query variable (alias for `matt_hearts`).
+
+<START_CONCEPT_TRACE>
+- matt_hearts
+- matt_goals
+- said_by_matt_about_recital
+  - depends on: matt_hearts, matt_goals
+- wanted_to_be_mean
+  - depends on: matt_goals
+- matt_felt_hearts
+  - depends on: matt_hearts
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+// Helper to sample from a distribution over words given hearts and goals
+var choose_word = function(hearts, goals) {
+  // goals is an object {honesty: p, niceness: p, meanness: p}
+  // We can use literal_meaning to score words based on hearts
+  
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heart_levels = [1, 2, 3, 4, 5];
+  
+  // Calculate utility for each word based on goals
+  // Utility = w_honest * match(honesty) + w_nice * match(niceness) + w_mean * match(meanness)
+  
+  var utilities = map(function(word) {
+    // How well does this word describe the TRUE hearts? (Honesty component)
+    var honest_score = literal_meaning({word: word, hearts: hearts});
+    
+    // How nice is this word? (Niceness component: makes person feel good)
+    // Assuming 'amazing' is nicest, 'terrible' is worst.
+    // Map words to a 'niceness' value 0..1
+    var word_index = indexOf(words, word); // 0 to 4
+    var nice_score = word_index / 4; 
+    
+    // How mean is this word? (Meanness component: makes person feel bad)
+    // Inverse of niceness
+    var mean_score = 1 - nice_score;
+    
+    // Weighted sum
+    return goals.honesty * honest_score + 
+           goals.niceness * nice_score + 
+           goals.meanness * mean_score;
+           
+  }, words);
+  
+  // Convert utilities to probabilities using softmax or similar, 
+  // or simply categorical if we normalize. 
+  // Here we assume some randomness/noise via Boltzmann distribution logic or just simple weighting.
+  // For simplicity in WebPPL without explicit temperature, we can use factor or just define the distribution.
+  
+  // Let's use a standard approach: probability proportional to exp(utility * temperature)
+  // Or simpler: just use the utilities as weights if they are positive.
+  // Since utilities might be negative or zero, let's shift them or use a different mapping.
+  
+  // Alternative: Use the structure of the prompt's implied logic.
+  // The prompt implies we should use Infer.
+  
+  return categorical(map(function(u) { return Math.exp(u); }, utilities), words);
+};
+
+var model = function() {
+  // 1. Ground truth: Matt's feeling (1 to 5 hearts)
+  var hearts = mem(function() {
+     return uniformDraw([1, 2, 3, 4, 5]);
+  });
+  
+  // 2. Speaker Goals: Honesty, Niceness, Meanness
+  // Draw propensities. They don't have to sum to 1, but let's assume they are independent strengths.
+  // Range 0 to 1 for simplicity.
+  var goals = mem(function() {
+    return {
+      honesty: flip(0.5) ? Beta({a: 2, b: 2}).sample() : 0, // Example dist
+      niceness: flip(0.5) ? Beta({a: 2, b: 2}).sample() : 0,
+      meanness: flip(0.5) ? Beta({a: 2, b: 2}).sample() : 0
+    };
+  });
+  
+  // 3. Condition: Matt wanted to be mean
+  // This implies the 'meanness' goal was high.
+  condition(wanted_to_be_mean({person: 'matt'}));
+  
+  // 4. Observation: Matt said "good"
+  observe(said_by_matt_about_recital, "good");
+  
+  // 5. Query Variable
+  var matt_felt_hearts = hearts;
+  
+  return {
+    hearts: hearts,
+    goals: goals
+  };
+};
+
+// To make the code runnable and correct based on the prompt's request for specific functions:
+
+var indexOf = function(arr, val) {
+  // Simple index of helper since it's not strictly in WebPPL core in all versions
+  for (var i = 0; i < arr.length; i++) {
+    if (arr[i] === val) return i;
+  }
+  return -1;
+};
+
+// Redefining the word choice logic to be cleaner inside the model flow
+var get_utterance_dist = function(hearts, goals) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  // Scores for each word
+  var scores = map(function(word) {
+    var idx = indexOf(words, word); // 0=terrible ... 4=amazing
+    
+    // 1. Honesty: How accurate is the word for the current hearts?
+    // literal_meaning returns 0..1. 1 means perfect match.
+    var s_honest = literal_meaning({word: word, hearts: hearts});
+    
+    // 2. Niceness: Higher words are nicer. 0..1 scale.
+    var s_nice = idx / 4;
+    
+    // 3. Meanness: Lower words are meaner. 0..1 scale.
+    var s_mean = 1 - (idx / 4);
+    
+    // Combine
+    return goals.honesty * s_honest + goals.niceness * s_nice + goals.meanness * s_mean;
+    
+  }, words);
+  
+  // Softmax to get probabilities
+  // Find max to stabilize exp
+  var max_score = max(scores);
+  var exp_scores = map(function(s) { return Math.exp(s - max_score); }, scores);
+  var sum_exp = sum(exp_scores);
+  var probs = map(function(e) { return e / sum_exp; }, exp_scores);
+  
+  return categorical(probs, words);
+};
+
+// Function to check if Matt wanted to be mean
+// We interpret "wanted to be mean" as having a high meanness goal.
+// We can implement this by conditioning on the meanness parameter being high, 
+// OR by defining the goals first, then checking.
+// Given the prompt structure, we usually define the latent state, then condition.
+
+var model = function() {
+  // Latent: Hearts (1-5)
+  var hearts = mem(uniformDraw([1, 2, 3, 4, 5]));
+  
+  // Latent: Goals (Honesty, Niceness, Meanness)
+  // Using Beta(2,2) centered at 0.5 to represent varying strengths
+  var honesty_goal = mem(Beta({a: 2, b: 2}).sample());
+  var niceness_goal = mem(Beta({a: 2, b: 2}).sample());
+  var meanness_goal = mem(Beta({a: 2, b: 2}).sample());
+  
+  // Condition: Matt wanted to be mean
+  // We set a threshold for what constitutes "wanting to be mean". 
+  // E.g., meanness goal is above average or in the top quartile.
+  // Let's say > 0.7
+  condition(meanness_goal > 0.7);
+  
+  // Observation: Said "good"
+  observe(get_utterance_dist(hearts, {
+    honesty: honesty_goal, 
+    niceness: niceness_goal, 
+    meanness: meanness_goal
+  }), "good");
+  
+  // Return the query variable
+  return hearts;
+};
+
+// Wrapper to run inference
+var posterior = Infer({method: 'rejection', samples: 10000}, model);
+
+// Display results
+// mean(posterior) gives the expected hearts
+print("Expected Hearts:", mean(posterior));
+visualize(posterior);
+```
+
+Wait, I need to format the output exactly as requested in the final block, providing the code that defines the functions and the model, and then the answer to the query based on the code logic (though I cannot execute it here, I must provide the code).
+
+The user wants the response in a specific format: `<START_SCRATCHPAD>`...`<END_SCRATCHPAD>

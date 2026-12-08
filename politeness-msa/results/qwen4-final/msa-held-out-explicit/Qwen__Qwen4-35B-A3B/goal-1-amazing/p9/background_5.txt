@@ -1,0 +1,281 @@
+# score: 5.0
+<START_SCRATCHPAD>
+
+The speaker (Bob) has an actual feeling about the presentation, measured on a hearts scale from 1 to 5. This is given as evidence: Bob felt 1 heart (terrible).
+
+Before choosing what to say, Bob forms goals that vary by person and situation. Each goal — being honest, being nice, or being mean — has a weight drawn from some distribution. These weights determine which goal dominates and thus shapes the utterance Bob produces.
+
+Given Bob's actual feeling (hearts) and his goal weights, Bob chooses a word from {terrible, bad, okay, good, amazing}. The probability of each word depends on how well it matches the true feeling under honesty, how well it would make John feel under niceness, and how poorly it would reflect on John under meanness. Specifically, for each candidate word, we can compute its "honesty score" via literal_meaning (how well that word describes the actual hearts), its "niceness score" (how well saying it would make John feel good, i.e., using a high hearts value in literal_meaning since nice words are positive regardless of truth), and its "meanness score" (how well saying it would make John feel bad, i.e., using a low hearts value). Bob's utterance is chosen with probability proportional to the weighted combination of these three scores.
+
+A listener (or observer) who hears the utterance and knows the actual hearts value can then infer which goal was dominant by reasoning backwards: which goal-weight profile would most likely have produced this utterance given the known feeling?
+
+The key insight is that when Bob truly felt 1 heart but said "amazing," this is maximally dishonest, maximally nice, and also somewhat mean (since praising something terrible could be seen as sarcastic or condescending). The inference over goals depends on how much each goal's utility aligns with producing this specific utterance given the known low hearts.
+
+<START_CONCEPT_TRACE>
+- bobs_hearts
+  - depends on: nothing (given as condition)
+
+- goal_weights
+  - depends on: nothing (drawn independently per dimension)
+
+- bob_goal
+  - depends on: goal_weights
+
+- word_scores
+  - depends on: bobs_hearts, goal_weights
+
+- bobs_speech
+  - depends on: bobs_hearts, goal_weights, word_scores
+
+- bob_goal_posterior
+  - depends on: bobs_hearts, goal_weights, bobs_speech
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model.
+
+```webppl
+// Helper: get the set of possible utterances mapped to their "heart levels"
+var utteranceHeartLevels = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Bob's actual feeling about the presentation (conditioned externally)
+var bobs_hearts = function(presentation) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+// Goal weights: how much Bob cares about each goal (honest, nice, mean)
+// Drawn from a Dirichlet-like distribution; use independent gammas normalized
+var goal_weights = function() {
+  var raw = [
+    gamma(2, 1),  // honest
+    gamma(2, 1),  // nice
+    gamma(2, 1)   // mean
+  ];
+  var total = sum(raw);
+  return map(function(x) { return x / total; }, raw);
+};
+
+// Determine the dominant goal based on weights
+var bob_goal = function(weights) {
+  var goals = ['honest', 'nice', 'mean'];
+  return argMax(function(i) { return weights[i]; }, goals);
+};
+
+// Compute scores for each utterance given hearts and goal weights
+// Returns a list of log-probabilities for each utterance
+var word_log_probs = function(hearts, weights) {
+  var honest_w = weights[0];
+  var nice_w = weights[1];
+  var mean_w = weights[2];
+  
+  var scores = map(function(u) {
+    var h = utteranceHeartLevels[u];
+    // How well this word honestly represents the true feeling
+    var honest_score = literal_meaning({word: u, hearts: hearts});
+    // How nice it is to say this word (makes the hearer feel good)
+    // Saying a positive-sounding word is nice regardless of truth
+    var nice_score = literal_meaning({word: u, hearts: 5});
+    // How mean it is to say this word (makes the hearer feel bad)
+    // Saying a very negative-sounding word is mean
+    var mean_score = literal_meaning({word: u, hearts: 1});
+    
+    // Combined utility: weighted sum of goal satisfactions
+    // For honesty: reward words that match the truth
+    // For niceness: reward words that are positive-sounding
+    // For meanness: reward words that are negative-sounding (but here "amazing" 
+    //   when hearts=1 could also be mean/sarcastic, so we model mean as wanting 
+    //   negative words)
+    var utility = honest_w * honest_score + nice_w * nice_score + mean_w * mean_score;
+    return utility;
+  }, utterances);
+  
+  // Convert to probabilities via softmax
+  var maxScore = max(function(u) { return u; }, scores);
+  var expScores = map(function(s) { return Math.exp(s - maxScore); }, scores);
+  var totalExp = sum(expScores);
+  return map(function(e) { return e / totalExp; }, expScores);
+};
+
+// Bob's speech: choose a word based on hearts and goal weights
+var bobs_speech = function(params) {
+  var hearts = params.hearts;
+  var weights = goal_weights();
+  var probs = word_log_probs(hearts, weights);
+  return categorical(probs, utterances);
+};
+
+var model = function() {
+  var hearts = bobs_hearts('johns_presentation');
+  var weights = goal_weights();
+  var dominantGoal = bob_goal(weights);
+  var probs = word_log_probs(hearts, weights);
+  var utterance = categorical(probs, utterances);
+  
+  // CONDITIONS
+  // Bob actually felt that John's presentation deserved 1 out of 5 hearts.
+  condition(hearts == 1);
+  // "Your presentation was amazing," Bob said to John.
+  observe(categorical(probs, utterances), 'amazing');
+  
+  // QUERIES
+  var result = {
+    honest: dominantGoal == 'honest' ? 1 : 0,
+    nice: dominantGoal == 'nice' ? 1 : 0,
+    mean: dominantGoal == 'mean' ? 1 : 0
+  };
+  
+  return result;
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+
+Wait, I need to reconsider. The `observe` call needs to use the same distribution object. Let me restructure. Also, I realize the queries ask about the probability of each goal, not just the dominant one. Let me think about this differently — perhaps the query should return the posterior probability of each goal being dominant, or perhaps we should model goals as continuous weights and query whether each weight exceeds some threshold. But looking at the language-to-code translation, the queries check `bob_goal == 'honest'`, etc., so it's about the dominant/categorical goal.
+
+Let me revise:
+
+```webppl
+var utteranceHeartLevels = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var bobs_hearts = function(presentation) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+var goal_weights = function() {
+  var raw = [gamma(2, 1), gamma(2, 1), gamma(2, 1)];
+  var total = sum(raw);
+  return map(function(x) { return x / total; }, raw);
+};
+
+var bob_goal = function(weights) {
+  var goals = ['honest', 'nice', 'mean'];
+  return argMax(function(i) { return weights[i]; }, goals);
+};
+
+var word_probs = function(hearts, weights) {
+  var honest_w = weights[0];
+  var nice_w = weights[1];
+  var mean_w = weights[2];
+  
+  var utilities = map(function(u) {
+    var honest_score = literal_meaning({word: u, hearts: hearts});
+    var nice_score = literal_meaning({word: u, hearts: 5});
+    var mean_score = literal_meaning({word: u, hearts: 1});
+    return honest_w * honest_score + nice_w * nice_score + mean_w * mean_score;
+  }, utterances);
+  
+  var maxU = max(function(u) { return u; }, utilities);
+  var exps = map(function(u) { return Math.exp(u - maxU); }, utilities);
+  var totalE = sum(exps);
+  return map(function(e) { return e / totalE; }, exps);
+};
+
+var bobs_speech = function(params) {
+  var hearts = params.hearts;
+  var weights = goal_weights();
+  var probs = word_probs(hearts, weights);
+  return categorical(probs, utterances);
+};
+
+var model = function() {
+  var hearts = bobs_hearts('johns_presentation');
+  var weights = goal_weights();
+  var dominantGoal = bob_goal(weights);
+  var probs = word_probs(hearts, weights);
+  var utterance = categorical(probs, utterances);
+  
+  condition(hearts == 1);
+  observe(utterance, 'amazing');
+  
+  return {
+    bob_goal: dominantGoal
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+
+Hmm, but there's a problem: `goal_weights()` is called twice — once inside `bobs_speech` and once in the model. They need to be the same draw. Let me fix this by passing weights explicitly or using `mem`.
+
+Actually, looking more carefully at the structure, I should restructure so that `bobs_speech` takes all needed parameters directly, and the model draws everything consistently. Let me also reconsider the concept trace requirements.
+
+Looking at the language-to-code:
+- `condition(bobs_hearts('johns_presentation') == 1)` — bobs_hearts is a function
+- `observe(bobs_speech({hearts: bobs_hearts('johns_presentation')}), "amazing")` — bobs_speech takes hearts as input
+- Queries return `bob_goal == 'honest'` etc.
+
+So `bob_goal` needs to be a variable in the model, and `bobs_speech` needs to internally use the same goal weights. Let me restructure properly:
+
+```webppl
+var utteranceHeartLevels = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var bobs_hearts = function(presentation) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+var goal_weights = function() {
+  var raw = [gamma(2, 1), gamma(2, 1), gamma(2, 1)];
+  var total = sum(raw);
+  return map(function(x) { return x / total; }, raw);
+};
+
+var bob_goal = function(weights) {
+  var goals = ['honest', 'nice', 'mean'];
+  return argMax(function(i) { return weights[i]; }, goals);
+};
+
+var word_probs_given = function(hearts, weights) {
+  var honest_w = weights[0];
+  var nice_w = weights[1];
+  var mean_w = weights[2];
+  
+  var utilities = map(function(u) {
+    var honest_score = literal_meaning({word: u, hearts: hearts});
+    var nice_score = literal_meaning({word: u, hearts: 5});
+    var mean_score = literal_meaning({word: u, hearts: 1});
+    return honest_w * honest_score + nice_w * nice_score + mean_w * mean_score;
+  }, utterances);
+  
+  var maxU = max(function(u) { return u; }, utilities);
+  var exps = map(function(u) { return Math.exp(u - maxU); }, utilities);
+  var totalE = sum(exps);
+  return map(function(e) { return e / totalE; }, exps);
+};
+
+var bobs_speech = function(params) {
+  var hearts = params.hearts;
+  var weights = goal_weights();
+  var probs = word_probs_given(hearts, weights);
+  return categorical(probs, utterances);
+};
+
+var model = function() {
+  var hearts = bobs_hearts('johns_presentation');
+  var weights = goal_weights();
+  var dominantGoal = bob_goal(weights);
+  
+  // CONDITIONS
+  condition(he
+<END_SCRATCHPAD>

@@ -1,0 +1,79 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp6y7d2a7q.wppl:86
+
+85|   // "Your app was bad," Sean said to Chris.
+86|   observe(what_sean_said({hearts: sean_hearts({person: 'sean'}), goal: sean_goal()}), "bad")
+    --^
+87|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Sean's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    var sean_hearts = mem(function({person}) {
+      return categorical({ps: [0.1, 0.15, 0.25, 0.3, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Sean's communicative goal: honest, nice, or mean. Prior is uniform over the three options.
+    var sean_goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Given Sean's true feeling and his goal, what word does he say?
+    // The goal shifts the effective hearts level used to evaluate word fit:
+    //   honest: uses true hearts directly
+    //   nice: inflates hearts by 1 (says something more positive than felt)
+    //   mean: deflates hearts by 1 (says something more negative than felt)
+    var what_sean_said = function({hearts, goal}) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // Effective hearts based on goal: how Sean "perceives" the app for communicative purposes
+      var effective_hearts = goal == 'honest' ? hearts :
+                             goal == 'nice' ? Math.min(hearts + 1, 5) :
+                                             Math.max(hearts - 1, 1)
+
+      // Probability of each word depends on how well it matches the effective hearts level
+      var raw_scores = map(function(w) {
+        return literal_meaning({word: w, hearts: effective_hearts})
+      }, words)
+
+      // Add a small noise floor so no word has exactly zero probability
+      var epsilon = 0.01
+      var noisy_scores = map(function(s) { return s + epsilon }, raw_scores)
+
+      // Normalize scores to get valid probabilities
+      var total = sum(noisy_scores)
+      var normalized_probs = map(function(p) { return p / total }, noisy_scores)
+
+      // Return a distribution over words using the named-argument form
+      return categorical({vs: words, ps: normalized_probs})
+    }
+
+  // CONDITIONS
+  // Sean actually felt that Chris's app deserved 4 out of 5 hearts.
+  condition(sean_hearts({person: 'sean'}) == 4)
+  // "Your app was bad," Sean said to Chris.
+  observe(what_sean_said({hearts: sean_hearts({person: 'sean'}), goal: sean_goal()}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: sean_goal() == 'honest',
+    query2: sean_goal() == 'nice',
+    query3: sean_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

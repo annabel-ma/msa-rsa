@@ -1,0 +1,110 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpqdd2eypb.wppl:103
+
+102|   // Justine actually felt that Kelly's presentation deserved 2 out of 5 hearts.
+103|   condition(mem(function() { return 2 }) === 2)
+     --^
+104|   // "Your presentation was terrible," Justine said to Kelly.
+*/
+<START_WEBPPL_MODEL>
+
+// The five possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: given a word and a hearts level, return how well that word describes the feeling (0 to 1)
+var literalMeaningForWord = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Honest speaker: chooses the word that best matches the true feeling
+var honestUtteranceDistribution = function(hearts) {
+  var ps = map(function(w) { return literalMeaningForWord(w, hearts) }, utterances)
+  var total = sum(ps)
+  return categorical({vs: utterances, ps: map(function(p) { return p / total }, ps)})
+}
+
+// Nice speaker: inflates the perceived quality by shifting hearts up, then picks the best-matching word
+var niceUtteranceDistribution = function(hearts) {
+  // A nice speaker perceives the work as better than it was (shift up by 2 hearts)
+  var inflated_hearts = Math.min(hearts + 2, 5)
+  var ps = map(function(w) { return literalMeaningForWord(w, inflated_hearts) }, utterances)
+  var total = sum(ps)
+  return categorical({vs: utterances, ps: map(function(p) { return p / total }, ps)})
+}
+
+// Mean speaker: deflates the perceived quality by shifting hearts down, then picks the best-matching word
+var meanUtteranceDistribution = function(hearts) {
+  // A mean speaker perceives the work as worse than it was (shift down by 2 hearts)
+  var deflated_hearts = Math.max(hearts - 2, 1)
+  var ps = map(function(w) { return literalMeaningForWord(w, deflated_hearts) }, utterances)
+  var total = sum(ps)
+  return categorical({vs: utterances, ps: map(function(p) { return p / total }, ps)})
+}
+
+// Prior over which goal dominates the speaker's choice
+var goalPrior = function() {
+  return uniformDraw(['honest', 'nice', 'mean'])
+}
+
+// Given a goal and the true feeling, return the distribution over utterances
+var utteranceGivenGoal = function(goal, hearts) {
+  if (goal === 'honest') {
+    return honestUtteranceDistribution(hearts)
+  } else if (goal === 'nice') {
+    return niceUtteranceDistribution(hearts)
+  } else {
+    return meanUtteranceDistribution(hearts)
+  }
+}
+
+// The speaker model: draws a goal from the prior, then says an utterance according to that goal's distribution
+var speaker_said = function(hearts) {
+  return Infer({method: 'enumerate', model: function() {
+    var goal = goalPrior()
+    var dist = utteranceGivenGoal(goal, hearts)
+    var said = sample(dist)
+    return goal
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Justine actually felt that Kelly's presentation deserved 2 out of 5 hearts.
+  condition(mem(function() { return 2 }) === 2)
+  // "Your presentation was terrible," Justine said to Kelly.
+  observe(speaker_said(2), 'terrible')
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = mem(function() {
+    return Infer({method: 'enumerate', model: function() {
+      var g = goalPrior()
+      var dist = utteranceGivenGoal(g, 2)
+      factor(dist.score('terrible'))
+      return g
+    }})
+  })
+
+  return {
+    query1: goal() === 'honest',
+    query2: goal() === 'nice',
+    query3: goal() === 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

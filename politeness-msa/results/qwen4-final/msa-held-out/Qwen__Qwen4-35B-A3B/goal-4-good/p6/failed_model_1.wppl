@@ -1,0 +1,118 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 129: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 5025,
+  lineNumber: 129,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, Chapter 2, https://www.problang.org/chapters/02-pragmatics.html
+
+// The set of possible heart ratings (1 = worst, 5 = best)
+var heart_scale = [1, 2, 3, 4, 5]
+
+// The set of possible utterances Robert could use
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over communicative goals
+var goalPrior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+}
+
+// Helper: normalize a list of non-negative scores into a valid probability vector
+var normalizeProbs = function(scores) {
+  var total = sum(scores)
+  return map(function(s) { return Math.max(s / total, 1e-10) }, scores)
+}
+
+// Given hearts and a goal, produce an utterance distribution.
+// An honest speaker picks the word whose literal meaning best matches their true feeling.
+// A nice speaker shifts toward more positive words than the truth warrants.
+// A mean speaker shifts toward more negative words than the truth warrants.
+var utterance = cache(function(hearts_val, goal_val) {
+  // Compute how well each word describes the true feeling (0 to 1 scale)
+  var lm = map(function(word) { return literal_meaning({word: word, hearts: hearts_val}) }, utterance_options)
+
+  if (goal_val === 'honest') {
+    // Honest: choose word proportional to its literal meaning match
+    var probs = map(function(x) { return Math.pow(x + 0.01, 3) }, lm)
+    return categorical({vs: utterance_options, ps: normalizeProbs(probs)})
+  } else if (goal_val === 'nice') {
+    // Nice: shift weights toward more positive words (indices 3 and 4 = "good", "amazing")
+    var shifted = mapIndexed(function(i, x) {
+      var positivity_bonus = i >= 3 ? 2.0 : (i === 2 ? 0.5 : -0.5)
+      return Math.pow(x + 0.01, 1.5) * Math.exp(positivity_bonus)
+    }, lm)
+    return categorical({vs: utterance_options, ps: normalizeProbs(shifted)})
+  } else {
+    // Mean: shift weights toward more negative words (indices 0 and 1 = "terrible", "bad")
+    var shifted_m = mapIndexed(function(i, x) {
+      var negativity_bonus = i <= 1 ? 2.0 : (i === 2 ? 0.5 : -0.5)
+      return Math.pow(x + 0.01, 1.5) * Math.exp(negativity_bonus)
+    }, lm)
+    return categorical({vs: utterance_options, ps: normalizeProbs(shifted_m)})
+  }
+})
+
+// Pragmatic speaker: draws a goal and then produces an utterance given that goal and the true hearts
+var speaker = function(person_hearts) {
+  Infer({method: 'enumerate', model: function() {
+    var goal_val = goalPrior()
+    var utt = utterance(person_hearts, goal_val)
+    return utt
+  }})
+}
+
+var model = function() {
+  // Robert's true feeling about the dance (1-5 hearts scale)
+  var robert_hearts = mem(function(person) {
+    return uniformDraw(heart_scale)
+  })
+
+  // Robert's communicative goal
+  var goal = mem(function() {
+    return goalPrior()
+  })
+
+  // CONDITIONS
+  // Robert actually felt that Oliver's dance deserved 4 out of 5 hearts.
+  condition(robert_hearts('robert') == 4)
+  // "Your dance was good," Robert said to Oliver.
+  observe(speaker(robert_hearts('robert')), "good")
+
+  // QUERIES
+  // Query 1: Based on what Robert said, how likely do you think it is that Robert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Robert said, how likely do you think it is that Robert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Robert said, how likely do you think it is that Robert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal() == "honest",
+    query2: goal() == "nice",
+    query3: goal() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Key fixes made:
+1. **Added `normalizeProbs` helper** that ensures all probability values are at least `1e-10`, preventing zero/negative/NaN values that would break `categorical`.
+2. **Removed the broken `hearts` function** that was defined after the model and returned a hardcoded value — instead used `robert_hearts` as a proper `mem` function inside the model.
+3. **Fixed the `observe` call** to pass `robert_hearts('robert')` directly (which is conditioned to be 4) rather than trying to call a non-existent `hearts()` function with an object argument.
+<END_WEBPPL_MODEL>

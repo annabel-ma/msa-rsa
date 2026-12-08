@@ -1,0 +1,152 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Henry directed a movie and wants to know what George thought of it. George has seen the movie and must now report his opinion back to Henry.
+
+George's true feeling about the movie is drawn from a scale of 1 to 5 hearts, representing how good he actually thought the movie was. This is an internal state that Henry cannot directly observe.
+
+George then chooses a word to communicate: "terrible," "bad," "okay," "good," or "amazing." His choice depends on two things: (1) his actual feeling (how many hearts the movie deserved), and (2) his communicative goals.
+
+George's communicative goals consist of three dimensions, each varying by person and situation:
+- Honesty: the desire to accurately convey how good the movie really was. When this goal dominates, George picks the word whose literal meaning best matches his true feeling.
+- Niceness: the desire to make Henry feel good. When this goal dominates, George inflates his assessment upward.
+- Meanness: the desire to make Henry feel bad. When this goal dominates, George deflates his assessment downward.
+
+In this scenario, George wanted to be honest, meaning his honesty weight is high relative to niceness and meanness. Under this condition, George's word choice should closely track his true feeling — the mapping between hearts and words is driven primarily by the literal meaning function, which determines how well each word describes a given heart level.
+
+The literal meaning function maps each word to a distribution over hearts: "terrible" corresponds most to 1 heart, "bad" to 2 hearts, "okay" to 3 hearts, "good" to 4 hearts, and "amazing" to 5 hearts, with some probabilistic spread to neighboring categories.
+
+Given that George said "bad," we can reason backward: since George was honest, saying "bad" suggests his true feeling was likely around 2 hearts, though there is uncertainty because even honest speakers don't map perfectly — there's noise in the mapping from feelings to words.
+
+We infer George's true feeling by considering all possible heart levels, computing how likely each would lead an honest George to say "bad," and using Bayes' rule to update our belief.
+
+Concept dependencies:
+- george_felt_about_movie: George's true feeling (1-5 hearts), prior uniform or slightly informative
+- george_goals: George's communicative goals (honesty, niceness, meanness weights)
+- literal_meaning_mapping: probability of each word given a heart level (using literal_meaning helper)
+- what_george_said: George's utterance, determined by his feeling and goals via a pragmatic model
+- The speaker model uses nested inference to choose the word that maximizes expected utility under George's goals
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- george_felt_about_movie
+  - depends on: nothing (prior draw)
+
+- george_goals
+  - depends on: nothing (prior draw)
+
+- literal_meaning_mapping
+  - depends on: literal_meaning (helper)
+
+- what_george_said
+  - depends on: george_felt_about_movie, george_goals, literal_meaning_mapping
+</START_CONCEPT_TRACE>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var hearts = [1, 2, 3, 4, 5];
+
+// Literal meaning: for each word, the probability distribution over hearts
+// using the provided literal_meaning helper
+var literalMeaningMapping = cache(function() {
+  // For each word, get how well it describes each heart level
+  var wordHeartProbs = {};
+  map(function(word) {
+    wordHeartProbs[word] = map(function(h) {
+      return literal_meaning({word: word, hearts: h});
+    }, hearts);
+  }, words);
+  return wordHeartProbs;
+});
+
+// George's true feeling about the movie (1-5 hearts)
+var georgeFeltAboutMovie = function(creator) {
+  return mem(function() {
+    return categorical([0.2, 0.2, 0.2, 0.2, 0.2], hearts);
+  })();
+};
+
+// George's communicative goals: honesty, niceness, meanness
+// Each is drawn from a Dirichlet-like distribution
+var georgeGoals = function(person) {
+  return mem(function() {
+    var raw = dirichlet([1, 1, 1]);
+    return {
+      honesty: raw[0],
+      niceness: raw[1],
+      meanness: raw[2]
+    };
+  })();
+};
+
+// Normalize a list of scores into probabilities
+var normalize = function(scores) {
+  var total = sum(scores);
+  return map(function(s) { return s / total; }, scores);
+};
+
+// Given a word George might say and his true feeling, compute the utility
+// based on his goals
+var wordUtility = function(word, trueHearts, goals) {
+  var lm = literalMeaningMapping();
+  // Index of the word in the words list
+  var wordIdx = findIndex(function(w) { return w === word; }, words);
+  // How well this word literally matches the true feeling
+  var literalScore = lm[word][trueHearts - 1];
+
+  // What the word communicates (the heart level it implies)
+  // We compute the expected heart level if someone interprets this word literally
+  var wordImpliedHearts = expectation(
+    categorical(lm[word], hearts),
+    function(h) { return h; }
+  );
+
+  // Niceness: higher implied hearts = nicer (make creator feel good)
+  var nicenessScore = (wordImpliedHearts - 1) / 4; // 0 to 1 scale
+  // Meanness: lower implied hearts = meaner (make creator feel bad)
+  var meannessScore = 1 - nicenessScore;
+
+  // Utility combines all three goals
+  var totalGoal = goals.honesty + goals.niceness + goals.meanness;
+  var utility = (goals.honesty * literalScore +
+                 goals.niceness * nicenessScore +
+                 goals.meanness * meannessScore) / totalGoal;
+  return utility;
+};
+
+// What George said to Henry - pragmatic speaker model
+var whatGeorgeSaid = function(creator) {
+  var trueHearts = georgeFeltAboutMovie(creator);
+  var goals = georgeGoals('george');
+
+  // Compute utility of each word
+  var utilities = map(function(word) {
+    return wordUtility(word, trueHearts, goals);
+  }, words);
+
+  // Convert to probabilities via softmax-like approach
+  // Use utilities as likelihoods (with small epsilon to avoid zeros)
+  var eps = 0.01;
+  var probs = normalize(map(function(u) { return u + eps; }, utilities));
+
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // Draw George's true feeling
+  var felt = georgeFeltAboutMovie('henry');
+
+  // Condition: George wanted to be honest
+  // We condition on honesty being dominant among his goals
+  var goals = georgeGoals('george');
+  condition(goals.honesty > goals.niceness && goals.honesty > goals.meanness);
+
+  // Observe: George said "bad"
+  observe(whatGeorgeSaid('henry'), 'bad');
+
+  // Query 1: George's true feeling
+  return felt;
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

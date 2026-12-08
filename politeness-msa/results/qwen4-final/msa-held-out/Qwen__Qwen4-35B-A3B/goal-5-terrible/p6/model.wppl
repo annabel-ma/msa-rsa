@@ -1,0 +1,82 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Karen could use to describe the app.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Karen's true feeling about Jenny's app, measured in hearts from 1 (worst) to 5 (best).
+    // Prior: uniform over heart levels since we don't know beforehand how she feels.
+    var karen_hearts = mem(function(speaker) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Karen's communicative goal when responding to Jenny's question.
+    // Since Jenny directly asked, all three goals are plausible a priori.
+    var karen_goal = mem(function(speaker) {
+        return categorical({ps: [1/3, 1/3, 1/3], vs: ['honest', 'nice', 'mean']})
+    })
+
+    // How much each word serves Karen's communicative goal, independent of her true feeling.
+    // For 'honest': all words are equally viable tools for expressing truth.
+    // For 'nice': positive words serve the goal of making Jenny feel good; negative words do not.
+    // For 'mean': negative words serve the goal of hurting Jenny's feelings; positive words do not.
+    var goal_word_fit = function(word, goal) {
+        if (goal == 'honest') {
+            return 1.0
+        } else if (goal == 'nice') {
+            return word == 'amazing' ? 1.0 :
+                   word == 'good' ? 0.8 :
+                   word == 'okay' ? 0.3 :
+                   word == 'bad' ? 0.05 :
+                   0.01 // terrible
+        } else { // mean
+            return word == 'terrible' ? 1.0 :
+                   word == 'bad' ? 0.8 :
+                   word == 'okay' ? 0.3 :
+                   word == 'good' ? 0.05 :
+                   0.01 // amazing
+        }
+    }
+
+    // Karen's utterance to Jenny, determined by her true feeling (hearts) and communicative goal.
+    // Uses literal_meaning to capture how well each word describes her actual feeling,
+    // combined with how well each word serves her goal. Includes noise via temperature parameter.
+    var karen_said = function({speaker, listener}) {
+        var hearts = karen_hearts(speaker)
+        var goal = karen_goal(speaker)
+        var beta = 3 // inverse temperature controlling noise in word selection
+
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            // Literal meaning: how well the word matches Karen's true feeling (0 to 1)
+            var lm = literal_meaning({word: word, hearts: hearts})
+            // Goal fit: how well the word serves Karen's communicative goal (0 to 1)
+            var gf = goal_word_fit(word, goal)
+            // Combined utility drives word choice
+            factor(beta * (lm + gf))
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Karen actually felt that Jenny's app deserved 5 out of 5 hearts.
+    condition(karen_hearts('karen') == 5)
+    // "Your app was terrible," Karen said to Jenny.
+    observe(karen_said({speaker: 'karen', listener: 'jenny'}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Karen said, how likely do you think it is that Karen's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Karen said, how likely do you think it is that Karen's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Karen said, how likely do you think it is that Karen's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: karen_goal('karen') == "honest",
+        query2: karen_goal('karen') == "nice",
+        query3: karen_goal('karen') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

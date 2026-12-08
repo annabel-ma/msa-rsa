@@ -1,0 +1,134 @@
+# score: 6.0
+<START_SCRATCHPAD>
+Karen has a private true feeling about the movie, measured on a hearts scale from 1 (worst) to 5 (best). We are told her actual feeling is 1 heart.
+
+Karen also has a communicative goal when answering Jenny's question. Her goal could be "honest" (wanting to tell Jenny the truth), "nice" (wanting to protect Jenny's feelings by being kind), or "mean" (wanting to hurt Jenny's feelings). Each goal has some prior probability before we hear what Karen said.
+
+Given her hearts and her goal, Karen chooses a word from the set {terrible, bad, okay, good, amazing}. The literal meaning of each word maps to a certain number of hearts: terrible ≈ 1 heart, bad ≈ 2 hearts, okay ≈ 3 hearts, good ≈ 4 hearts, amazing ≈ 5 hearts. A speaker with different goals will weight these words differently:
+
+- An honest speaker says whatever word best matches their true hearts, using the literal meaning function directly. They are most likely to say the word whose heart rating is closest to their actual feeling.
+- A nice speaker inflates their assessment upward — they shift toward more positive words relative to their true feeling. If they truly felt 1 heart but want to be nice, they might still say something like "okay" or even "good."
+- A mean speaker deflates their assessment downward — they shift toward more negative words. Since Karen already felt only 1 heart, a mean speaker would almost certainly say "terrible" or at worst "bad," possibly exaggerating negatively.
+
+The key reasoning: Karen actually felt 1 heart (the worst). She said "bad" (which corresponds to ~2 hearts). This is interesting because:
+- If she were honest, saying "bad" (2 hearts) when she felt 1 heart (terrible) is slightly inflated — not perfectly matching but close.
+- If she were nice, saying "bad" when she felt 1 heart is consistent with trying to soften the blow — moving up one level from "terrible" to "bad."
+- If she were mean, saying "bad" when she felt 1 heart seems too generous — a mean person would likely say "terrible" rather than soften it.
+
+Jenny does not know Karen's true feeling or goal. Jenny observes only that Karen said "bad." Jenny must reason backward: given what Karen said, which goal is most likely? Jenny knows nothing about Karen's true hearts unless she infers it from the utterance. But in our model, we condition on the true hearts being 1 (as given information in the scenario), so the inference is about the goal given both the observed utterance and the known hearts.
+
+Wait — re-reading the scenario: Jenny had no idea what people thought about the movie. So Jenny does NOT know Karen's true hearts. But the CONDITIONS state "Karen actually felt that Jenny's movie deserved 1 out of 5 hearts" — this is ground truth that we condition on for the purpose of the model, but Jenny herself doesn't know it. However, since the queries ask us to reason based on what Karen said, and we as modelers know the hearts, we should condition on the hearts and observe the utterance, then query over the goal.
+
+Actually, looking at the language-to-code translation: we condition on karens_hearts == 1 AND observe karen_said() == "bad". Then we query over karen_goal(). So the model conditions on both the true hearts and the utterance, and asks about the goal.
+
+The causal structure is:
+1. Karen's true hearts (conditioned on 1)
+2. Karen's goal (drawn from a prior over honest/nice/mean)
+3. Karen's utterance (depends on both hearts and goal)
+
+We observe the utterance ("bad") and condition on the hearts (1), then infer the goal.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- karens_hearts
+- karen_goal
+  - depends on: (prior, independent)
+- karen_said
+  - depends on: karens_hearts, karen_goal
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```webppl
+// Helper: literal meanings of words mapped to hearts
+var wordHearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Karen's true feeling about the movie (hearts 1-5)
+var karens_hearts = function(who) {
+  return mem(function() {
+    return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+  })();
+};
+
+// Karen's communicative goal
+var karen_goal = function() {
+  return mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  })();
+};
+
+// Given hearts and goal, compute distribution over what Karen would say
+var karen_utterance_dist = function(hearts, goal) {
+  // For each word, compute how likely Karen is to say it given hearts and goal
+  var scores = map(function(word) {
+    var targetHearts = wordHearts[word];
+    // Base likelihood: how well the word matches the true feeling via literal_meaning
+    var lm = literal_meaning({word: word, hearts: hearts});
+    
+    if (goal === 'honest') {
+      // Honest speaker says what matches their true feeling
+      return lm;
+    } else if (goal === 'nice') {
+      // Nice speaker inflates: shifts toward more positive words
+      // They boost words that are above their true feeling
+      var inflation = Math.max(0, targetHearts - hearts) * 0.3 + 0.1;
+      return lm * (1 + inflation);
+    } else {
+      // Mean speaker deflates: shifts toward more negative words
+      // They boost words that are below their true feeling
+      var deflation = Math.max(0, hearts - targetHearts) * 0.3 + 0.1;
+      return lm * (1 + deflation);
+    }
+  }, words);
+  
+  // Normalize to get probabilities
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  
+  return categorical(probs, words);
+};
+
+// Karen's utterance
+var karen_said = function() {
+  var hearts = karens_hearts('karen');
+  var goal = karen_goal();
+  return karen_utterance_dist(hearts, goal);
+};
+
+var model = function() {
+  // Draw latent variables
+  var hearts = karens_hearts('karen');
+  var goal = karen_goal();
+  
+  // CONDITION: Karen actually felt that Jenny's movie deserved 1 out of 5 hearts.
+  condition(hearts === 1);
+  
+  // CONDITION: "Your movie was bad," Karen said to Jenny.
+  observe(karen_said(), 'bad');
+  
+  // Return query variables
+  return {
+    goal: goal
+  };
+};
+
+var samples = Infer({method: 'enumerate', model: model});
+
+// Query 1: How likely do you think it is that Karen's goal was to be honest?
+samples.filter(function(s) { return s.goal === 'honest'; }).probability();
+
+// Query 2: How likely do you think it is that Karen's goal was to be nice?
+samples.filter(function(s) { return s.goal === 'nice'; }).probability();
+
+// Query 3: How likely do you think it is that Karen's goal was to be mean?
+samples.filter(function(s) { return s.goal === 'mean'; }).probability();
+```
+<END_SCRATCHPAD>

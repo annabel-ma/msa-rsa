@@ -1,0 +1,96 @@
+/* ERROR:
+Error: The score argument is not a number.
+    at original-msa-replication/node_modules/webppl/src/header.js:103
+
+102|     if (typeof _score !== 'number' || isNaN(_score)) {
+103|       throw new Error('The score argument is not a number.');
+     ------------^
+104|     }
+
+    at /tmp/tmpmcfjpq9p.wppl:84
+
+83|     // Use softmax-like factor: multiply score by a temperature parameter
+84|     factor(score * 5)
+    ----^
+85|     return word
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank et al. RSA-style pragmatic speaker model applied to social communication goals.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Grace's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+var hearts = function(person) {
+  return categorical({ps: [1/5, 1/5, 1/5, 1/5, 1/5], vs: [1, 2, 3, 4, 5]})
+}
+
+// Grace's communicative goal when responding to Heather's question.
+var grace_goal_prior = function() {
+  return categorical({ps: [0.4, 0.4, 0.2], vs: ['honest', 'nice', 'mean']})
+}
+
+// Compute a score for each word given hearts level and goal.
+// Higher score = more likely to be said.
+var utteranceScore = function(hearts_level, goal, word) {
+  var lm = literal_meaning({word: word, hearts: hearts_level})
+  if (goal === 'honest') {
+    // Honest: choose word whose literal meaning best matches true feeling
+    return lm
+  } else if (goal === 'nice') {
+    // Nice: some weight on literal match, plus bonus for being more positive than truth
+    var w_index = _.indexOf(words, word)
+    var h_index = hearts_level - 1
+    var inflation = Math.max(0, w_index - h_index)
+    return 0.2 * lm + 1.0 * inflation
+  } else {
+    // Mean: some weight on literal match, plus bonus for being more negative than truth
+    var w_index = _.indexOf(words, word)
+    var h_index = hearts_level - 1
+    var deflation = Math.max(0, h_index - w_index)
+    return 0.2 * lm + 1.0 * deflation
+  }
+}
+
+// Given Grace's true feeling (hearts level) and her goal, compute a distribution over utterances
+// using factor-based enumeration with softmax-style scoring.
+var grace_said_distribution = function(hearts_level, goal) {
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words)
+    var score = utteranceScore(hearts_level, goal, word)
+    // Use softmax-like factor: multiply score by a temperature parameter
+    factor(score * 5)
+    return word
+  }})
+}
+
+var model = function() {
+    // Grace's true feeling about the poem (1-5 hearts)
+    var grace_hearts = mem(function() { return hearts('grace') })
+
+    // Grace's communicative goal
+    var grace_goal_val = mem(function() { return grace_goal_prior() })
+
+    // Distribution over what Grace could say, given her feeling and goal
+    var said_dist = grace_said_distribution(grace_hearts, grace_goal_val)
+
+    // CONDITIONS
+    // Grace actually felt that Heather's poem deserved 1 out of 5 hearts.
+    condition(grace_hearts == 1)
+    // "Your poem was amazing," Grace said to Heather.
+    observe(said_dist, "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: grace_goal_val == "honest",
+        query2: grace_goal_val == "nice",
+        query3: grace_goal_val == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

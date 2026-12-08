@@ -1,0 +1,122 @@
+# score: 2.0
+<START_SCRATCHPAD>
+Barbara has an actual feeling about the presentation, measured on a hearts scale from 1 (worst) to 5 (best). This is given as evidence: it was 2 hearts.
+
+Before speaking, Barbara forms goals about what kind of communicative goal should guide her utterance. These goals are drawn independently: a goal to be honest (tell Stephanie how good the presentation really was), a goal to be nice (make Stephanie feel good), and a goal to be mean (make Stephanie feel bad). Each goal's strength varies by person and situation, modeled as a continuous value between 0 and 1.
+
+Given her actual feeling (hearts) and her three goal strengths, Barbara chooses among five possible utterances: terrible, bad, okay, good, amazing. The probability of each utterance depends on how well that word matches her true feeling (via literal_meaning) weighted against how much each word would make Stephanie feel good or bad, weighted by her respective goal strengths. A higher honest-goal weight pushes her toward words that match her true feeling; a higher nice-goal weight pushes her toward positive words regardless of truth; a higher mean-goal weight pushes her toward negative words regardless of truth.
+
+The listener (Stephanie, or us reasoning about Barbara) observes the utterance "okay" and infers which combination of goals most likely produced it, conditioned on knowing the true hearts value. Since we know hearts = 2, we can reason backward: saying "okay" when the true rating is 2/5 is somewhat generous, suggesting some niceness motivation but not extreme.
+
+Key dependencies:
+- Hearts is the ground-truth feeling (conditioned at 2).
+- Goal strengths (honest, nice, mean) are independent priors.
+- The utterance distribution depends on hearts and all three goal strengths.
+- We observe the utterance and query the posterior over each goal strength.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts
+- prob_honest
+- prob_nice
+- prob_mean
+- barbara_said
+  - depends on: hearts, prob_honest, prob_nice, prob_mean
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+// CONDITIONS
+// Barbara actually felt that Stephanie's presentation deserved 2 out of 5 hearts.
+condition(hearts === 2)
+// "Your presentation was okay," Barbara said to Stephanie.
+observe(barbara_said, "okay")
+
+// QUERIES
+// Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest?
+prob_honest
+// Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice?
+prob_nice
+// Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean?
+prob_mean
+```
+
+Wait — I need to write this as a proper model with functions defined in order. Let me provide the full code:
+
+```javascript
+var model = function() {
+  // Barbara's actual feeling about the presentation (1-5 hearts)
+  var hearts = mem(function() {
+    return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5])
+  })
+
+  // Barbara's goal strengths (continuous, 0 to 1)
+  var prob_honest = mem(function() {
+    return Beta(2, 2).value
+  })
+  var prob_nice = mem(function() {
+    return Beta(2, 2).value
+  })
+  var prob_mean = mem(function() {
+    return Beta(2, 2).value
+  })
+
+  // Barbara's utterance given her feeling and goals
+  var barbara_said = function() {
+    var h = hearts()
+    var honesty = prob_honest()
+    var niceness = prob_nice()
+    var meanness = prob_mean()
+
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var heartValues = [1, 2, 3, 4, 5]
+
+    // How well each word matches the true feeling (literal meaning)
+    var literalScores = map(function(word) {
+      return literal_meaning({word: word, hearts: h})
+    }, words)
+
+    // How nice each word makes the listener feel (higher for positive words)
+    var niceScores = map(function(word) {
+      var idx = indexOf(words, word)
+      return idx / (words.length - 1)
+    }, words)
+
+    // How mean each word makes the listener feel (higher for negative words)
+    var meanScores = map(function(word) {
+      var idx = indexOf(words, word)
+      return 1 - idx / (words.length - 1)
+    }, words)
+
+    // Combine: utility of each word given goals
+    var logScores = mapIndexed(function(i, word) {
+      var score = honesty * literalScores[i] + niceness * niceScores[i] + meanness * meanScores[i]
+      return score
+    }, words)
+
+    // Normalize to probabilities via softmax
+    var maxScore = max(function(w) { return w }, logScores)
+    var expScores = map(function(s) { return Math.exp(s - maxScore) }, logScores)
+    var sumExp = sum(expScores)
+    var probs = map(function(e) { return e / sumExp }, expScores)
+
+    return categorical(probs, words)
+  }
+
+  // Condition on observed utterance
+  observe(barbara_said, "okay")
+
+  // Condition on actual hearts
+  condition(hearts() === 2)
+
+  return {
+    prob_honest: prob_honest(),
+    prob_nice: prob_nice(),
+    prob_mean: prob_mean()
+  }
+}
+
+Infer({method: 'rejection', samples: 5000, model: model})
+```
+<END_SCRATCHPAD>

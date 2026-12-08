@@ -1,0 +1,101 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpsr953zhc.wppl:107
+
+106|   // "Your painting was terrible," Jake said to Kevin.
+107|   observe(utterance_propensity({hearts: jakes_hearts(), goal: goal_weights()}), 'terrible')
+     --^
+108|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // Jake's actual feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+  var jakes_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Jake's goal weights: which goal is primary. Each person/situation has a dominant goal.
+  // 'honest' = tell Kevin how good the work really was
+  // 'nice'   = choose words that make Kevin feel good
+  // 'mean'   = choose words that make Kevin feel bad
+  var goal_weights = mem(function() {
+    return categorical({ps: [0.6, 0.25, 0.15], vs: ['honest', 'nice', 'mean']})
+  })
+
+  // Given Jake's true feeling and his dominant goal, compute a distribution over utterances.
+  // The utterance propensity blends literal accuracy with goal-driven bias.
+  var utterance_propensity = function({hearts, goal}) {
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word literally describes the true feeling (0 to 1).
+    var literal_scores = map(function(u) {
+      return literal_meaning({word: u, hearts: hearts})
+    }, utterances)
+
+    // Goal-driven bias: shift probabilities toward or away from positive words.
+    // Positive words are indices 3 ('good') and 4 ('amazing'); negative are 0 ('terrible') and 1 ('bad').
+    var goal_bias = mapIndexed(function(i, u) {
+      if (goal == 'honest') {
+        // No extra bias; rely on literal meaning.
+        return 0
+      } else if (goal == 'nice') {
+        // Boost positive words, suppress negative ones.
+        return i >= 3 ? 2.0 : (i <= 1 ? -2.0 : 0)
+      } else {
+        // mean: boost negative words, suppress positive ones.
+        return i <= 1 ? 2.0 : (i >= 3 ? -2.0 : 0)
+      }
+    }, utterances)
+
+    // Combine literal scores with goal bias into unnormalized log-probabilities.
+    // Honest speakers weight literal meaning heavily; nice/mean speakers add their bias.
+    var base_weight = goal == 'honest' ? 5.0 : 2.0
+    var log_probs = mapIndexed(function(i, ls) {
+      // Clamp literal score to avoid log(0) producing -Infinity
+      var clamped_ls = Math.max(ls, 0.01)
+      return base_weight * Math.log(clamped_ls) + goal_bias[i]
+    }, literal_scores)
+
+    // Normalize via softmax.
+    var max_lp = max(function(x) { return x }, log_probs)
+    var exps = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+    var total = sum(exps)
+    var probs = map(function(e) { return e / total }, exps)
+
+    // Return a distribution over utterances
+    return categorical({ps: probs, vs: utterances})
+  }
+
+  // CONDITIONS
+  // Jake actually felt that Kevin's painting deserved 5 out of 5 hearts.
+  condition(jakes_hearts() == 5)
+
+  // "Your painting was terrible," Jake said to Kevin.
+  observe(utterance_propensity({hearts: jakes_hearts(), goal: goal_weights()}), 'terrible')
+
+  // QUERIES
+  // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_weights() == 'honest',
+    query2: goal_weights() == 'nice',
+    query3: goal_weights() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

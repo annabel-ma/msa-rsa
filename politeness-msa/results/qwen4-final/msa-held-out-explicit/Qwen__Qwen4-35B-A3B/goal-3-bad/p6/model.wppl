@@ -1,0 +1,77 @@
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. & Goodman, N.D. (2012) — extended with honesty/nice/mean goals.
+
+// The set of possible utterances Rebecca could use to describe the cookie.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over which goal drives Rebecca's choice of words.
+// Each person/situation draws a dominant goal from {honest, nice, mean}.
+var goalPrior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given Rebecca's true feeling (in hearts, 1-5) and her chosen goal,
+// she picks an utterance. We model this probabilistically:
+//   - honest: word whose literal_meaning best matches her hearts
+//   - nice:   biases toward words with higher literal meaning than warranted
+//   - mean:   biases toward words with lower literal meaning than warranted
+var speaker_utterance = function(hearts, goal) {
+  return Infer({method: 'enumerate', model: function() {
+    // Compute a "utility" for each utterance given hearts and goal.
+    var utility = function(utt) {
+      var lm = literal_meaning({word: utt, hearts: hearts})  // how well utt describes hearts (0-1)
+      if (goal === 'honest') {
+        // Honest speakers pick the word that best matches their true feeling.
+        return lm
+      } else if (goal === 'nice') {
+        // Nice speakers prefer words that are more positive than their true feeling.
+        // Utility is higher when the word's valence exceeds the true feeling.
+        var utt_hearts = _.findIndex(utterances, function(u) { return u === utt }) + 1  // 1-5 scale
+        return Math.max(0, 1 - Math.abs(lm - 0.5)) * 0.3 + (utt_hearts / 5) * 0.7
+      } else {
+        // Mean speakers prefer words that are more negative than warranted.
+        var utt_hearts = _.findIndex(utterances, function(u) { return u === utt }) + 1  // 1-5 scale
+        return Math.max(0, 1 - Math.abs(lm - 0.5)) * 0.3 + ((6 - utt_hearts) / 5) * 0.7
+      }
+    }
+
+    // Convert utilities to probabilities via normalization.
+    var utilities = map(function(utt) { return utility(utt) }, utterances)
+    var total = sum(utilities)
+    var probs = map(function(u) { return u / total }, utilities)
+    return categorical({vs: utterances, ps: probs})
+  }})
+}
+
+var model = function() {
+  // Rebecca's true feeling about the cookie (1 heart = worst, 5 hearts = best).
+  var rebecca_hearts = mem(function() {
+    uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Rebecca's dominant communicative goal.
+  var goal = mem(goalPrior)
+
+  // CONDITIONS
+  // Rebecca actually felt that Cheryl's cookie deserved 3 out of 5 hearts.
+  condition(rebecca_hearts() === 3)
+
+  // "Your cookie was bad," Rebecca said to Cheryl.
+  observe(speaker_utterance(rebecca_hearts(), goal), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal === 'honest',
+    query2: goal === 'nice',
+    query3: goal === 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000})
+viz(posterior)
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

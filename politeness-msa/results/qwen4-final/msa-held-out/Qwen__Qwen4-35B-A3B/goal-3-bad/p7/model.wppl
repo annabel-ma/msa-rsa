@@ -1,0 +1,72 @@
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Jasmine's true feeling about the movie on a scale from 1 heart (worst) to 5 hearts (best).
+    var jasmine_hearts = mem(function(who) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The set of possible utterances Jasmine could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Prior over Jasmine's communicative goal. People are generally more likely to be honest or nice than mean.
+    var jasmine_goalPrior = mem(function(who) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    })
+
+    // Given a true feeling (hearts) and a communicative goal, choose an utterance.
+    // If honest: pick the word that best matches her true feeling.
+    // If nice: bias toward positive words (protect the listener's feelings).
+    // If mean: bias toward negative words (harsher than warranted).
+    var jasmine_said = function({speaker, listener}) {
+      return Infer({method: 'enumerate', model: function() {
+        var hearts = jasmine_hearts(speaker)
+        var goal = jasmine_goalPrior(speaker)
+        var utt = uniformDraw(utterances)
+
+        // How well this word literally describes the true feeling (0 to 1).
+        var lm = literal_meaning({word: utt, hearts: hearts})
+
+        if (goal == 'honest') {
+          // Say what she truly thinks; probability proportional to literal match quality.
+          factor(Math.log(lm + 0.01))
+        } else if (goal == 'nice') {
+          // Bias toward saying something kinder than she feels.
+          // For each word, compute how positive it is (its position on the scale).
+          var positivity = _.indexOf(utterances, utt) / (utterances.length - 1)
+          // Blend literal accuracy with a pull toward positive words.
+          factor(Math.log(0.3 * lm + 0.7 * positivity + 0.01))
+        } else {
+          // Mean: bias toward saying something harsher than warranted.
+          var negativity = 1 - _.indexOf(utterances, utt) / (utterances.length - 1)
+          factor(Math.log(0.3 * lm + 0.7 * negativity + 0.01))
+        }
+
+        return utt
+      }})
+    }
+
+    // CONDITIONS
+    // Jasmine actually felt that Victoria's movie deserved 3 out of 5 hearts.
+    condition(jasmine_hearts('jasmine') == 3)
+    // "Your movie was bad," Jasmine said to Victoria.
+    observe(jasmine_said({speaker: 'jasmine', listener: 'victoria'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = jasmine_goalPrior('jasmine')
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

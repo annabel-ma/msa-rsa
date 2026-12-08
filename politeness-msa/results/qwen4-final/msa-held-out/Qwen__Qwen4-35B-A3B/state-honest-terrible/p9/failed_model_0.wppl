@@ -1,0 +1,80 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpt3ubnmqz.wppl:91
+
+90|     // "Your cake was terrible," Victoria said to Jasmine.
+91|     observe(speaker('victoria'), "terrible")
+    ----^
+92|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Victoria's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: reactions to baked goods tend to cluster around moderate ratings but spread across the full range.
+    var victoria_feeling = mem(function(person) {
+        return categorical({
+            ps: [0.15, 0.20, 0.30, 0.20, 0.15],
+            vs: [1, 2, 3, 4, 5]
+        })
+    })
+
+    // Whether Victoria wanted to be honest in her communication.
+    // Most people have a dispositional tendency toward honesty.
+    var wanted_to_be_honest = mem(function(person) {
+        return flip(0.8)
+    })
+
+    // The set of words Victoria could use to describe the cake.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The heart values associated with each word for literal meaning evaluation.
+    var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Speaker model: given Victoria's true feeling and whether she wants to be honest,
+    // what word does she say? An honest speaker selects the word whose literal meaning
+    // best matches her actual feeling, with some noise due to imprecision in language.
+    var speaker = function(person) {
+        var feeling = victoria_feeling(person)
+        var honest = wanted_to_be_honest(person)
+        if (honest) {
+            // Honest speaker: choose word proportional to how well it describes her feeling.
+            // Use literal_meaning to get match quality for each word, then sample with noise.
+            var match_probs = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: feeling}), 3) + 0.01
+            }, utterances)
+            // Normalize to create a probability distribution.
+            var total = sum(match_probs)
+            var normalized_probs = map(function(p) { return p / total }, match_probs)
+            return categorical({ps: normalized_probs, vs: utterances})
+        } else {
+            // Dishonest speaker: random word selection.
+            return uniformDraw(utterances)
+        }
+    }
+
+    // CONDITIONS
+    // Victoria wanted to be honest.
+    condition(wanted_to_be_honest('victoria'))
+    // "Your cake was terrible," Victoria said to Jasmine.
+    observe(speaker('victoria'), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's cake?
+    return {
+        query1: victoria_feeling('victoria')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,301 @@
+# score: 1.0
+<START_SCRATCHPAD>
+In this scenario, Barbara played a cello solo and asked Stephanie for her opinion. We need to model how Stephanie's internal feeling translates into an utterance, given that we know she wanted to be nice.
+
+The state of the world includes Stephanie's true feeling about the solo, represented as a number of hearts from 1 (terrible) to 5 (amazing). This is drawn from some prior distribution over possible feelings.
+
+Stephanie has multiple communicative goals: being honest (telling the truth), being nice (making Barbara feel good), and potentially being mean (making Barbara feel bad). The strength of each goal varies by person and situation. Here, we are told Stephanie "wanted to be nice," which conditions on the niceness goal being high relative to other goals.
+
+Given her true feeling (hearts) and her goals, Stephanie chooses a word from {terrible, bad, okay, good, amazing} to say. The probability of choosing each word depends on:
+1. How well the word matches her true feeling (via literal_meaning, which maps hearts to word appropriateness).
+2. How much she wants to be nice vs. honest vs. mean — this shifts her word choice toward words that would make Barbara feel better or worse than the truth warrants.
+
+A pragmatic listener (Barbara, or us) hearing the word "good" would reason backward: what combination of true feeling and goal weights would most likely have produced this utterance? Since we know Stephanie wanted to be nice, the inference is constrained: if she still said "good" despite wanting to be nice, her true feeling might have been lower than "good" suggests, but not impossibly so. Conversely, if her true feeling were very high, saying "good" would be both honest and nice.
+
+The key causal structure is:
+- True feeling (hearts) → influences word choice via literal meaning
+- Goals (honesty, niceness, meanness) → influence word choice by shifting away from pure honesty
+- Word choice → observed evidence
+- We infer true feeling from the observed word, conditioned on the known goal (niceness)
+
+<START_CONCEPT_TRACE>
+- felt_hearts_prior
+  - independent draw from 1 to 5
+
+- goal_weights
+  - depends on: nothing (drawn independently)
+  - represents relative strengths of honesty, niceness, meanness
+
+- said
+  - depends on: felt_hearts_prior, goal_weights
+  - draws a word from categorical distribution weighted by literal_meaning and goal-driven adjustments
+
+- wanted_to_be_nice
+  - depends on: goal_weights
+  - returns whether niceness is the dominant goal
+
+- felt_hearts
+  - depends on: felt_hearts_prior
+  - alias for the true feeling variable
+
+- observe_said
+  - uses said with observation
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Model: Stephanie's communication about Barbara's solo
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heart_levels = [1, 2, 3, 4, 5];
+
+// Prior over Stephanie's true feeling about the solo
+var felt_hearts_prior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], heart_levels);
+};
+
+// Goal weights: honesty, niceness, meanness — drawn from Dirichlet-like distribution
+// Each goal has a weight; higher weight means that goal more strongly influences word choice
+var goal_weights = function() {
+  var h = gamma(2, 1); // honesty
+  var n = gamma(2, 1); // niceness
+  var m = gamma(2, 1); // meanness
+  var total = h + n + m;
+  return {honesty: h / total, niceness: n / total, meanness: m / total};
+};
+
+// Given a true feeling (hearts) and goal weights, compute probability of each word
+var word_distribution = function(hearts, weights) {
+  // Literal meaning: how well each word describes the true feeling
+  var literal_probs = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts});
+  }, words);
+  
+  // Nice adjustment: shift toward better words (higher index = better)
+  // Meanness adjustment: shift toward worse words (lower index = worse)
+  // Honesty: stick with literal meaning
+  
+  // For each word, compute a score combining all goals
+  var scores = mapIndexed(function(i, w) {
+    var literal_score = Math.max(literal_probs[i], 0.001);
+    
+    // Niceness: prefer words that are better than truth (higher index words)
+    // The nicer someone wants to be, the more they inflate their assessment
+    var nice_shift = 0;
+    for (var j = 0; j < words.length; j++) {
+      if (j >= i) {
+        nice_shift += (j - i + 1) * 0.3;
+      }
+    }
+    var nice_score = Math.exp(nice_shift * weights.niceness);
+    
+    // Meanness: prefer words that are worse than truth (lower index words)
+    var mean_shift = 0;
+    for (var j = 0; j < words.length; j++) {
+      if (j <= i) {
+        mean_shift += (i - j + 1) * 0.3;
+      }
+    }
+    var mean_score = Math.exp(mean_shift * weights.meanness);
+    
+    // Combine: honesty pulls toward literal, niceness pulls up, meanness pulls down
+    var combined = Math.pow(literal_score, weights.honesty) * 
+                   Math.pow(nice_score, 1) * 
+                   Math.pow(mean_score, 1);
+    
+    return combined;
+  }, words);
+  
+  // Normalize
+  var sum_scores = sum(scores);
+  var probs = map(function(s) { return s / sum_scores; }, scores);
+  
+  return categorical(probs, words);
+};
+
+// Function to check if Stephanie wanted to be nice
+var wanted_to_be_nice = function(params) {
+  // This will be used as a condition - we check if niceness is the dominant goal
+  var weights = mem(goal_weights);
+  return weights.niceness > weights.honesty && weights.niceness > weights.meanness;
+};
+
+// What Stephanie said
+var said = function(params) {
+  var hearts = mem(felt_hearts_prior);
+  var weights = mem(goal_weights);
+  return word_distribution(hearts, weights);
+};
+
+// felt_hearts query function
+var felt_hearts = function(params) {
+  return mem(felt_hearts_prior);
+};
+
+var model = function() {
+  var hearts = felt_hearts_prior();
+  var weights = goal_weights();
+  
+  // Condition: Stephanie wanted to be nice
+  condition(weights.niceness > weights.honesty && weights.niceness > weights.meanness);
+  
+  // Observe: Stephanie said "good"
+  observe(word_distribution(hearts, weights), 'good');
+  
+  // Return query variables
+  return {felt_hearts: hearts};
+};
+
+var samples = Infer({method: 'rejection', samples: 10000}, model);
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt?
+mean(map(function(s) { return s.felt_hearts; }, samples));
+```
+
+Wait, let me reconsider the approach. The `literal_meaning` function is provided and I should use it properly. Also, I need to restructure to avoid loops and assignment issues in WebPPL. Let me rewrite more carefully:
+
+```javascript
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heart_levels = [1, 2, 3, 4, 5];
+
+// Prior over Stephanie's true feeling
+var felt_hearts_prior = function() {
+  return uniformDraw(heart_levels);
+};
+
+// Goal weights drawn from a distribution
+var goal_weights = function() {
+  var raw = map(function() { return exponential(1); }, [0, 1, 2]);
+  var total = sum(raw);
+  return {honesty: raw[0] / total, niceness: raw[1] / total, meanness: raw[2] / total};
+};
+
+// Compute word probabilities given hearts and goal weights
+var word_probabilities = function(hearts, weights) {
+  // Get literal meaning scores for each word
+  var lit = map(function(w) {
+    return Math.max(literal_meaning({word: w, hearts: hearts}), 0.01);
+  }, words);
+  
+  // Niceness boost: bonus for saying something better than truth
+  // Index difference: positive = saying something better
+  var nice_bonus = mapIndexed(function(i, w) {
+    var diff = i - (hearts - 1); // how much better than truth
+    return diff > 0 ? 1 + diff * weights.niceness * 2 : 1;
+  }, words);
+  
+  // Meanness penalty: bonus for saying something worse than truth
+  var mean_bonus = mapIndexed(function(i, w) {
+    var diff = (hearts - 1) - i; // how much worse than truth
+    return diff > 0 ? 1 + diff * weights.meanness * 2 : 1;
+  }, words);
+  
+  // Combined score
+  var scores = mapIndexed(function(i, _) {
+    return Math.pow(lit[i], weights.honesty * 3) * nice_bonus[i] * mean_bonus[i];
+  }, words);
+  
+  var total = sum(scores);
+  return map(function(s) { return s / total; }, scores);
+};
+
+// Check if niceness is dominant
+var wanted_to_be_nice = function(params) {
+  var weights = mem(goal_weights);
+  return weights.niceness > weights.honesty && weights.niceness > weights.meanness;
+};
+
+// What was said
+var said = function(params) {
+  var hearts = mem(felt_hearts_prior);
+  var weights = mem(goal_weights);
+  var probs = word_probabilities(hearts, weights);
+  return categorical(probs, words);
+};
+
+// Query function
+var felt_hearts = function(params) {
+  return mem(felt_hearts_prior);
+};
+
+var model = function() {
+  var hearts = felt_hearts_prior();
+  var weights = goal_weights();
+  
+  condition(weights.niceness > weights.honesty && weights.niceness > weights.meanness);
+  observe(categorical(word_probabilities(hearts, weights), words), 'good');
+  
+  return {felt_hearts: hearts};
+};
+
+var samples = Infer({method: 'rejection', samples: 50000}, model);
+mean(map(function(s) { return s.felt_hearts; }, samples));
+```
+
+Hmm, but I realize there might be issues with `exponential` and array indexing. Let me also reconsider using `map` with indices properly. Let me write a cleaner version:
+
+```javascript
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heart_levels = [1, 2, 3, 4, 5];
+
+var felt_hearts_prior = function() {
+  return uniformDraw(heart_levels);
+};
+
+var goal_weights = function() {
+  var h = exponential(1);
+  var n = exponential(1);
+  var m = exponential(1);
+  var total = h + n + m;
+  return {honesty: h / total, niceness: n / total, meanness: m / total};
+};
+
+var word_probabilities = function(hearts, weights) {
+  var lit = map(function(w) {
+    return Math.max(literal_meaning({word: w, hearts: hearts}), 0.01);
+  }, words);
+  
+  var nice_factor = mapIndexed(function(i, w) {
+    var truth_index = hearts - 1;
+    var inflation = i - truth_index;
+    return inflation > 0 ? Math.exp(inflation * weights.niceness * 2) : 1;
+  }, words);
+  
+  var mean_factor = mapIndexed(function(i, w) {
+    var truth_index = hearts - 1;
+    var deflation = truth_index - i;
+    return deflation > 0 ? Math.exp(deflation * weights.meanness * 2) : 1;
+  }, words);
+  
+  var scores = mapIndexed(function(i, w) {
+    return Math.pow(lit[i], weights.honesty * 4) * nice_factor[i] * mean_factor[i];
+  }, words);
+  
+  var total = sum(scores);
+  return map(function(s) { return s / total; }, scores);
+};
+
+var wanted_to_be_nice = function(params) {
+  var weights = mem(goal_weights);
+  return weights.niceness > weights.honesty && weights.niceness > weights.meanness;
+};
+
+var said = function(params) {
+  var hearts = mem(felt_hearts_prior);
+  var weights = mem(goal_weights);
+  var probs = word_probabilities(hearts, weights);
+  return categorical(probs, words);
+};
+
+var felt_hearts = function(params) {
+  return mem(felt_hearts_prior);
+};
+
+var model = function() {
+  var hearts = felt_hearts_prior();
+  var weights = goal_weights();
+  
+  condition(weights.niceness > weights.honesty && weights.niceness > weights.meanness);
+  observe(said({speaker: 'stephanie',
+<END_SCRATCHPAD>

@@ -1,0 +1,99 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpyv7fh278.wppl:95
+
+94|   var probs = map(function(u) { return u / total }, exp_utilities)
+95|   return categorical({vs: words, ps: probs})
+    ---------^
+96| }
+*/
+<START_WEBPPL_MODEL>
+// Helper: draw a random goal weight vector (honesty, niceness, meanness) for a person in a situation.
+var goal_weights = function({person}) {
+  // Each goal weight is drawn from a Beta-like distribution over [0, 1].
+  // We use three independent uniform draws to represent the relative importance of each goal.
+  var honesty_weight = Math.random()
+  var niceness_weight = Math.random()
+  var meanness_weight = Math.random()
+  return {
+    honesty: honesty_weight,
+    niceness: niceness_weight,
+    meanness: meanness_weight
+  }
+}
+
+// Helper: check whether a person wanted to be honest (high honesty weight relative to other goals).
+var wanted_to_be_honest = function(person) {
+  var weights = goal_weights({person: person})
+  // "Wanted to be honest" means honesty was the dominant or at least a strong goal.
+  return weights.honesty >= weights.niceness && weights.honesty >= weights.meanness
+}
+
+// Helper: compute the utility of saying a given word, given true feeling and goal weights.
+// Uses literal_meaning to get how well the word describes the feeling (honesty component),
+// plus niceness (how positive the word makes the author feel) and meanness components.
+var utterance_utility = function({word, hearts, weights}) {
+  // How accurately does this word describe the true feeling? (honesty goal)
+  var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+  // How nice is this word? Positive words make the author feel good.
+  // Map words to valence: terrible=-2, bad=-1, okay=0, good=1, amazing=2
+  var word_valence = {terrible: -2, bad: -1, okay: 0, good: 1, amazing: 2}
+  var niceness_score = word_valence[word] > 0 ? word_valence[word] / 2 : 0
+
+  // How mean is this word? Negative words make the author feel bad.
+  var meanness_score = word_valence[word] < 0 ? Math.abs(word_valence[word]) / 2 : 0
+
+  // Weighted combination of goals
+  return weights.honesty * honesty_score +
+         weights.niceness * niceness_score +
+         weights.meanness * meanness_score
+}
+
+// Pragmatic speaker model: given a person's true feeling and goal weights, choose an utterance.
+var speaker = function({person, hearts}) {
+  var weights = goal_weights({person: person})
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utilities = map(function(word) {
+    return utterance_utility({word: word, hearts: hearts, weights: weights})
+  }, words)
+  // Softmax-style selection with temperature parameter
+  var max_util = max(function(w) { return w }, utilities)
+  var exp_utilities = map(function(u) { return Math.exp(5 * (u - max_util)) }, utilities)
+  var total = sum(exp_utilities)
+  var probs = map(function(u) { return u / total }, exp_utilities)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Diana's true feeling about the review on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // CONDITIONS
+  // Diana wanted to be honest.
+  condition(wanted_to_be_honest('diana'))
+
+  // "Your review was good," Diana said to Ann.
+  observe(speaker({person: 'diana', hearts: hearts}), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Diana actually felt about Ann's review?
+  return {
+    query1: hearts()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

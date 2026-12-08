@@ -1,0 +1,91 @@
+/* ERROR:
+dist { params: { mu: 0.33, sigma: 0.2 } }
+*/
+<START_WEBPPL_MODEL>
+// Model: Diana's word choice given her true feeling and communicative goals
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Diana's actual feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+    var diana_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Draw all three goal weights together so they are normalized.
+    // Each weight represents how much that goal matters (0 to 1 range after normalization).
+    var goal_weights = mem(function() {
+        var raw_honest = Math.max(gaussian(0.33, 0.2), 0.01)
+        var raw_nice = Math.max(gaussian(0.33, 0.2), 0.01)
+        var raw_mean = Math.max(gaussian(0.33, 0.2), 0.01)
+        var total = raw_honest + raw_nice + raw_mean
+        return {
+            honest: raw_honest / total,
+            nice: raw_nice / total,
+            mean: raw_mean / total
+        }
+    })
+
+    var diana_goal_weight = function(goal) {
+        return goal_weights()[goal]
+    }
+
+    // The set of possible utterances Diana could choose
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // For each candidate utterance, compute its utility to Diana given her true feeling and goals.
+    // Utility is a weighted combination of:
+    //   - honesty: how literally accurate the word is for her true feeling (literal_meaning)
+    //   - niceness: how positive the word makes the listener feel (how well it describes 5 hearts)
+    //   - meanness: how negative the word sounds (1 minus how well it describes 1 heart)
+    var utteranceUtility = function({word, hearts}) {
+        var weights = goal_weights()
+
+        // Honesty utility: how well this word matches her true feeling
+        var honesty_utility = literal_meaning({word: word, hearts: hearts})
+
+        // Niceness utility: how positive the word sounds (how well it describes a great experience, i.e., 5 hearts)
+        var niceness_utility = literal_meaning({word: word, hearts: 5})
+
+        // Meanness utility: how negative the word sounds (how poorly it describes a terrible experience, i.e., 1 heart)
+        var meanness_utility = 1 - literal_meaning({word: word, hearts: 1})
+
+        // Combined utility is the weighted sum
+        return weights.honest * honesty_utility +
+               weights.nice * niceness_utility +
+               weights.mean * meanness_utility
+    }
+
+    // Diana chooses an utterance via softmax over utilities with temperature controlling stochasticity.
+    // Uses Infer to produce a proper distribution object.
+    var diana_said = function({speaker, hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(utterances)
+            var u = utteranceUtility({word: word, hearts: hearts})
+            var temperature = 0.1
+            factor(u / temperature)
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Diana actually felt that Ann's movie deserved 4 out of 5 hearts.
+    condition(diana_hearts('diana') == 4)
+    // "Your movie was amazing," Diana said to Ann.
+    observe(diana_said({speaker: 'diana', hearts: 4}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: diana_goal_weight('honest'),
+        query2: diana_goal_weight('nice'),
+        query3: diana_goal_weight('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

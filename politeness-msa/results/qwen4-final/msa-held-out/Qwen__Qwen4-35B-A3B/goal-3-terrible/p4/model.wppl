@@ -1,0 +1,90 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // Zack's true feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+  var heartsPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  }
+
+  // Memoized accessor for Zack's true hearts level.
+  var hearts = mem(function(who) {
+    return heartsPrior()
+  })
+
+  // Zack's communicative goal: honest, nice, or mean.
+  var goalPrior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  }
+
+  // Draw Zack's goal.
+  var goal = mem(function() {
+    return goalPrior()
+  })
+
+  // The set of possible utterances and their corresponding heart levels.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utteranceHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // Given Zack's true hearts and his goal, compute the distribution over what he says.
+  // For each candidate utterance, we compute how well that word describes the "target" feeling
+  // implied by the goal interacting with the true feeling, then normalize into probabilities.
+  var zack_says = cache(function() {
+    return Infer({method: 'enumerate', model: function() {
+      var true_hearts = hearts('zack')
+      var g = goal()
+
+      // Compute scores for each utterance based on the goal and true feeling.
+      var scores = map(function(utt) {
+        var utt_heart = utteranceHearts[utt]
+
+        if (g === 'honest') {
+          // Honest: say something matching the true feeling.
+          // Use literal_meaning to see how well the word describes the true hearts.
+          return literal_meaning({word: utt, hearts: true_hearts})
+        } else if (g === 'nice') {
+          // Nice: inflate positively. Target is one level above true feeling.
+          var target_hearts = Math.min(true_hearts + 1, 5)
+          return literal_meaning({word: utt, hearts: target_hearts})
+        } else {
+          // Mean: deflate negatively. Target is one level below true feeling.
+          var target_hearts = Math.max(true_hearts - 1, 1)
+          return literal_meaning({word: utt, hearts: target_hearts})
+        }
+      }, utterances)
+
+      // Normalize scores into probabilities (add small epsilon to avoid zeros).
+      var epsilon = 0.01
+      var adjusted_scores = map(function(s) { return s + epsilon }, scores)
+      var total = sum(adjusted_scores)
+      var probs = map(function(s) { return s / total }, adjusted_scores)
+
+      // Sample an utterance from this distribution.
+      var said = categorical({vs: utterances, ps: probs})
+      return said
+    }})
+  })
+
+  // CONDITIONS
+  // Zack actually felt that Steven's movie deserved 3 out of 5 hearts.
+  condition(hearts('zack') == 3)
+  // "Your movie was terrible," Zack said to Steven.
+  observe(zack_says(), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal() == 'honest',
+    query2: goal() == 'nice',
+    query3: goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: t is not a function
+    at original-msa-replication/node_modules/webppl/src/util.js:44
+
+43|       while (t) {
+44|         t = t()
+    ------------^
+45|       }
+
+    at /tmp/tmpszmevydu.wppl:81
+
+80|     // Adjust the meaning distribution based on the speaker's goal
+81|     var safe_adjusted = mapIndexed(function(i, val) {
+    ------------------------^
+82|         var adj = adjustedMeaningForIndex(i, lm, hearts, goal)
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke, M. & Talmy, S. (2014). Implicated premises in probabilistic models of pragmatic reasoning.
+
+// The five possible utterances, corresponding roughly to 1-5 hearts
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Jake's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best)
+var jakes_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Jake's communicative goal prior
+var jakes_goal = mem(function(person) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Helper: compute adjusted meaning for a single utterance at index i given hearts and goal
+var adjustedMeaningForIndex = function(i, lm, hearts, goal) {
+    var val = lm[i]
+    if (goal == 'honest') {
+        // Honest speaker communicates their true feeling accurately; no adjustment needed
+        return val
+    } else if (goal == 'nice') {
+        // Nice speaker softens negative feedback by shifting weight toward better words
+        return i > 0 ? Math.max(val, lm[i - 1]) : val
+    } else {
+        // Mean speaker exaggerates negativity by shifting weight toward worse words
+        return i < utterances.length - 1 ? Math.max(val, lm[i + 1]) : val
+    }
+}
+
+// Jake's speech: distribution over what Jake could say given his true feeling and goal
+// Uses literal_meaning to map each utterance to how well it describes the feeling,
+// then adjusts the mapping based on the speaker's goal.
+var jakes_speech = function({hearts, goal}) {
+    // Compute how well each utterance literally describes the feeling (0 to 1 scale)
+    var lm = map(function(utt) {
+        return literal_meaning({word: utt, hearts: hearts})
+    }, utterances)
+
+    // Adjust the meaning distribution based on the speaker's goal
+    var safe_adjusted = mapIndexed(function(i, val) {
+        var adj = adjustedMeaningForIndex(i, lm, hearts, goal)
+        return (!isNaN(adj) && adj >= 0) ? adj : 0.01
+    }, lm)
+
+    // Convert adjusted meanings to a probability distribution over utterances
+    var total = sum(safe_adjusted)
+    var probs = map(function(val) {
+        return total > 0 ? (val / total) * 0.98 + 0.004 : 0.2
+    }, safe_adjusted)
+
+    return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+    // CONDITIONS
+    // Jake actually felt that Kevin's recital performance deserved 3 out of 5 hearts.
+    condition(jakes_hearts('jake') == 3)
+    // "Your recital performance was bad," Jake said to Kevin.
+    observe(jakes_speech({hearts: jakes_hearts('jake'), goal: jakes_goal('jake')}), 'bad')
+
+    // QUERIES
+    // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: jakes_goal('jake') == 'honest',
+        query2: jakes_goal('jake') == 'nice',
+        query3: jakes_goal('jake') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

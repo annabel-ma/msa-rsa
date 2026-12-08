@@ -1,0 +1,115 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp9t1ou9x2.wppl:126
+
+125|     // "Your recital performance was good," Matt said to Larry.
+126|     observe(said_by_matt_about_recital({person: 'matt'}), "good")
+     ----^
+127|
+*/
+<START_WEBPPL_MODEL>
+// Model: Matt's evaluation of Larry's piano recital
+// A pragmatic speaker model where Matt balances honesty, niceness, and meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Matt's true feeling about the recital on a 1-5 heart scale (1=worst, 5=best).
+    // Uniform prior since we have no information about the performance quality beforehand.
+    var matt_felt_hearts = mem(function({person}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The five possible utterances Matt could use to describe the recital.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Goal weights drawn from three independent Gamma(1,1) distributions, normalized to sum to 1.
+    // This captures how much each communicative goal matters in this situation.
+    var goal_weights = mem(function({person}) {
+      var raw = mapN(function(i) { return gamma(1, 1) }, 3)
+      var total = sum(raw)
+      return map(function(r) { return r / total }, raw)
+    })
+
+    // How well each word matches Matt's true feeling (literal meaning), between 0 and 1.
+    var word_matches_feeling = function({word, hearts}) {
+      return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // How much saying a given word serves the "meanness" goal.
+    // Terrible/bad make the listener feel bad; amazing/good do not.
+    var meanness_utility = function({word}) {
+      var utilities = {'terrible': 1.0, 'bad': 0.8, 'okay': 0.3, 'good': 0.1, 'amazing': 0.0}
+      return utilities[word]
+    }
+
+    // How much saying a given word serves the "niceness" goal.
+    // Amazing/good make the listener feel good; terrible/bad do not.
+    var niceness_utility = function({word}) {
+      var utilities = {'terrible': 0.0, 'bad': 0.1, 'okay': 0.3, 'good': 0.8, 'amazing': 1.0}
+      return utilities[word]
+    }
+
+    // Scale factor to make goal weights meaningfully influence word choice.
+    var utility_scale = 10
+
+    // Matt's utterance: a softmax over combined utilities weighted by goal strengths.
+    var said_by_matt_about_recital = mem(function({person}) {
+      var hearts = matt_felt_hearts({person: person})
+      var weights = goal_weights({person: person})
+      var h_wt = weights[0] * utility_scale
+      var n_wt = weights[1] * utility_scale
+      var m_wt = weights[2] * utility_scale
+
+      // Compute the combined utility for each word
+      var utilities = map(function(word) {
+        var honest_util = word_matches_feeling({word: word, hearts: hearts})
+        var nice_util = niceness_utility({word: word})
+        var mean_util = meanness_utility({word: word})
+        return h_wt * honest_util + n_wt * nice_util + m_wt * mean_util
+      }, words)
+
+      // Convert to probabilities via softmax with numerical stability
+      var max_util = max(function(u) { return u }, utilities)
+      var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+      var total = sum(exp_utilities)
+      // Add small floor to avoid zero probabilities
+      var probs = map(function(eu) { return (eu / total) * 0.99 + 0.01 / 5 }, exp_utilities)
+
+      return categorical({vs: words, ps: probs})
+    })
+
+    // Whether a person wanted to be mean: operationalized as their meanness weight
+    // being the highest among the three goal weights.
+    var wanted_to_be_mean = function({person}) {
+      var weights = goal_weights({person: person})
+      var h_wt = weights[0]
+      var n_wt = weights[1]
+      var m_wt = weights[2]
+      return m_wt > h_wt && m_wt > n_wt
+    }
+
+    // CONDITIONS
+    // Matt wanted to be mean.
+    condition(wanted_to_be_mean({person: 'matt'}))
+    // "Your recital performance was good," Matt said to Larry.
+    observe(said_by_matt_about_recital({person: 'matt'}), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's recital performance?
+    return {
+      query1: matt_felt_hearts({person: 'matt'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "Rejection", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

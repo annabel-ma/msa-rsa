@@ -1,0 +1,115 @@
+# score: 2.0
+<START_SCRATCHPAD>
+Greg baked a cake, and Colin tasted it. How Colin actually felt about the cake is captured by a continuous or discrete internal rating from 1 heart (worst) to 5 hearts (best). This internal feeling depends on how good the cake actually was — Greg's baking skill, recipe quality, etc. — but since we don't have information about Greg's baking ability, we can model Colin's true feeling as drawn from some prior distribution over the 1–5 heart scale, perhaps centered around a moderate value like 3 hearts with some spread.
+
+Colin then needs to decide what to say to Greg. He has three communicative goals that vary in strength: honesty (telling Greg how he really feels), niceness (making Greg feel good), and meanness (making Greg feel bad). Each of these goals has a weight that varies from person to person and situation to situation. In this scenario, we are told that Colin wanted to be mean, meaning his meanness goal dominates his other goals.
+
+When choosing what to say, Colin picks from five possible utterances: "terrible," "bad," "okay," "good," or "amazing." Each utterance maps to a heart level: terrible = 1 heart, bad = 2 hearts, okay = 3 hearts, good = 4 hearts, amazing = 5 hearts. The `literal_meaning` function tells us how well each word describes a given heart level.
+
+Colin's choice of utterance is determined by a pragmatic reasoning process. He weighs each candidate utterance by how well it serves each of his active goals:
+- **Honesty**: He prefers words whose literal meaning matches his true feeling (high literal_meaning for his actual hearts).
+- **Niceness**: He prefers words that make Greg feel better than reality (words that overstate the quality, i.e., higher heart labels than his true feeling).
+- **Meanness**: He prefers words that make Greg feel worse than reality (words that understate the quality, i.e., lower heart labels than his true feeling).
+
+Since Colin wanted to be mean, his meanness goal is strongly weighted. A mean speaker would choose a word that makes Greg feel bad about his cake — even if the cake was actually good. So if Colin truly thought the cake was good (4 hearts), being mean might lead him to say "bad" or "terrible" to crush Greg's confidence. Conversely, if Colin thought the cake was terrible (1 heart), there's not much room to be meaner, so he might still say something negative.
+
+The key inference problem: We observe that Colin said "amazing" (5 hearts) and that Colin wanted to be mean. If Colin wanted to be mean, saying "amazing" is surprising because a mean speaker would typically downplay the quality. For Colin to say "amazing" while wanting to be mean, one possibility is that Colin actually thought the cake was very bad (1 heart) and is being sarcastic/over-the-top positive to mock it — but the model here treats utterances literally through the pragmatic speaker framework. More likely within the model structure, the fact that Colin said "amazing" despite wanting to be mean suggests his true feelings might have been quite low (since saying "amazing" when you want to be mean could be interpreted as extreme sarcasm), OR the meanness condition interacts with the speaker model in a way where the weights still allow certain utterances.
+
+Actually, let me reconsider. The `wanted_to_be_mean` condition sets a high weight on the meanness goal. The speaker model chooses utterances proportional to their utility given all goals. If meanness is dominant, the speaker wants to make Greg feel bad. Saying "amazing" would make Greg feel good, which contradicts meanness. So for the observation "amazing" to be consistent with wanting to be mean, we need to think about what true hearts value would make "amazing" the most likely utterance under a mean-weighted speaker.
+
+If Colin's true hearts were 1 (terrible), then saying "amazing" is maximally dishonest and maximally mean (it's sarcastic — making Greg think his terrible cake was great, only to later reveal it wasn't, or simply lying to Greg's face in an absurd way). Actually, in the literal interpretation framework, saying "amazing" to someone whose cake is terrible doesn't make them feel bad — it makes them feel good (they think it's great). 
+
+Let me re-think the meanness mechanism. Perhaps meanness means the speaker wants to hurt the listener's feelings through the act of communication itself — e.g., by being insincere or manipulative. Or perhaps the model works differently: maybe "wanted to be mean" means the speaker's goal is to make the listener feel bad, so they'd say negative things. Then observing "amazing" while being mean creates a strong inference that Colin's true feelings must have been somewhere in between, and the meanness somehow manifested in saying "amazing" anyway... 
+
+Actually, I think the simplest reading is: the speaker model has weights for honesty, niceness, and meanness. When `wanted_to_be_mean('colin')` is true, the meanness weight is set high. The speaker utility for each utterance combines all three goal contributions. Given that "amazing" was said AND meanness was high, the posterior over Colin's true hearts will be shaped by finding the heart values that make "amazing" the most probable utterance under a mean-oriented speaker.
+
+If Colin truly felt the cake was amazing (5 hearts), saying "amazing" is honest — but that doesn't serve meanness. If Colin felt it was terrible (1 heart), saying "amazing" is maximally un-honest but also doesn't directly serve meanness (it makes Greg feel good). 
+
+Perhaps the meanness is modeled as: the speaker wants to say something that is far from the truth, regardless of direction. Being mean = being maximally dishonest. In that case, if Colin's true feeling was 5 hearts (amazing), saying "amazing" wouldn't be mean at all. But if Colin's true feeling was 1 heart (terrible), saying "amazing" would be maximally mean (a lie/sarcasm). So the observation "amazing" + "wanted to be mean" would push toward Colin having truly felt the cake was terrible.
+
+Alternatively, maybe meanness means the speaker deliberately chooses words to make the listener feel bad. Then saying "amazing" wouldn't fit meanness at all unless there's some other factor. But the condition says Colin DID want to be mean AND said "amazing." The model needs to handle this combination.
+
+I think the most coherent model is:
+- Colin's true hearts: drawn from a prior (e.g., uniform or normal-ish over 1-5)
+- Colin's goals: honesty weight, niceness weight, meanness weight (each drawn from some distribution, but conditioned to be mean-dominant)
+- Speaker utility for each utterance w given true hearts h:
+  - Honesty component: literal_meaning({word: w, hearts: h}) — how accurately w describes h
+  - Niceness component: how much w overstates h (makes listener feel better) — e.g., max(0, w_hearts - h) / 4
+  - Meanness component: how much w understates h (makes listener feel worse) — e.g., max(0, h - w_hearts) / 4
+  
+Wait, but if meanness means making the listener feel bad, then saying "amazing" when the cake was bad would NOT make the listener feel bad — it would make them feel good. Unless meanness is about being sarcastic or insincere.
+
+Let me try another approach: maybe meanness is simply the opposite of niceness. Niceness = want listener to feel good = prefer higher-rated words. Meanness = want listener to feel bad = prefer lower-rated words. Then:
+- If Colin wanted to be mean, he'd prefer to say "terrible" or "bad"
+- Observing "amazing" while being mean is very surprising
+- The posterior would shift Colin's true hearts toward 5 (amazing), because only if the cake was genuinely amazing might even a mean person struggle to say something negative... No, that doesn't work either.
+
+Actually, I think the cleanest model is:
+- Meanness weight is high (conditioned)
+- The speaker utility for utterance w given hearts h includes a meanness term that rewards saying something NEGATIVE (low w_hearts relative to what's expected)
+- Saying "amazing" (w_hearts = 5) when wanting to be mean gives LOW meanness utility
+- But if Colin's true hearts were very HIGH (5), then honesty utility for "amazing" is very high, which could overcome the meanness penalty
+- Alternatively, if Colin's true hearts were very LOW (1), the meanness utility for "amazing" would be... well, "amazing" doesn't make anyone feel bad
+
+I think I'm overcomplicating this. Let me look at the structure more carefully.
+
+The standard pragmatic speaker model works like this:
+- Speaker has true belief (hearts)
+- Speaker chooses utterance to maximize: α * [honesty utility] + β * [niceness utility] + γ * [meanness utility]
+- Where honesty utility = literal_meaning(word, hearts)
+- Niceness utility = how much the word makes the listener feel good beyond the truth
+- Meanness utility = how much the word makes the listener feel bad beyond the truth
+
+For meanness: if hearts = 5 and word = "terrible" (1), the listener hears "terrible" and feels bad. This serves meanness.
+For meanness: if hearts = 1 and word = "amazing" (5), the listener hears "amazing" and feels GOOD. This does NOT serve meanness.
+
+So under this model, saying "amazing" while wanting to be mean is paradoxical. The observation would force a very specific inference.
+
+But wait — maybe the model should be simpler. Maybe:
+- Meanness = preferring to say words with LOWER heart ratings (regardless of truth)
+- Niceness = preferring to say words with HIGHER heart ratings
+
+Then if Colin wanted to be mean, he'd prefer low-rated words. Saying "amazing" (highest) while being mean is contradictory. The posterior over hearts would be pushed toward... hmm.
+
+Actually, I think the right way to think about it in the context of this specific problem setup is:
+
+The speaker model considers all three goals. Even with high meanness, there's still some honesty weight. And the meanness goal specifically rewards saying something that UNDERSTATES the quality. So:
+- If hearts = 5 and word = "amazing": high honesty, zero meanness benefit
+- If hearts = 1 and word = "amazing": zero honesty, zero meanness benefit (saying "amazing" doesn't make someone feel bad about a bad cake... wait, actually it DOES make them feel bad because they'll realize later it wasn't true? No, that's too complex.)
+
+OK let me just go with the straightforward interpretation:
+- Meanness utility for saying word w when true hearts = h: measures how much w makes the listener feel BAD. If w < h (understatement), listener feels worse → meanness served. If w ≥ h, listener feels fine or good → no meanness served.
+- So meanness utility = max(0, h - w_hearts) / 4
+
+Under this model:
+- Saying "amazing" (5) never serves meanness regardless of true hearts (since w_hearts = 5 ≥ any h)
+- Saying "amazing" only serves honesty, and only when h = 5
+
+So if Colin wanted to be mean (high γ) and said "amazing," the only way this makes sense is if:
+1. His true hearts were 5 (so honesty strongly favors "amazing")
+2. The honesty weight is strong enough to overcome the lack of meanness benefit
+3. Or the meanness weight, while high, isn't SO high that "amazing" becomes impossible
+
+This would mean: observing "amazing" + "wanted to be mean" pushes toward Colin having genuinely liked the cake (high hearts), because that's the only state where "amazing" could reasonably be chosen even by a mean person.
+
+Hmm, but that seems counterintuitive for the query. The interesting inference would be about whether Colin was being sincere or not.
+
+Let me just describe the model structure clearly and let the code handle the specifics.
+
+---
+
+**Model Description:**
+
+Greg baked a cake. Colin tasted it and formed an internal feeling about how good the cake was, measured on a scale from 1 heart (terrible) to 5 hearts (amazing). Colin's true feeling depends on the actual quality of the cake, which we don't have direct information about, so we model it with a prior over the 1–5 range.
+
+Colin then decides what to tell Greg. He has three communicative goals, each with a weight that varies across people and situations:
+- **Honesty**: the desire to accurately convey his true feeling. Utterances whose literal meaning closely matches his actual heart rating score high on honesty.
+- **Niceness**: the desire to make Greg feel good. Utterances that paint a rosier picture than the truth (higher heart words than his actual feeling) score high on niceness.
+- **Meanness**: the desire to make Greg feel bad. Utterances that paint a bleaker picture than the truth (lower heart words than his actual feeling) score high on meanness.
+
+We are told that Colin wanted to be mean, so his meanness weight is set high relative to his other goals.
+
+Colin chooses among five utterances: "terrible" (1 heart), "bad" (2 hearts), "okay" (3 hearts), "good" (4 hearts), "amazing" (5 hearts). Each utterance's probability is determined by a softmax over the combined utility from all three goals, weighted by their respective strengths. The `literal_meaning` function provides the honesty component by indicating how well each word describes a given heart level.
+
+We observe that Colin said "Your cake was amazing." Given that Colin wanted to be mean (high meanness weight), this
+<END_SCRATCHPAD>

@@ -1,0 +1,107 @@
+# score: 7.0
+<START_SCRATCHPAD>
+The model involves a speaker (Sarah) who has tasted a cookie baked by another person (Lucy) and is asked for her opinion. The core of the scenario is the tension between what Sarah truly feels and what she chooses to say, mediated by her communicative goal.
+
+**Causal Structure:**
+
+1. **True Feeling (Hearts):** Sarah's genuine assessment of the cookie is represented as a value from 1 to 5 hearts. This is the ground truth about how the cookie actually tastes to her. In this scenario, it is conditioned to be 5 hearts (the best possible).
+
+2. **Communicative Goal:** Before choosing what to say, Sarah adopts a goal for the interaction. Her goal can be 'honest' (she wants to accurately convey her true feeling), 'nice' (she wants to make Lucy feel good, perhaps exaggerating positively), or 'mean' (she wants to hurt Lucy's feelings, perhaps being unnecessarily harsh). The prior probability of each goal is drawn from a categorical distribution.
+
+3. **Utterance Choice:** Given her true feeling (hearts) and her goal, Sarah selects a word from the set {'terrible', 'bad', 'okay', 'good', 'amazing'} to describe the cookie. The choice depends on both her internal state and her goal:
+   - If her goal is 'honest', she uses the `literal_meaning` function to map her hearts value to the most appropriate word. She is likely to pick the word that best matches her true feeling but may occasionally use an adjacent word due to imprecision.
+   - If her goal is 'nice', she tends to choose a word more positive than her true feeling warrants (upward bias), especially when the true feeling is low. When the true feeling is already high (5 hearts), being nice and being honest converge.
+   - If her goal is 'mean', she tends to choose a word more negative than her true feeling warrants (downward bias), especially when the true feeling is high.
+   
+   The utterance is modeled as a distribution over words, where each word's probability is influenced by how well it matches the target sentiment (determined by hearts adjusted by the goal) via `literal_meaning`, with noise allowing for occasional mismatches.
+
+4. **Listener Inference (Lucy's perspective):** A listener (Lucy) hears the word and tries to infer Sarah's goal by reasoning backwards: given the word said, which goal is most likely? This involves considering what goals would have led Sarah to produce that particular utterance given her (unknown to the listener) true feeling. However, since we as observers know the true feeling (conditioned at 5 hearts), we can directly reason about which goals are consistent with the observed utterance given that knowledge.
+
+**Key relationships:**
+- The true feeling (hearts) is independent of the goal in the prior.
+- The utterance depends on both the true feeling and the goal.
+- Observing the utterance allows updating beliefs about the goal, conditional on the known true feeling.
+- When hearts = 5 and the word "good" is said, honesty and niceness both predict "good" or "amazing," while meanness predicts "bad" or "terrible." So "good" is more consistent with honest or nice goals than a mean one.
+
+<START_CONCEPT_TRACE>
+- sarah_hearts
+- sarah_goal_prior
+- literalMeanings
+- sarah_said
+  - depends on: sarah_hearts, sarah_goal_prior, literalMeanings
+- sarah_goal
+  - depends on: sarah_goal_prior
+</END_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+// Helper: prior over goals
+var sarah_goal_prior = function() {
+  return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+};
+
+// How Sarah says something given her hearts and goal
+var sarah_said = function(args) {
+  var hearts = args.hearts
+  var goal = args.goal
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // Determine the target hearts based on goal
+  // honest: target = actual hearts
+  // nice: shift upward (toward 5)
+  // mean: shift downward (toward 1)
+  var target_hearts = goal == 'honest' ? hearts :
+                     goal == 'nice' ? Math.min(5, hearts + 1) :
+                     Math.max(1, hearts - 2)
+  
+  // Map target hearts to word probabilities using literal_meaning
+  // literal_meaning takes {word, hearts} and returns 0-1 fit
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: target_hearts})
+  }, words)
+  
+  // Normalize to get a distribution
+  var total = sum(probs)
+  var normalized = map(function(p) { return p / total }, probs)
+  
+  // Add some smoothing/noise so no word is impossible
+  var smoothed = map(function(p) { return 0.9 * p + 0.025 }, normalized)
+  var smooth_total = sum(smoothed)
+  var final_probs = map(function(p) { return p / smooth_total }, smoothed)
+  
+  return categorical(final_probs, words)
+};
+
+var model = function() {
+  // True feeling
+  var hearts = mem(function() { return 5 })
+  condition(sarah_hearts('sarah') == 5)
+  
+  // Goal
+  var goal = mem(sarah_goal_prior)
+  
+  // What Sarah said
+  observe(sarah_said({speaker: 'sarah', listener: 'lucy'}), "good")
+  
+  // Queries
+  var q1 = goal == 'honest'
+  var q2 = goal == 'nice'
+  var q3 = goal == 'mean'
+  
+  return {q1: q1, q2: q2, q3: q3}
+};
+
+// Helper functions for conditions/queries
+var sarah_hearts = function(person) {
+  return Infer({method: 'enumerate', model: function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  }})
+};
+
+var sarah_goal = function(person) {
+  return Infer({method: 'enumerate', model: model}).goal
+};
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

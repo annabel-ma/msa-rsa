@@ -1,0 +1,77 @@
+<START_WEBPPL_MODEL>
+
+// Helper: convert utilities to probabilities via softmax
+var softmax = function(utilities) {
+  var maxU = max(function(x){return x}, utilities)
+  var exps = map(function(u) { return Math.exp(u - maxU) }, utilities)
+  var total = sum(exps)
+  return map(function(e) { return e / total }, exps)
+}
+
+var model = function() {
+
+  // Lucy's actual feeling about the recital, on a scale of 1 heart (worst) to 5 hearts (best).
+  var lucys_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // How much each goal matters to Lucy in this situation. Each is a continuous weight from 0 to 1.
+  var lucys_honest = mem(function() {
+    return beta(2, 2)
+  })
+
+  var lucys_nice = mem(function() {
+    return beta(2, 2)
+  })
+
+  var lucys_mean = mem(function() {
+    return beta(2, 2)
+  })
+
+  // The available utterances Lucy could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Compute the probability of each utterance given hearts and goal weights.
+  // Being honest: prefers words whose literal meaning matches her true feeling.
+  // Being nice: prefers words that overstate quality (make Sarah feel better).
+  // Being mean: prefers words that understate quality (make Sarah feel worse).
+  var utterance_probs = function({hearts, honest, nice, mean}) {
+    var utilities = map(function(word) {
+      var lm = literal_meaning({word: word, hearts: hearts})
+      // Honest utility: how well the word matches the true feeling
+      var honest_utility = lm
+      // Nice utility: how much the word overstates quality relative to truth
+      var nice_utility = lm
+      // Mean utility: how much the word understates quality relative to truth
+      var mean_utility = 1 - lm
+      // Weighted combination of goal utilities
+      return honest * honest_utility + nice * nice_utility + mean * mean_utility
+    }, utterances)
+    return softmax(utilities)
+  }
+
+  // CONDITIONS
+  // Lucy actually felt that Sarah's recital performance deserved 1 out of 5 hearts.
+  condition(lucys_hearts('lucy') == 1)
+  // "Your recital performance was bad," Lucy said to Sarah.
+  var probs = utterance_probs({hearts: lucys_hearts('lucy'), honest: lucys_honest(), nice: lucys_nice(), mean: lucys_mean()})
+  var bad_index = 1 // 'bad' is at index 1 in ['terrible', 'bad', 'okay', 'good', 'amazing']
+  factor(Math.log(probs[bad_index]))
+
+  // QUERIES
+  // Query 1: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: lucys_honest(),
+    query2: lucys_nice(),
+    query3: lucys_mean()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

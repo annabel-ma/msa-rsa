@@ -1,0 +1,83 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpi6utw4o4.wppl:88
+
+87|   // Heather actually felt that Grace's monologue deserved 4 out of 5 hearts.
+88|   condition(hearts == 4)
+    --^
+89|   // "Your monologue was good," Heather said to Grace.
+*/
+<START_WEBPPL_MODEL>
+// grace_performance_quality: latent variable representing how good Grace's monologue actually was (0-1 scale)
+var grace_performance_quality = function() {
+  return uniform(0, 1)
+}
+
+// heathers_hearts: Heather's genuine felt evaluation of the monologue on a 1-5 heart scale
+// Depends on Grace's actual performance quality through a noisy mapping
+var heathers_hearts = function({athlete}) {
+  var quality = grace_performance_quality()
+  // Map quality (0-1) to hearts (1-5) with some noise in Heather's perception
+  var perceived_quality = Math.min(Math.max(gaussian(quality, 0.1), 0), 1)
+  var hearts_mean = 1 + perceived_quality * 4
+  return Math.min(Math.max(Math.round(gaussian(hearts_mean, 0.5)), 1), 5)
+}
+
+// heathers_goal: Heather's communicative goal when speaking to Grace
+var heathers_goal = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+}
+
+// heathers_speech: The word Heather chooses to describe the monologue
+// Depends on her true hearts and her communicative goal
+// Uses literal_meaning to evaluate how well each word matches a perceived heart level
+var heathers_speech = function({hearts, goal}) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Perceived hearts adjusted by goal: honest=true feeling, nice=inflated, mean=deflated
+  var perceived_hearts = goal === 'nice' ? Math.min(hearts + 1, 5) :
+                         goal === 'mean' ? Math.max(hearts - 1, 1) :
+                                           hearts
+  // Evaluate how well each word describes the perceived heart level
+  var scores = map(function(word) {
+    return literal_meaning({word: word, hearts: perceived_hearts})
+  }, words)
+  // Choose word probabilistically based on how well it fits the perceived level
+  var total = sum(scores)
+  var probs = map(function(s) { return s / total }, scores)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Latent variables using mem so they stay consistent within a single sample
+  var quality = mem(grace_performance_quality)
+  var goal = mem(heathers_goal)
+  var hearts = mem(function() { return heathers_hearts({athlete: 'grace'}) })
+
+  // CONDITIONS
+  // Heather actually felt that Grace's monologue deserved 4 out of 5 hearts.
+  condition(hearts == 4)
+  // "Your monologue was good," Heather said to Grace.
+  observe(mem(function() { return heathers_speech({hearts: hearts, goal: goal}) }), "good")
+
+  // QUERIES
+  // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

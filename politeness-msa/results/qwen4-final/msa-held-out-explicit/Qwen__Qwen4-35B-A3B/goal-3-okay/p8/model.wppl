@@ -1,0 +1,74 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+
+    // BACKGROUND KNOWLEDGE
+
+    // Cheryl's true feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(speaker) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // Cheryl's dominant communication goal: honest (tell the truth), nice (make listener feel good), or mean (make listener feel bad).
+    var cheryl_goal = mem(function(speaker) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+    })
+
+    // The set of possible words Cheryl could use to describe the song.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word literally describes a given feeling level, measured between 0 and 1.
+    // A purely honest speaker would pick the word with the highest literal meaning for their true feeling.
+    var word_meaning = function(word, h) {
+        return literal_meaning({word: word, hearts: h})
+    }
+
+    // The distribution over what Cheryl says, depending on her true feeling and her active goal.
+    // An honest speaker picks the word whose literal meaning best matches her true feeling.
+    // A nice speaker picks words that are more positive than warranted by her true feeling.
+    // A mean speaker picks words that are more negative than warranted by her true feeling.
+    var cheryl_said = function({speaker, listener}) {
+        return Infer({method: 'enumerate', model: function() {
+            var h = hearts(speaker)
+            var goal = cheryl_goal(speaker)
+            var word = uniformDraw(words)
+
+            if (goal == 'honest') {
+                // Honest: weight by how accurately the word describes the true feeling.
+                factor(5 * word_meaning(word, h))
+            } else if (goal == 'nice') {
+                // Nice: prefer words that are more positive than the true feeling warrants.
+                // Shift the evaluation upward so that higher-rated words get boosted.
+                var shifted_hearts = Math.min(h + 2, 5)
+                factor(5 * word_meaning(word, shifted_hearts))
+            } else {
+                // Mean: prefer words that are more negative than the true feeling warrants.
+                // Shift the evaluation downward so that lower-rated words get boosted.
+                var shifted_hearts = Math.max(h - 2, 1)
+                factor(5 * word_meaning(word, shifted_hearts))
+            }
+
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Cheryl actually felt that Rebecca's song deserved 3 out of 5 hearts.
+    condition(hearts('cheryl') == 3)
+    // "Your song was okay," Cheryl said to Rebecca.
+    observe(cheryl_said({speaker: 'cheryl', listener: 'rebecca'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: cheryl_goal('cheryl') == 'honest',
+        query2: cheryl_goal('cheryl') == 'nice',
+        query3: cheryl_goal('cheryl') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

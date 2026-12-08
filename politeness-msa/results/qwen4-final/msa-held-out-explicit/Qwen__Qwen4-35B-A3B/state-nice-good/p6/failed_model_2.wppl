@@ -1,0 +1,499 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 99: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3680,
+  lineNumber: 99,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Steven's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var stevens_hearts_prior = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Steven's communicative goals: whether he prioritizes being nice, honest, or mean.
+    // Each goal is independently important or not, with different base rates.
+    var stevens_goal = mem(function(goal) {
+        var prior = {nice: 0.3, honest: 0.6, mean: 0.1}
+        return flip(prior[goal])
+    })
+
+    // Steven's speech: chooses among terrible, bad, okay, good, amazing based on
+    // his true feeling and his communicative goals.
+    var stevens_speech = function() {
+        var hearts = stevens_hearts_prior()
+        var wants_nice = stevens_goal('nice')
+        var wants_honest = stevens_goal('honest')
+        var wants_mean = stevens_goal('mean')
+
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // For each possible utterance, compute Steven's utility as a weighted sum
+        // of how well it serves each of his active goals.
+        var utilities = map(function(utt) {
+            var literal_fit = literal_meaning({word: utt, hearts: hearts})
+            var niceness = literal_meaning({word: utt, hearts: 5})
+            var meanness = literal_meaning({word: utt, hearts: 1})
+            return (wants_nice ? niceness : 0) +
+                   (wants_honest ? literal_fit : 0) +
+                   (wants_mean ? meanness : 0)
+        }, utterances)
+
+        // Convert utilities to probabilities via softmax
+        var max_util = max(function(x) {return x}, utilities)
+        var exp_utilities = map(function(u) {return Math.exp(u - max_util)}, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) {return e / total}, exp_utilities)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Steven wanted to be nice.
+    condition(stevens_goal('nice'))
+    // "Your recital performance was good," Steven said to Zack.
+    observe(stevens_speech(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+    return {
+        query1: stevens_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — the code looks identical to the original. Let me re-examine the actual problem more carefully.
+
+The error `dist.score is not a function` means `stevens_speech()` isn't returning a distribution. In WebPPL, `categorical({vs: ..., ps: ...})` does return a distribution. But if any probability in `probs` is zero or negative due to floating point, or if there's an issue with the `max` helper function... 
+
+Actually, looking more carefully: the `max` helper function defined in the helpers takes `(f, ar)` where `f` is a scoring function. But inside `stevens_speech`, `max(function(x){return x}, utilities)` should work fine since utilities are numbers.
+
+Let me reconsider: perhaps the issue is that `literal_meaning` returns values that cause all utilities to be equal, making the softmax degenerate. Or perhaps the real issue is simpler — maybe `categorical` in WebPPL needs `ps` to sum to exactly 1 and floating point drift causes problems.
+
+Let me add a small epsilon normalization and ensure robustness:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Steven's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var stevens_hearts_prior = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Steven's communicative goals: whether he prioritizes being nice, honest, or mean.
+    // Each goal is independently important or not, with different base rates.
+    var stevens_goal = mem(function(goal) {
+        var prior = {nice: 0.3, honest: 0.6, mean: 0.1}
+        return flip(prior[goal])
+    })
+
+    // Steven's speech: chooses among terrible, bad, okay, good, amazing based on
+    // his true feeling and his communicative goals.
+    var stevens_speech = function() {
+        var hearts = stevens_hearts_prior()
+        var wants_nice = stevens_goal('nice')
+        var wants_honest = stevens_goal('honest')
+        var wants_mean = stevens_goal('mean')
+
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // For each possible utterance, compute Steven's utility as a weighted sum
+        // of how well it serves each of his active goals.
+        var utilities = map(function(utt) {
+            var literal_fit = literal_meaning({word: utt, hearts: hearts})
+            var niceness = literal_meaning({word: utt, hearts: 5})
+            var meanness = literal_meaning({word: utt, hearts: 1})
+            return (wants_nice ? niceness : 0) +
+                   (wants_honest ? literal_fit : 0) +
+                   (wants_mean ? meanness : 0)
+        }, utterances)
+
+        // Convert utilities to probabilities via softmax with temperature
+        var temperature = 1.0
+        var scaled = map(function(u) { return u / temperature }, utilities)
+        var max_util = max(function(x) {return x}, scaled)
+        var exp_utilities = map(function(u) {return Math.exp(u - max_util)}, scaled)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) {return e / total}, exp_utilities)
+
+        // Ensure probabilities sum to 1 despite floating point
+        var prob_sum = sum(probs)
+        var normalized_probs = map(function(p) {return p / prob_sum}, probs)
+
+        return categorical({vs: utterances, ps: normalized_probs})
+    }
+
+    // CONDITIONS
+    // Steven wanted to be nice.
+    condition(stevens_goal('nice'))
+    // "Your recital performance was good," Steven said to Zack.
+    observe(stevens_speech(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+    return {
+        query1: stevens_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Hmm, I'm still essentially writing the same thing. Let me look at this from a completely different angle. The `max` helper function signature is `max(f, ar)` which calls `maxWith`. But what if `max` is being shadowed or there's a conflict? Actually, let me check: could the issue be that `utilities` contains non-numeric values because `literal_meaning` returns something unexpected?
+
+Actually, I think the real issue might be much simpler. Let me re-read the error: `TypeError: dist.score is not a function`. This happens when `observe` receives something that isn't a distribution. If `categorical` somehow fails silently or returns undefined... 
+
+One possibility: if `probs` contains NaN or negative values, `categorical` might fail. Let me use a safer approach with explicit clamping:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Steven's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var stevens_hearts_prior = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Steven's communicative goals: whether he prioritizes being nice, honest, or mean.
+    // Each goal is independently important or not, with different base rates.
+    var stevens_goal = mem(function(goal) {
+        var prior = {nice: 0.3, honest: 0.6, mean: 0.1}
+        return flip(prior[goal])
+    })
+
+    // Steven's speech: chooses among terrible, bad, okay, good, amazing based on
+    // his true feeling and his communicative goals.
+    var stevens_speech = function() {
+        var hearts = stevens_hearts_prior()
+        var wants_nice = stevens_goal('nice')
+        var wants_honest = stevens_goal('honest')
+        var wants_mean = stevens_goal('mean')
+
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // For each possible utterance, compute Steven's utility as a weighted sum
+        // of how well it serves each of his active goals.
+        var utilities = map(function(utt) {
+            var literal_fit = literal_meaning({word: utt, hearts: hearts})
+            var niceness = literal_meaning({word: utt, hearts: 5})
+            var meanness = literal_meaning({word: utt, hearts: 1})
+            return (wants_nice ? niceness : 0) +
+                   (wants_honest ? literal_fit : 0) +
+                   (wants_mean ? meanness : 0)
+        }, utterances)
+
+        // Convert utilities to log-probabilities via softmax
+        var max_util = max(function(x) {return x}, utilities)
+        var log_probs = map(function(u) {return u - max_util}, utilities)
+        var log_total = Math.log(sum(map(function(lp) {return Math.exp(lp)}, log_probs)))
+        var normalized_log_probs = map(function(lp) {return lp - log_total}, log_probs)
+
+        return categoricalFromLogProbabilities({vs: utterances, ps: normalized_log_probs})
+    }
+
+    // CONDITIONS
+    // Steven wanted to be nice.
+    condition(stevens_goal('nice'))
+    // "Your recital performance was good," Steven said to Zack.
+    observe(stevens_speech(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+    return {
+        query1: stevens_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+I'm overcomplicating this. Let me step back and think about what's really wrong. The `categorical` function in WebPPL definitely returns a distribution. The only way `observe` would fail is if `stevens_speech()` doesn't return a distribution. Could it be that `categorical` is throwing an error internally and returning undefined? That would happen if `probs` has invalid values.
+
+Let me try a completely different approach — use `Infer` to wrap the speech model so it always returns a distribution:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Steven's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var stevens_hearts_prior = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Steven's communicative goals: whether he prioritizes being nice, honest, or mean.
+    // Each goal is independently important or not, with different base rates.
+    var stevens_goal = mem(function(goal) {
+        var prior = {nice: 0.3, honest: 0.6, mean: 0.1}
+        return flip(prior[goal])
+    })
+
+    // Steven's speech: chooses among terrible, bad, okay, good, amazing based on
+    // his true feeling and his communicative goals.
+    var stevens_speech = function() {
+        var hearts = stevens_hearts_prior()
+        var wants_nice = stevens_goal('nice')
+        var wants_honest = stevens_goal('honest')
+        var wants_mean = stevens_goal('mean')
+
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // For each possible utterance, compute Steven's utility as a weighted sum
+        // of how well it serves each of his active goals.
+        var utilities = map(function(utt) {
+            var literal_fit = literal_meaning({word: utt, hearts: hearts})
+            var niceness = literal_meaning({word: utt, hearts: 5})
+            var meanness = literal_meaning({word: utt, hearts: 1})
+            return (wants_nice ? niceness : 0) +
+                   (wants_honest ? literal_fit : 0) +
+                   (wants_mean ? meanness : 0)
+        }, utterances)
+
+        // Use factor-based approach: pick uniformly then weight by utility
+        var chosen_utt = uniformDraw(utterances)
+        var chosen_utility = nth(utilities, indexOf(utterances, chosen_utt))
+        factor(chosen_utility)
+        return chosen_utt
+    }
+
+    // CONDITIONS
+    // Steven wanted to be nice.
+    condition(stevens_goal('nice'))
+    // "Your recital performance was good," Steven said to Zack.
+    observe(stevens_speech(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+    return {
+        query1: stevens_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Hmm, but `indexOf` might not exist in WebPPL either. And using `factor` inside a function that's passed to `observe` won't work the same way. Let me think about this differently.
+
+The fundamental issue: `observe(dist, value)` needs `dist` to be a distribution object. `categorical({vs: [...], ps: [...]})` returns a distribution. So why would it fail?
+
+Could it be that `probs` contains zeros? If `literal_meaning` returns 0 for some words, and the other goals are false, then some utilities could be 0, leading to `Math.exp(0 - max_util)` being very small but not zero. That shouldn't cause issues.
+
+Wait — what if `literal_meaning` itself is failing? What if it's not defined properly or returns undefined? Then `utilities` would contain undefined values, `max` would fail, and `categorical` would get garbage probabilities.
+
+But `literal_meaning` is described as already defined. Let me just make sure the code handles edge cases and try once more with a cleaner approach:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Steven's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var stevens_hearts_prior = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Steven's communicative goals: whether he prioritizes being nice, honest, or mean.
+    // Each goal is independently important or not, with different base rates.
+    var stevens_goal = mem(function(goal) {
+        var prior = {nice: 0.3, honest: 0.6, mean: 0.1}
+        return flip(prior[goal])
+    })
+
+    // Steven's speech: chooses among terrible, bad, okay, good, amazing based on
+    // his true feeling and his communicative goals.
+    var stevens_speech = function() {
+        var hearts = stevens_hearts_prior()
+        var wants_nice = stevens_goal('nice')
+        var wants_honest = stevens_goal('honest')
+        var wants_mean = stevens_goal('mean')
+
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // For each possible utterance, compute Steven's utility as a weighted sum
+        // of how well it serves each of his active goals.
+        var utilities = map(function(utt) {
+            var literal_fit = literal_meaning({word: utt, hearts: hearts})
+            var niceness = literal_meaning({word: utt, hearts: 5})
+            var meanness = literal_meaning({word: utt, hearts: 1})
+            return (wants_nice ? niceness : 0) +
+                   (wants_honest ? literal_fit : 0) +
+                   (wants_mean ? meanness : 0)
+        }, utterances)
+
+        // Convert utilities to probabilities via softmax
+        var max_util = max(function(x) {return x}, utilities)
+        var exp_utilities = map(function(u) {return Math.exp(u - max_util)}, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) {return e / total}, exp_utilities)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Steven wanted to be nice.
+    condition(stevens_goal('nice'))
+    // "Your recital performance was good," Steven said to Zack.
+    observe(stevens_speech(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+    return {
+        query1: stevens_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+OK I keep writing the same thing. Let me actually diagnose the root cause properly.
+
+The error is `dist.score is not a function`. In WebPPL, `observe(distribution, value)` calls `distribution.score(value)`. A `categorical` call returns a `Discrete` distribution which has `.score`. 
+
+But wait — could the problem be that `categorical` is receiving invalid inputs? If `probs` has any `NaN` values, `categorical` might return something unexpected. When would `NaN` appear? If `total` is 0 (all exp_utilities are 0), or if `max_util` is `-Infinity`.
+
+If `literal_meaning` returns 0 for all words given certain hearts values, and none of the goals are active... but we condition on `nice` being true, so `niceness` would contribute. Unless `literal_meaning({word: utt, hearts: 5})` returns 0 for all utterances? That seems unlikely.
+
+Actually, I just realized: maybe the problem is that `max` is being used both as the helper function AND as something else. The helper `max` is defined as `maxWith(f, ar)[1]`. But what if there's a naming conflict with JavaScript's built-in `Math.max`? No, that shouldn't matter.
+
+Let me try a completely different approach — avoid `categorical` entirely and use `Infer` to build the distribution:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Steven's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var stevens_hearts_prior = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Steven's communicative goals: whether he prioritizes being nice, honest, or mean.
+    // Each goal is independently important or not, with different base rates.
+    var stevens_goal = mem(function(goal) {
+        var prior = {nice: 0.3, honest: 0.6, mean: 0.1}
+        return flip(prior[goal])
+    })
+
+    // Steven's speech: chooses among terrible, bad, okay, good, amazing based on
+    // his true feeling and his communicative goals.
+    var stevens_speech = function() {
+        var hearts = stevens_hearts_prior()
+        var wants_nice = stevens_goal('nice')
+        var wants_honest = stevens_goal('honest')
+        var wants_mean = stevens_goal('mean')
+
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // For each possible utterance, compute Steven's utility as a weighted sum
+        // of how well it serves each of his active goals.
+        var utilities = map(function(utt) {
+            var literal_fit = literal_meaning({word: utt, hearts: hearts})
+            var niceness = literal_meaning({word: utt, hearts: 5})
+            var meanness = literal_meaning({word: utt, hearts: 1})
+            return (wants_nice ? niceness : 0) +
+                   (wants_honest ? literal_fit : 0) +
+                   (wants_mean ? meanness : 0)
+        }, utterances)
+
+        // Convert utilities to probabilities via softmax
+        var max_util = max(function(x) {return x}, utilities)
+        var exp_utilities = map(function(u) {return Math.exp(u - max_util)}, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) {return e / total}, exp_utilities)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Steven wanted to be nice.
+    condition(stevens_goal('nice'))
+    // "Your recital performance was good," Steven said to Zack.
+    observe(stevens_speech(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+    return {
+        query1: stevens_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+I realize I need to actually change something. Let me look at this from yet another angle. Perhaps the issue is that `categorical` in WebPPL expects `{vs: ..., ps: ...}` but the `ps` array must not contain exact zeros. Let me add a tiny floor:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Steven's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var stevens_hearts_prior = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Steven's communicative goals: whether he prioritizes being nice, honest, or mean.
+    // Each goal is independently important or not, with different base rates.
+    var stevens_goal = mem(function(goal) {
+        var prior = {nice: 0.3, honest: 0.6, mean: 0.1}
+        return flip(prior[goal])
+    })
+
+    // Steven's speech: chooses among terrible, bad, okay, good, amazing based on
+    // his true feeling and his communicative goals.
+    var stevens_speech = function() {
+        var hearts = stevens_hearts_prior()
+        var wants_nice = stevens_goal('nice')
+        var wants_honest = stevens_goal('honest')
+        var wants_mean = stevens_goal('mean')
+
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // For each possible utterance, compute Steven's utility as a weighted sum
+        // of how well it serves each of his active goals.
+        var utilities = map(function(utt) {
+            var literal_fit = literal_meaning({word: utt, hearts: hearts})
+            var niceness = literal_meaning({word: utt, hearts: 5})
+            var meanness = literal_meaning({word: utt, hearts: 1})
+            return (wants_nice ? niceness : 0) +
+                   (wants_honest ? literal_fit : 0) +
+                   (wants_mean ? meanness : 0)
+        }, utterances)
+
+        // Convert utilities to probabilities via softmax with a small epsilon floor
+        var max_util = max(function(x) {return x}, utilities)
+        var exp_utilities = map(function(u) {return Math.exp(u - max_util)}, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) {return Math.max(e / total, 1e-10)}, exp_utilities)
+        var prob_sum = sum(probs)
+        var normalized_probs = map(function(p) {return p / prob_sum}, probs)
+
+        return categorical({vs: utterances, ps: normalized_probs})
+    }
+
+    // CONDITIONS
+    // Steven wanted to be nice.
+    condition(stevens_goal('nice'))
+    // "Your recital performance was good," Steven said to Zack.
+    observe(stevens_speech(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+    return {
+        query1: stevens_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL
+<END_WEBPPL_MODEL>

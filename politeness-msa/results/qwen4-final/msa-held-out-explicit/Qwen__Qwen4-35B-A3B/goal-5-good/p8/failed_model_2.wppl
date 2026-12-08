@@ -1,0 +1,123 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpgxld80fg.wppl:130
+
+129|   // "Your review was good," Justine said to Kelly.
+130|   observe(speaker_utterance({hearts: 5}), "good")
+     --^
+131|
+*/
+<START_WEBPPL_MODEL>
+// Helper: which goal is dominant given the goal weights
+var argMaxGoal = function(weights) {
+  var goals = ['honest', 'nice', 'mean']
+  return goals[argMax(function(g) { return weights[g] }, goals)]
+}
+
+// Utility of an utterance for the honesty goal: how well the word describes the true feeling (0 to 1)
+var utility_honest = function({hearts, word}) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Utility of an utterance for the niceness goal: prefer words that make Kelly feel better than deserved.
+var utility_nice = function({hearts, word}) {
+  var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  var word_val = word_hearts[word]
+  // Niceness utility: how much above the true feeling this word lifts Kelly's perception, normalized.
+  var lift = Math.max(0, word_val - hearts) / 4  // normalize to 0-1 range
+  // Also factor in that a positive-sounding word is generally nice
+  var positivity = (word_val - 1) / 4  // 0 for terrible, 1 for amazing
+  return 0.6 * lift + 0.4 * positivity
+}
+
+// Utility of an utterance for the meanness goal: prefer words that make Kelly feel worse than deserved.
+var utility_mean = function({hearts, word}) {
+  var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  var word_val = word_hearts[word]
+  // Meanness utility: how much below the true feeling this word drags Kelly's perception down.
+  var drop = Math.max(0, hearts - word_val) / 4  // normalize to 0-1 range
+  // Also factor in that a negative-sounding word is generally mean
+  var negativity = (5 - word_val) / 4  // 1 for terrible, 0 for amazing
+  return 0.6 * drop + 0.4 * negativity
+}
+
+// Build all weight combinations on the simplex using nested map instead of flatMap
+var buildAllWeights = function() {
+  var steps = [0, 0.25, 0.5, 0.75, 1.0]
+  var pairs = []
+  map(function(p_h) {
+    map(function(p_n) {
+      var p_m = 1.0 - p_h - p_n
+      if (p_m >= 0) {
+        pairs.push({honest: p_h, nice: p_n, mean: p_m})
+      }
+    }, steps)
+  }, steps)
+  return pairs
+}
+
+var all_weights = buildAllWeights()
+
+// Pragmatic speaker model: Justine chooses an utterance based on her true feeling and goal weights.
+var speaker_utterance = cache(function({hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var weights = uniformDraw(all_weights)
+    var p_honest = weights.honest
+    var p_nice = weights.nice
+    var p_mean = weights.mean
+
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word = categorical({
+      vs: words,
+      ps: map(function(w) {
+        var u_h = utility_honest({hearts: hearts, word: w})
+        var u_n = utility_nice({hearts: hearts, word: w})
+        var u_m = utility_mean({hearts: hearts, word: w})
+        // Combined utility is weighted sum of goal utilities
+        var combined = p_honest * u_h + p_nice * u_n + p_mean * u_m
+        // Convert to probability via softmax-like approach
+        return Math.exp(combined * 5)
+      }, words)
+    })
+
+    return {word: word, goal: argMaxGoal(weights),
+            p_honest: p_honest, p_nice: p_nice, p_mean: p_mean}
+  }})
+})
+
+var model = function() {
+  // Justine's true feeling about the review (1-5 hearts)
+  var hearts_justine_felt = mem(function({person}) {
+    // Prior: uniform over 1-5 hearts
+    uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // CONDITIONS
+  // Justine actually felt that Kelly's review deserved 5 out of 5 hearts.
+  condition(hearts_justine_felt('justine') == 5)
+
+  // "Your review was good," Justine said to Kelly.
+  observe(speaker_utterance({hearts: 5}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: speaker_utterance({hearts: 5}).goal('honest'),
+    query2: speaker_utterance({hearts: 5}).goal('nice'),
+    query3: speaker_utterance({hearts: 5}).goal('mean')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

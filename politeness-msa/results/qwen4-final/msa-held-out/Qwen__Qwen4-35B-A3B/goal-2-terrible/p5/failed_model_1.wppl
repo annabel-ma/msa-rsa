@@ -1,0 +1,82 @@
+/* ERROR:
+TypeError: categorical.sample is not a function
+    at /tmp/tmp8c46dr53.wppl:89
+
+88|         // Return the distribution (not a sample) so observe() can use .score()
+89|         return categorical.sample({vs: words, ps: normalized})
+    ---------------------------^
+90|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Possible words Frank could use, ordered from most negative to most positive
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Frank's true internal feeling about the review, on a scale of 1 heart (worst) to 5 hearts (best)
+    var frank_hearts = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Frank's communicative goal: honest (convey true feeling), nice (soften message), or mean (harshen message)
+    var frank_goal = mem(function({person}) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+    })
+
+    // How Frank chooses what word to say given his true feeling and communicative goal.
+    // Uses literal_meaning to get how well each word describes the feeling level,
+    // then adjusts the distribution based on the goal.
+    var frank_said_to_albert = mem(function({speaker, hearer}) {
+        var hearts = frank_hearts({person: speaker})
+        var goal = frank_goal({person: speaker})
+
+        // Get how well each word literally describes the feeling (returns probability in [0,1])
+        var lm_probs = map(function(word) {
+            return literal_meaning({word: word, hearts: hearts})
+        }, words)
+
+        // Adjust word probabilities based on communicative goal
+        var adjusted_probs = mapIndexed(function(i, p) {
+            if (goal == 'honest') {
+                // Say what you feel: follow literal meaning directly
+                return Math.max(p, 0.01)
+            } else if (goal == 'nice') {
+                // Shift toward more positive words (higher indices)
+                var shift_bonus = i / (words.length - 1) * 0.3
+                return Math.max(p + shift_bonus, 0.01)
+            } else {
+                // goal == 'mean': shift toward more negative words (lower indices)
+                var shift_penalty = (words.length - 1 - i) / (words.length - 1) * 0.3
+                return Math.max(p - shift_penalty, 0.01)
+            }
+        }, lm_probs)
+
+        // Normalize to form a valid distribution
+        var total = sum(adjusted_probs)
+        var normalized = map(function(p) { return p / total }, adjusted_probs)
+
+        // Return the distribution (not a sample) so observe() can use .score()
+        return categorical.sample({vs: words, ps: normalized})
+    })
+
+    // CONDITIONS
+    // Frank actually felt that Albert's review deserved 2 out of 5 hearts.
+    condition(frank_hearts({person: 'frank'}) == 2)
+    // "Your review was terrible," Frank said to Albert.
+    observe(frank_said_to_albert({speaker: 'frank', hearer: 'albert'}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Frank said, how likely do you think it is that Frank's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Frank said, how likely do you think it is that Frank's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Frank said, how likely do you think it is that Frank's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: frank_goal({person: 'frank'}) == "honest",
+        query2: frank_goal({person: 'frank'}) == "nice",
+        query3: frank_goal({person: 'frank'}) == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

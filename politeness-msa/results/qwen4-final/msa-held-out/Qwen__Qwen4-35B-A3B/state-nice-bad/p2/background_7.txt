@@ -1,0 +1,100 @@
+# score: 8.0
+<START_SCRATCHPAD>
+
+In this scenario, James wrote a book review and wants to know how Kyle felt about it. Kyle has read the review and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is determined by the quality of the review — a well-written review would naturally lead to more hearts, while a poor one would lead to fewer.
+
+Kyle also has a social disposition: he may or may not want to be nice to James. If Kyle wants to be nice, he will try to say something more positive than he truly feels, in order to avoid hurting James's feelings. If Kyle does not particularly want to be nice, he will simply report his honest opinion.
+
+When Kyle chooses what word to say ("terrible," "bad," "okay," "good," or "amazing"), he maps his target feeling level to a word. The mapping from feeling to word is guided by the `literal_meaning` function, which tells us how well each word describes a given number of hearts. A pragmatic speaker model captures this: Kyle chooses among possible words with probabilities proportional to how well each word matches his intended communicated feeling (which may differ from his true feeling if he wants to be nice), weighted by a noise/optimality parameter.
+
+The listener (James, or an outside observer) hears the word and must reason backwards: given that Kyle said "bad," what did Kyle actually feel? The observer knows Kyle wanted to be nice, so they infer that Kyle's true feeling was likely worse than what "bad" literally suggests — because if Kyle had genuinely thought the review was good or amazing, he would have said so directly. But if Kyle already felt it was bad, saying "bad" while wanting to be nice doesn't require much softening. So the true feeling is inferred by considering which true feelings would have led a niceness-motivated speaker to choose the word "bad."
+
+Key causal structure:
+- Kyle's true feeling (hearts) depends on the quality of the review (unknown to us, drawn from a prior over 1–5).
+- Whether Kyle wants to be nice is a separate binary disposition.
+- Kyle's communicated feeling depends on his true feeling and whether he wants to be nice (if nice, he shifts upward).
+- What Kyle says depends on his communicated feeling via a noisy mapping through literal_meaning.
+- The observer conditions on Kyle wanting to be nice and observes what Kyle said, then infers the true feeling.
+
+<START_CONCEPT_TRACE>
+- kyle_felt_hearts
+- wanted_to_be_nice
+- communicated_feeling
+  - depends on: kyle_felt_hearts, wanted_to_be_nice
+- word_from_feeling
+  - depends on: communicated_feeling
+- kyle_said
+  - depends on: word_from_feeling, wanted_to_be_nice
+</START_CONCEPT_TRACE>
+
+For Query 1, we compute the posterior distribution of `kyle_felt_hearts('kyle', 'james')` given that Kyle wanted to be nice and said "bad."
+
+```webppl
+// Helper: prior over true feeling (1-5 hearts)
+var kyle_felt_hearts = function(person, about) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+// Whether person wants to be nice
+var wanted_to_be_nice = function(person) {
+  return mem(function() {
+    return flip(0.7); // most people tend to want to be nice
+  })();
+};
+
+// Given true hearts and niceness motivation, compute the communicated feeling (on 1-5 scale)
+var communicated_feeling = function(true_hearts, nice) {
+  if (!nice) {
+    return true_hearts;
+  } else {
+    // Shift up: stay same or go up by 1 (capped at 5)
+    var options = [];
+    var probs = [];
+    for (var shift = 0; shift <= 2; shift++) {
+      var val = Math.min(5, true_hearts + shift);
+      options.push(val);
+      probs.push(shift === 0 ? 0.3 : (shift === 1 ? 0.4 : 0.3));
+    }
+    return categorical(probs, options);
+  }
+};
+
+// Map a feeling (1-5) to a word using literal_meaning, with some noise
+var word_from_feeling = function(feeling_hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var scores = map(function(w) {
+    return literal_meaning({word: w, hearts: feeling_hearts});
+  }, words);
+  // Convert scores to probabilities via softmax-like normalization
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  return categorical(probs, words);
+};
+
+// What Kyle said to James
+var kyle_said = function(kyle, james) {
+  var true_h = kyle_felt_hearts(kyle, james);
+  var nice = wanted_to_be_nice(kyle);
+  var comm = communicated_feeling(true_h, nice);
+  return word_from_feeling(comm);
+};
+
+var model = function() {
+  var kyle = 'kyle';
+  var james = 'james';
+
+  // Conditions
+  condition(wanted_to_be_nice(kyle));
+  observe(kyle_said(kyle, james), "bad");
+
+  // Queries
+  return {
+    kyle_felt_hearts: kyle_felt_hearts(kyle, james)
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

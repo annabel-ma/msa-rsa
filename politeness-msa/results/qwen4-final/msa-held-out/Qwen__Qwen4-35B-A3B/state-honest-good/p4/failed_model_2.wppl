@@ -1,0 +1,96 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpz0q3sx63.wppl:107
+
+106|   // "Your review was good," Diana said to Ann.
+107|   observe(speaker(hearts(), honest()), "good")
+     --^
+108|
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework
+
+// The set of possible words Diana could use
+var word_utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// Prior over Diana's true feeling about the review (1-5 hearts), uniform since Ann had no info
+var prior_hearts = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over whether Diana wants to be honest
+var prior_honesty = function() {
+  return flip(0.5)
+}
+
+// For a given heart level, compute the probability of each word being the best descriptor
+// using the literal_meaning function which maps hearts to word appropriateness
+var literal_meaning_profiles = function(hearts) {
+  // Returns an array of literal meaning scores for each word at this heart level
+  return map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, word_utterances)
+}
+
+// When Diana is honest, she picks the word whose literal meaning best matches her true hearts
+// We model this probabilistically: she picks words proportional to their literal meaning scores
+var honest_speaker = function(hearts) {
+  var profiles = literal_meaning_profiles(hearts)
+  // Convert literal meaning scores to probabilities via normalization
+  var total = sum(profiles)
+  var probs = map(function(p) { return p / total }, profiles)
+  return categorical({vs: word_utterances, ps: probs})
+}
+
+// When Diana is dishonest, she may shade toward more positive words (to be polite)
+var dishonest_speaker = function(hearts) {
+  // A dishonest speaker shifts upward - uses the literal meaning profile shifted by +1 heart
+  var shifted_hearts = Math.min(hearts + 1, 5)
+  var profiles = literal_meaning_profiles(shifted_hearts)
+  var total = sum(profiles)
+  var probs = map(function(p) { return p / total }, profiles)
+  return categorical({vs: word_utterances, ps: probs})
+}
+
+// Speaker chooses utterance based on honesty and true feeling
+var speaker = function(hearts, honest) {
+  return honest ? honest_speaker(hearts) : dishonest_speaker(hearts)
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Diana's true feeling about the review on a scale from 1 to 5 hearts
+  var hearts = mem(function() {
+    return prior_hearts()
+  })
+
+  // Whether Diana wants to be honest
+  var honest = mem(function() {
+    return prior_honesty()
+  })
+
+  // CONDITIONS
+  // Diana wanted to be honest.
+  condition(honest())
+
+  // "Your review was good," Diana said to Ann.
+  observe(speaker(hearts(), honest()), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Diana actually felt about Ann's review?
+  return {
+    query1: hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

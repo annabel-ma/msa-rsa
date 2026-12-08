@@ -1,0 +1,118 @@
+# score: 5.0
+<START_SCRATCHPAD>
+Henry baked cookies and has no idea how people perceive them. George tasted one cookie and forms a genuine feeling about it on a scale from 1 heart (worst) to 5 hearts (best). The quality of the cookie determines George's true feeling, with some noise around the expected quality.
+
+George then needs to communicate his feeling to Henry. He chooses among five words: terrible, bad, okay, good, amazing. Each word maps to a range of feelings via literal_meaning — e.g., "amazing" is more appropriate for higher heart values, "terrible" for lower ones. However, George also has social goals that influence what he actually says. These goals include being honest (choosing a word that accurately reflects his true feeling), being nice (choosing a word that makes Henry feel good), and being mean (choosing a word that makes Henry feel bad). The weight of each goal varies by person and situation.
+
+In this case, George wanted to be honest, meaning honesty is the dominant goal in his word choice. Despite this, we still need to model the full space of possible utterances given his true feeling and his desire for honesty.
+
+The listener (us) observes George's statement ("amazing") and knows George wanted to be honest. We need to infer George's actual feeling by reasoning backwards: given that an honest person said "amazing," what was their true feeling likely to be? An honest speaker would choose "amazing" most often when their feeling is high, but there may be some residual noise or variation in how strictly they apply honesty.
+
+Key causal chain:
+- Cookie quality → George's true feeling (with noise)
+- George's true feeling + George's goals → George's utterance
+- We observe the utterance and know the goal (honesty), so we infer the feeling
+
+The concept trace:
+- cookie_quality: the inherent quality of Henry's cookie
+- george_feeling: George's true feeling, depends on cookie_quality
+- goals: George's relative weights on honesty, niceness, meanness
+- wanted_to_be_honest: whether honesty is the dominant goal
+- literal_listener: interprets a word as reflecting a feeling level
+- pragmatic_speaker: chooses a word based on feeling and goals
+- george_said_to_henry: the distribution over what George could say
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- cookie_quality
+- george_feeling
+  - depends on: cookie_quality
+- goals
+- wanted_to_be_honest
+  - depends on: goals
+- literal_listener
+  - depends on: literal_meaning
+- pragmatic_speaker
+  - depends on: george_feeling, goals, literal_listener
+- george_said_to_henry
+  - depends on: pragmatic_speaker
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: George's true feeling about the cookie (1-5 hearts)
+var george_feeling = function() {
+  var cookie_quality = mem(function() { return uniformDraw([1, 2, 3, 4, 5]); });
+  // George's feeling is roughly the cookie quality with some noise
+  var noise = uniformDraw([-1, 0, 1]);
+  var raw = cookie_quality() + noise;
+  return Math.max(1, Math.min(5, raw));
+};
+
+// George's goals: weights on honesty, niceness, meanness
+var goals = function() {
+  var h = mem(function() { return uniformDraw([0, 1, 2, 3, 4]); });
+  var n = mem(function() { return uniformDraw([0, 1, 2, 3, 4]); });
+  var m = mem(function() { return uniformDraw([0, 1, 2, 3, 4]); });
+  return {honesty: h, niceness: n, meanness: m};
+};
+
+// Whether George wanted to be honest (honesty is the dominant goal)
+var wanted_to_be_honest = function(person) {
+  var g = goals();
+  return g.honesty >= g.niceness && g.honesty >= g.meanness && g.honesty > 0;
+};
+
+// Literal listener: probability of interpreting a word as corresponding to a given feeling
+var literal_listener = function(word, feeling) {
+  return literal_meaning({word: word, hearts: feeling});
+};
+
+// Pragmatic speaker: chooses a word based on feeling and goals
+var pragmatic_speaker = function(feeling, g) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  return Infer({method: 'enumerate', model: function() {
+    var chosen_word = uniformDraw(words);
+    // Utility: how well the word matches the true feeling (honesty)
+    var honesty_util = literal_meaning({word: chosen_word, hearts: feeling});
+    // Niceness utility: prefer positive words
+    var niceness_util = 0;
+    if (chosen_word === 'amazing') niceness_util = 1.0;
+    else if (chosen_word === 'good') niceness_util = 0.75;
+    else if (chosen_word === 'okay') niceness_util = 0.5;
+    else if (chosen_word === 'bad') niceness_util = 0.25;
+    else if (chosen_word === 'terrible') niceness_util = 0.0;
+    // Meanness utility: prefer negative words
+    var meanness_util = 1.0 - niceness_util;
+    
+    var total_util = g.honesty * honesty_util + g.niceness * niceness_util + g.meanness * meanness_util;
+    factor(total_util);
+    return chosen_word;
+  }});
+};
+
+// What George said to Henry
+var george_said_to_henry = function() {
+  var feeling = george_feeling();
+  var g = goals();
+  return pragmatic_speaker(feeling, g);
+};
+
+var model = function() {
+  // CONDITIONS
+  // George wanted to be honest.
+  condition(wanted_to_be_honest('george'));
+  
+  // "Your cookie was amazing," George said to Henry.
+  observe(george_said_to_henry(), 'amazing');
+  
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt?
+  var result = george_feeling();
+  return result;
+};
+
+Infer({method: 'rejection', model: model, samples: 5000});
+```
+<END_SCRATCHPAD>

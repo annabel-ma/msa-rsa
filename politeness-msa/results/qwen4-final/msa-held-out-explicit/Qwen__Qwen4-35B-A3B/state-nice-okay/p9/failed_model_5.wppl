@@ -1,0 +1,115 @@
+/* ERROR:
+TypeError: t.softmax is not a function
+    at original-msa-replication/node_modules/adnn/ad/functions.js:542
+
+541| 	forward: function(t) {
+542| 		return t.softmax();
+     -----------^
+543| 	},
+
+    at /tmp/tmprq_xpc2o.wppl:118
+
+117|     var utilities = utterance_utilities()
+118|     return softmax(utilities, utterances)
+     -----------^
+119|   }
+*/
+<START_WEBPPL_MODEL>
+// Model: Pragmatic communication about a book review
+// Stephanie evaluates Barbara's review (1-5 hearts), then chooses what to say
+// based on communicative goals (honesty, niceness, meanness).
+
+var model = function() {
+  // The set of possible utterances and their "kindness" to the listener.
+  // kindness ranges from -2 (very mean) to +2 (very nice).
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var kindness_values = [-2, -1, 0, 1, 2]
+
+  // How well each word describes a given feeling level (1-5 hearts),
+  // measured empirically via literal_meaning.
+  var word_for_hearts = cache(function(hearts) {
+    return {
+      terrible: literal_meaning({word: 'terrible', hearts: hearts}),
+      bad:      literal_meaning({word: 'bad',      hearts: hearts}),
+      okay:     literal_meaning({word: 'okay',     hearts: hearts}),
+      good:     literal_meaning({word: 'good',     hearts: hearts}),
+      amazing:  literal_meaning({word: 'amazing',  hearts: hearts})
+    }
+  })
+
+  // Stephanie's actual feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+  var stephanie_felt = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Stephanie's communicative goal weights for this situation.
+  // Each goal weight is drawn from a Beta distribution; higher values indicate stronger motivation.
+  var goal_weights = mem(function() {
+    return {
+      honesty: beta(2, 2),   // centered around 0.5
+      niceness: beta(2, 2),  // centered around 0.5
+      meanness: beta(2, 2)   // centered around 0.5
+    }
+  })
+
+  // Whether Stephanie prioritized being nice in this situation.
+  // Returns true if niceness is her dominant communicative goal.
+  var wanted_to_be_nice = function(person) {
+    var weights = goal_weights()
+    return weights.niceness >= weights.honesty && weights.niceness >= weights.meanness
+  }
+
+  // Helper: compute kindness score for an utterance by its index, mapped to [0, 1]
+  var kindness_for_index = function(i) {
+    return (kindness_values[i] + 2) / 4
+  }
+
+  // Helper: compute meanness penalty for an utterance by its index
+  // Maps negative kindness values to a positive penalty
+  var meanness_penalty_for_index = function(i) {
+    return Math.max(0, -(kindness_values[i])) / 2
+  }
+
+  // Compute the utility of each utterance given Stephanie's true feeling and goal weights.
+  // Utility combines:
+  //   + honesty_weight * how accurately the word describes her true feeling
+  //   + niceness_weight * how kind the word is to Barbara
+  //   - meanness_weight * how unkind the word would be
+  var utterance_utilities = function() {
+    var felt = stephanie_felt()
+    var weights = goal_weights()
+    var word_probs = word_for_hearts(felt)
+
+    return mapIndexed(function(i, utt) {
+      var honesty_utility = weights.honesty * word_probs[utt]
+      var niceness_utility = weights.niceness * kindness_for_index(i)
+      var meanness_pen = weights.meanness * meanness_penalty_for_index(i)
+      return honesty_utility + niceness_utility - meanness_pen
+    }, utterances)
+  }
+
+  // Stephanie's utterance: returns a distribution over what she could say,
+  // using softmax over utilities (returns a proper distribution object).
+  var stephanie_said = function() {
+    var utilities = utterance_utilities()
+    return softmax(utilities, utterances)
+  }
+
+  // CONDITIONS
+  // Stephanie wanted to be nice.
+  condition(wanted_to_be_nice('stephanie'))
+  // "Your review was okay," Stephanie said to Barbara.
+  observe(stephanie_said(), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt about Barbara's review?
+  return {
+    query1: stephanie_felt()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

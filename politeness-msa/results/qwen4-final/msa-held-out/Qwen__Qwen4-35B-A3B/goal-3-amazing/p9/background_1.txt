@@ -1,0 +1,108 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Hailey baked cookies and wants to know how they taste. Mika has tasted the cookie and forms a genuine feeling about it, rated on a hearts scale from 1 (worst) to 5 (best). This true feeling is independent of any social considerations.
+
+When Hailey asks Mika for their opinion, Mika must decide what goal to have in responding: to be honest (report their true feeling accurately), to be nice (spare Hailey's feelings by saying something more positive than they truly feel), or to be mean (say something negative regardless, perhaps to hurt Hailey's feelings). Each goal is equally likely a priori.
+
+Given Mika's goal and their true feeling (measured in hearts), Mika chooses an utterance from the set {terrible, bad, okay, good, amazing}. The choice depends on how well each word matches Mika's true feeling according to its literal meaning (how many hearts each word typically describes), but also on how consistent that word is with Mika's chosen goal. An honest speaker picks the word whose literal meaning best matches their true hearts rating. A nice speaker picks a word that is more positive than their true feeling warrants. A mean speaker picks a word that is more negative than their true feeling warrants. The probability of choosing each word is proportional to the product of its literal match quality and its goal-consistency.
+
+Mika's true hearts rating is observed to be 3 out of 5. Mika said "amazing." We want to infer which goal Mika had, by reasoning backward from the utterance through the speaker model.
+
+- mika_hearts: Mika's true feeling about the cookie, measured in hearts (1–5).
+- mika_goal: Mika's communicative goal — 'honest', 'nice', or 'mean'.
+- literalMeaning: maps each utterance to how well it describes a given hearts level (using literal_meaning).
+- goalConsistency: given a goal and a hearts level, how consistent is it to say a particular word under that goal.
+- mika_said: the word Mika actually utters, drawn from a distribution over words parameterized by mika_hearts and mika_goal.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- mika_hearts
+- mika_goal
+- literalMeaning
+  - depends on: nothing (uses literal_meaning helper)
+- goalConsistency
+  - depends on: mika_goal, mika_hearts, literalMeaning
+- mika_said
+  - depends on: mika_hearts, mika_goal, literalMeaning, goalConsistency
+</START_CONCEPT_TRACE>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// Helper: literal meaning of each utterance at a given hearts level
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var literalMeaning = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts});
+};
+
+// Goal consistency: how consistent is saying a word given the goal and true hearts?
+// For honest: consistency = literal match quality (higher match = more consistent)
+// For nice: prefer words that are more positive than the true feeling
+// For mean: prefer words that are more negative than the true feeling
+var goalConsistency = function(goal, hearts, word) {
+  var wordIndex = indexOf(word, utterances);
+  var heartIndex = hearts; // 1-5 maps to index 0-4 conceptually, but we use hearts directly
+  if (goal === 'honest') {
+    // Honest speakers say what matches their feeling
+    return Math.pow(literalMeaning(word, hearts), 2);
+  } else if (goal === 'nice') {
+    // Nice speakers exaggerate positively: prefer words with higher index than hearts
+    var positivityBonus = Math.max(0, (wordIndex + 1 - hearts)) / 4;
+    return Math.pow(positivityBonus, 0.5) * Math.pow(literalMeaning(word, hearts), 0.5);
+  } else { // mean
+    // Mean speakers exaggerate negatively: prefer words with lower index than hearts
+    var negativityBonus = Math.max(0, (hearts - (wordIndex + 1))) / 4;
+    return Math.pow(negativityBonus, 0.5) * Math.pow(literalMeaning(word, hearts), 0.5);
+  }
+};
+
+// Mika's utterance distribution given hearts and goal
+var mikaUtteranceDist = function(hearts, goal) {
+  var scores = map(function(w) {
+    return goalConsistency(goal, hearts, w) + 0.001; // small floor to avoid zeros
+  }, utterances);
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  return categorical(probs, utterances);
+};
+
+var model = function() {
+  // Mika's true feeling: conditioned to 3 hearts
+  var mika_hearts = mem(function() { return 3; });
+
+  // Mika's goal: uniform prior over honest, nice, mean
+  var mika_goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+
+  // Mika says something based on her feeling and goal
+  var mika_said = mem(function() {
+    return Infer({method: 'enumerate', model: function() {
+      return mikaUtteranceDist(mika_hearts(), mika_goal());
+    }});
+  });
+
+  // Condition: Mika actually felt 3 hearts
+  condition(mika_hearts() == 3);
+
+  // Observe: Mika said "amazing"
+  observe(mika_said(), 'amazing');
+
+  return {mika_goal: mika_goal()};
+};
+
+// Query 1: How likely is Mika's goal to be honest?
+Infer({method: 'enumerate', model: model}, function(samples) {
+  return mean(map(function(s) { return s.mika_goal === 'honest' ? 1 : 0; }, samples));
+});
+
+// Query 2: How likely is Mika's goal to be nice?
+Infer({method: 'enumerate', model: model}, function(samples) {
+  return mean(map(function(s) { return s.mika_goal === 'nice' ? 1 : 0; }, samples));
+});
+
+// Query 3: How likely is Mika's goal to be mean?
+Infer({method: 'enumerate', model: model}, function(samples) {
+  return mean(map(function(s) { return s.mika_goal === 'mean' ? 1 : 0; }, samples));
+});
+</START_LANGUAGE_TO_WEBPPL_CODE>
+<END_SCRATCHPAD>

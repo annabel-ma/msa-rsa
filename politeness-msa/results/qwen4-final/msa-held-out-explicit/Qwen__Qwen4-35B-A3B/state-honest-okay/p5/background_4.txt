@@ -1,0 +1,141 @@
+# score: 6.0
+<START_SCRATCHPAD>
+In this scenario, Kyle made a movie and James saw it. We need to model James's true feeling about the movie, his communicative goals, and how those combine to produce his utterance.
+
+James's true feeling about the movie is drawn from a uniform distribution over 1 to 5 hearts (terrible to amazing). This represents our prior uncertainty about what James actually thought before hearing anything.
+
+James has three communicative goals that vary in strength: honesty (wanting to accurately convey his true opinion), niceness (wanting to make Kyle feel good), and meanness (wanting to make Kyle feel bad). Each goal's importance is drawn independently from some distribution (e.g., each could be drawn from a Beta or uniform distribution, or modeled as a categorical weighting). The condition tells us James wanted to be honest, meaning his honesty weight is high relative to other goals.
+
+Given James's true feeling (in hearts) and his goal weights, James chooses an utterance from {terrible, bad, okay, good, amazing}. The probability of each utterance depends on two factors: (1) how well the word matches his true feeling (honesty component, using literal_meaning which maps hearts to word fit), and (2) how well the word serves his niceness or meanness goals (i.e., whether saying it would make Kyle feel better or worse than the truth). The utterance is chosen via a softmax-like combination weighted by the goal strengths. A pragmatic listener (Kyle, or we as observers) reasons backward: given that James said "okay," what is the most likely true feeling?
+
+The key reasoning is: since James wanted to be honest, his utterance should be close to his true feeling. "Okay" corresponds roughly to 3 hearts via literal_meaning. But because niceness/meanness goals still have some weight, the true feeling could be somewhat above or below 3. The posterior over James's true feeling is proportional to the prior times the probability he would say "okay" given that feeling and his goal weights.
+
+Concepts:
+- james_felt_about_movie: James's true feeling (1-5 hearts), uniform prior
+- goal_weights: James's weights on honesty, niceness, and meanness
+- wanted_to_be_honest: whether James's honesty goal dominates (conditioned on being true)
+- literal_listener: for a given feeling and word, how well does the word match the feeling (uses literal_meaning)
+- nice_listener: for a given feeling and word, how much does saying it please the recipient
+- james_said: distribution over utterances given feeling and goals, combining honesty/niceness/meanness
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- james_felt_about_movie
+
+- goal_weights
+  - depends on: nothing
+
+- literal_listener
+  - depends on: literal_meaning
+
+- nice_listener
+  - depends on: nothing
+
+- mean_listener
+  - depends on: nothing
+
+- james_said
+  - depends on: james_felt_about_movie, goal_weights, literal_listener, nice_listener, mean_listener
+
+- wanted_to_be_honest
+  - depends on: goal_weights
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Model: James's true feeling about Kyle's movie, his goals, and his utterance
+
+var movie_owner = 'kyle';
+var speaker_name = 'james';
+
+// James's true feeling about the movie: 1 to 5 hearts, uniform prior
+var james_felt_about_movie = function() {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+// Goal weights: honesty, niceness, meanness — each drawn from a distribution
+// Using Dirichlet-like approach: draw three values and normalize
+var goal_weights = function() {
+  return mem(function() {
+    var h = gamma(2, 1);
+    var n = gamma(2, 1);
+    var m = gamma(2, 1);
+    var total = h + n + m;
+    return {honesty: h / total, niceness: n / total, meanness: m / total};
+  })();
+};
+
+// Whether James wanted to be honest: honesty weight is the largest
+var wanted_to_be_honest = function(name) {
+  var w = goal_weights();
+  return w.honesty >= w.niceness && w.honesty >= w.meanness;
+};
+
+// Literal listener: how well does a word match the true feeling?
+// Uses literal_meaning with the number of hearts
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heart_values = [1, 2, 3, 4, 5];
+
+var literal_listener = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts});
+};
+
+// Nice listener: how much does saying this word please the recipient?
+// Saying something more positive than reality is nice; saying something less positive is not nice.
+// We model this as: the higher the word valence relative to actual feeling, the nicer it is.
+var word_valence = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+
+var nice_listener = function(word, hearts) {
+  // How much saying this word makes the person feel good
+  // If the word overstates quality, it's nice; if it understates, it's not
+  var diff = word_valence[word] - hearts;
+  // Map to 0-1 range: diff ranges from -4 to 4
+  return Math.max(0, Math.min(1, (diff + 4) / 8));
+};
+
+// Mean listener: how much does saying this word hurt the recipient?
+var mean_listener = function(word, hearts) {
+  // If the word understates quality, it's mean
+  var diff = hearts - word_valence[word];
+  return Math.max(0, Math.min(1, (diff + 4) / 8));
+};
+
+// James's utterance distribution given his feeling and goals
+var james_said = function(args) {
+  var movie_owner_arg = args.movie_owner;
+  var feeling = james_felt_about_movie();
+  var weights = goal_weights();
+  
+  return categorical(
+    map(function(w) {
+      var lit = literal_listener(w, feeling);
+      var nice = nice_listener(w, feeling);
+      var mean = mean_listener(w, feeling);
+      // Combine with weights, use softmax-like scoring
+      var score = weights.honesty * lit + weights.niceness * nice + weights.meanness * mean;
+      // Add small epsilon to avoid zero probabilities
+      return Math.max(0.001, score);
+    }, words),
+    words
+  );
+};
+
+var model = function() {
+  // CONDITIONS
+  // James wanted to be honest.
+  condition(wanted_to_be_honest('james'));
+  
+  // "Your movie was okay," James said to Kyle.
+  observe(james_said({movie_owner: 'kyle'}), "okay");
+  
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think James actually felt about Kyle's movie?
+  return james_felt_about_movie();
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

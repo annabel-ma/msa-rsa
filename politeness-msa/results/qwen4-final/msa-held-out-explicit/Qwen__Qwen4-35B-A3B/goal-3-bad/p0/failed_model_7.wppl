@@ -1,0 +1,99 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpuw_wezyd.wppl:106
+
+105|     // "Your song was bad," Zack said to Steven.
+106|     observe(zack_said_to_steven(zack_hearts('steven_song'), zack_goal()), 'bad')
+     ----^
+107|
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by Frank et al. RSA models of politeness and honesty in communication
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Zack's true feeling about Steven's song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var zack_hearts = mem(function(song) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior distribution over communicative goals.
+    // Honesty is the most common default; niceness is less common; meanness is least common.
+    var goalPrior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    }
+
+    // Zack's primary communicative goal, drawn from the prior.
+    var zack_goal = mem(function() {
+      return goalPrior()
+    })
+
+    // The set of words Zack could use to describe the song.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // For each word, the probability distribution over heart levels (1-5) it typically describes.
+    // Captures natural vagueness: e.g., "bad" mostly maps to 1-2 hearts but can cover others.
+    var wordHeartDist = {
+      terrible: [0.60, 0.25, 0.10, 0.03, 0.02],
+      bad:      [0.20, 0.40, 0.25, 0.10, 0.05],
+      okay:     [0.05, 0.15, 0.40, 0.25, 0.15],
+      good:     [0.02, 0.05, 0.20, 0.40, 0.33],
+      amazing:  [0.01, 0.02, 0.07, 0.25, 0.65]
+    }
+
+    // Given Zack's true feeling (hearts) and his goal, compute a distribution over possible utterances.
+    // The goal shifts the perceived quality before choosing a word:
+    //   honest: perceive the true hearts level
+    //   nice: inflate perception toward positive (shift up by ~1 heart)
+    //   mean: deflate perception toward negative (shift down by ~1 heart)
+    var zack_said_to_steven = function(hearts, goal) {
+      var perceived_hearts = goal == 'nice' ? Math.min(hearts + 1, 5) :
+                             goal == 'mean' ? Math.max(hearts - 1, 1) :
+                                              hearts
+
+      // For each word, compute the probability of saying it given the perceived hearts.
+      // We use the word's heart-distribution evaluated at the perceived hearts level,
+      // raised to a power to sharpen the match, then normalize.
+      var sharpness = 2.0
+      var raw_scores = map(function(word) {
+        var dist = wordHeartDist[word]
+        var p = dist[perceived_hearts - 1]
+        return Math.pow(p, sharpness)
+      }, utterances)
+
+      // Normalize into a proper probability distribution.
+      var total = sum(raw_scores)
+      var word_probs = map(function(s) { return s / total }, raw_scores)
+
+      return categorical({vs: utterances, ps: word_probs})
+    }
+
+    // CONDITIONS
+    // Zack actually felt that Steven's song deserved 3 out of 5 hearts.
+    condition(zack_hearts('steven_song') == 3)
+    // "Your song was bad," Zack said to Steven.
+    observe(zack_said_to_steven(zack_hearts('steven_song'), zack_goal()), 'bad')
+
+    // QUERIES
+    // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: zack_goal() == 'honest',
+        query2: zack_goal() == 'nice',
+        query3: zack_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

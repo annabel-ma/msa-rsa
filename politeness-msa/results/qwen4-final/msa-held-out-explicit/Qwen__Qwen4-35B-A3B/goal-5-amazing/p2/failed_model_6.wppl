@@ -1,0 +1,91 @@
+/* ERROR:
+Error: The score argument is not a number.
+    at original-msa-replication/node_modules/webppl/src/header.js:103
+
+102|     if (typeof _score !== 'number' || isNaN(_score)) {
+103|       throw new Error('The score argument is not a number.');
+     ------------^
+104|     }
+
+    at /tmp/tmp38m_7dz_.wppl:89
+
+88|             var idx = indexOf(words, word)
+89|             factor(raw_scores[idx])
+    ------------^
+90|             return word
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Kyle's actual feeling about the recital performance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var kyles_hearts = mem(function() {
+        return categorical({ps: [0.1, 0.15, 0.2, 0.25, 0.3], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Kyle's dominant communicative goal: honest (tell the truth), nice (make James feel good), or mean (make James feel bad).
+    var kyles_goal = mem(function() {
+        return categorical({ps: [0.4, 0.4, 0.2], vs: ['honest', 'nice', 'mean']})
+    })
+
+    // Helper: find the index of an element in an array (replaces indexOf which is unavailable in WebPPL).
+    var indexOf = function(arr, elem) {
+        var indices = mapIndexed(function(i, x) { return x === elem ? i : -1 }, arr)
+        var found = filter(function(v) { return v >= 0 }, indices)
+        return found.length > 0 ? found[0] : -1
+    }
+
+    // Kyle's speech given their actual feeling and dominant goal.
+    // Uses literal_meaning to evaluate how well each word matches the true feeling,
+    // then adjusts the weighting based on the speaker's goal.
+    var kyles_speech = mem(function(hearts, goal) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var lm = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+
+        var beta = 8   // temperature: higher means more peaked around the best option
+
+        // Compute raw scores for each word under each goal
+        var raw_scores = mapIndexed(function(i, val) {
+            var base = beta * Math.log(Math.max(val, 0.01))
+            if (goal === 'honest') {
+                // Honest: choose the word most literally accurate for the true feeling
+                return base
+            } else if (goal === 'nice') {
+                // Nice: shift toward positive words regardless of true feeling
+                var positivity = (i + 1) / 5
+                return base + 4 * Math.log(positivity)
+            } else {
+                // Mean: shift toward negative words regardless of true feeling
+                var negativity = (5 - i) / 5
+                return base + 4 * Math.log(negativity)
+            }
+        }, words)
+
+        // Use Infer with factor to let WebPPL handle normalization safely
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            var idx = indexOf(words, word)
+            factor(raw_scores[idx])
+            return word
+        }})
+    })
+
+    // CONDITIONS
+    // Kyle actually felt that James's recital performance deserved 5 out of 5 hearts.
+    condition(kyles_hearts() == 5)
+    // "Your recital performance was amazing," Kyle said to James.
+    observe(kyles_speech(kyles_hearts(), kyles_goal()), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kyles_goal() == "honest",
+        query2: kyles_goal() == "nice",
+        query3: kyles_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,109 @@
+<START_WEBPPL_MODEL>
+// Model: Sarah's utterance about Lucy's painting, balancing honesty, niceness, and meanness.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible words Sarah could use to describe the painting.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Sarah's true feeling about the painting, on a 1-5 heart scale (1=worst, 5=best).
+    var sarah_hearts = mem(function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Sarah's social goals: how much she cares about being honest, nice, or mean.
+    // These are continuous weights in [0, 1] that vary from person to person and situation to situation.
+    var goals = mem(function() {
+        var honest_weight = Math.max(0, Math.min(1, gaussian(0.5, 0.25)))
+        var nice_weight = Math.max(0, Math.min(1, gaussian(0.5, 0.25)))
+        var mean_weight = Math.max(0, Math.min(1, gaussian(0.3, 0.25)))
+        return {honest: honest_weight, nice: nice_weight, mean: mean_weight}
+    })
+
+    // Helper: get the probability of saying each word under the "honest" goal.
+    // Honest means choosing the word whose literal meaning best matches the true feeling.
+    var honest_word_probs = function(hearts) {
+        var raw_probs = map(function(word) {
+            return literal_meaning({word: word, hearts: hearts})
+        }, words)
+        var total = sum(raw_probs)
+        return total > 0 ? map(function(p) { return p / total }, raw_probs) : [0.2, 0.2, 0.2, 0.2, 0.2]
+    }
+
+    // Helper: get the probability of saying each word under the "nice" goal.
+    // Nice means choosing a word that implies higher hearts than the truth (make them feel good).
+    var nice_word_probs = function(hearts) {
+        var inflated_hearts = Math.min(5, hearts + 2)
+        var raw_probs = map(function(word) {
+            return literal_meaning({word: word, hearts: inflated_hearts})
+        }, words)
+        var total = sum(raw_probs)
+        return total > 0 ? map(function(p) { return p / total }, raw_probs) : [0.2, 0.2, 0.2, 0.2, 0.2]
+    }
+
+    // Helper: get the probability of saying each word under the "mean" goal.
+    // Mean means choosing a word that implies lower hearts than the truth (make them feel bad).
+    var mean_word_probs = function(hearts) {
+        var deflated_hearts = Math.max(1, hearts - 2)
+        var raw_probs = map(function(word) {
+            return literal_meaning({word: word, hearts: deflated_hearts})
+        }, words)
+        var total = sum(raw_probs)
+        return total > 0 ? map(function(p) { return p / total }, raw_probs) : [0.2, 0.2, 0.2, 0.2, 0.2]
+    }
+
+    // Combined utterance distribution: weighted mixture of honest, nice, and mean word choices.
+    // Returns a distribution over words using factor-based construction for reliability.
+    var says = mem(function({speaker, listener}) {
+        var hearts = sarah_hearts()
+        var g = goals()
+
+        // Compute word probabilities under each goal.
+        var honest_probs = honest_word_probs(hearts)
+        var nice_probs = nice_word_probs(hearts)
+        var mean_probs = mean_word_probs(hearts)
+
+        // Weighted combination based on goal weights.
+        var weight_sum = g.honest + g.nice + g.mean
+        var combined_probs = mapIndexed(function(i, _) {
+            return (g.honest * honest_probs[i] + g.nice * nice_probs[i] + g.mean * mean_probs[i]) / weight_sum
+        }, words)
+
+        // Normalize (should already sum to ~1, but ensure it).
+        var total = sum(combined_probs)
+        var normalized = total > 0 ? map(function(p) { return p / total }, combined_probs) : [0.2, 0.2, 0.2, 0.2, 0.2]
+
+        // Return a distribution object using factor-based construction.
+        Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            var idx = _.indexOf(words, word)
+            factor(Math.log(normalized[idx]))
+            return word
+        }})
+    })
+
+    // CONDITIONS
+    // Sarah actually felt that Lucy's painting deserved 1 out of 5 hearts.
+    condition(sarah_hearts() == 1)
+    // "Your painting was okay," Sarah said to Lucy.
+    observe(says({speaker: 'sarah', listener: 'lucy'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var g = goals()
+    var weight_sum = g.honest + g.nice + g.mean
+
+    return {
+        query1: g.honest / weight_sum,
+        query2: g.nice / weight_sum,
+        query3: g.mean / weight_sum
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,116 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmprp5jmtgy.wppl:122
+
+121|   var weights = goalWeights()
+122|   observe(said(hearts, weights), "okay")
+     --^
+123|
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016), Probabilistic Pragmatics, and the RSA framework for politeness/honesty.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The set of possible utterances Kevin could use to describe the movie.
+  var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+  // The valence of each word on a scale from -1 (very negative) to +1 (very positive).
+  // This represents how positive/negative a word is regardless of truth — used by the "nice" and "mean" goals.
+  var wordValence = {
+    "terrible": -1.0,
+    "bad": -0.5,
+    "okay": 0.0,
+    "good": 0.5,
+    "amazing": 1.0
+  }
+
+  // How well each word literally describes a given hearts level (1-5), using the provided helper.
+  // literal_meaning({word: 'good', hearts: 4}) returns how well a word describes a feeling, between 0 and 1.
+  var literalMeaning = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // Kevin's goal weights: how much he cares about being honest, nice, or mean.
+  // These are drawn from a Dirichlet-like distribution over three goals.
+  var goalWeights = mem(function() {
+    // Draw weights from a symmetric Dirichlet(1,1,1) which is equivalent to uniform over the simplex.
+    // We approximate by drawing three exponentials and normalizing.
+    var h = exponential(1)
+    var n = exponential(1)
+    var m = exponential(1)
+    var total = h + n + m
+    return {honesty: h / total, niceness: n / total, meanness: m / total}
+  })
+
+  // The dominant goal is whichever weight is highest.
+  var dominantGoal = function(weights) {
+    var vals = [weights.honesty, weights.niceness, weights.meanness]
+    var maxVal = Math.max(vals[0], vals[1], vals[2])
+    if (vals[0] === maxVal) return "honest"
+    if (vals[1] === maxVal) return "nice"
+    return "mean"
+  }
+
+  // Utility of saying a given word, combining all three goals weighted by their importance.
+  // - Honesty utility: how well the word literally matches the true feeling (hearts).
+  // - Niceness utility: how positive the word is (makes the listener feel good).
+  // - Meanness utility: how negative the word is (makes the listener feel bad).
+  var speakerUtility = function(word, hearts, weights) {
+    var honesty_utility = literalMeaning(word, hearts)
+    var niceness_utility = (wordValence[word] + 1) / 2  // maps [-1,1] to [0,1]
+    var meanness_utility = 1 - niceness_utility           // maps [-1,1] to [0,1] inverted
+
+    return weights.honesty * honesty_utility +
+           weights.niceness * niceness_utility +
+           weights.meanness * meanness_utility
+  }
+
+  // Pragmatic speaker: Kevin chooses a word based on his true feeling and goal weights.
+  // Uses softmax-style noisy utility maximization with temperature parameter.
+  var said = function(hearts, weights) {
+    var alphas = map(function(w) {return speakerUtility(w, hearts, weights)}, utterances)
+    var maxAlpha = Math.max.apply(null, alphas)
+    var softmax_weights = map(function(a) {return Math.exp(a * 5)}, alphas) // temperature ~5
+    var normalized = map(function(s) {return s / sum(softmax_weights)}, softmax_weights)
+    return categorical({vs: utterances, ps: normalized})
+  }
+
+  // Prior over hearts (1-5), uniform since we have no prior info before conditioning.
+  var heartsPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  }
+
+  // CONDITIONS
+  // Kevin actually felt that Jake's movie deserved 2 out of 5 hearts.
+  var hearts = heartsPrior()
+  condition(hearts == 2)
+
+  // "Your movie was okay," Kevin said to Jake.
+  var weights = goalWeights()
+  observe(said(hearts, weights), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = dominantGoal(weights)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

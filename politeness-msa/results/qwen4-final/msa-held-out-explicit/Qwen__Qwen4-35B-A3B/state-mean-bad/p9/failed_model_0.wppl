@@ -1,0 +1,112 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpamo2q6w4.wppl:58
+
+57| var honesty_goal = mem(function({person, movie}) {
+58|   gamma({a: 2, b: 4})  // mean ~0.33, mostly low-to-moderate
+    --^
+59| })
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: word valence — how positive or negative a word is on a 0–1 scale
+// (0 = extremely negative, 1 = extremely positive)
+var word_valence = function(word) {
+  var valences = {terrible: 0.0, bad: 0.25, okay: 0.5, good: 0.75, amazing: 1.0}
+  return valences[word]
+}
+
+// Kara's true feeling about the movie, in hearts (1 = worst, 5 = best).
+// Absent any information, each rating is equally likely.
+var felt_hearts = mem(function({person, movie}) {
+  uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Goal weights drawn from a Dirichlet-like distribution over three goals:
+// honesty (tell the truth), niceness (make listener feel good), meanness (make listener feel bad).
+// Each goal weight is between 0 and 1; higher means that goal matters more.
+var honesty_goal = mem(function({person, movie}) {
+  gamma({a: 2, b: 4})  // mean ~0.33, mostly low-to-moderate
+})
+
+var niceness_goal = mem(function({person, movie}) {
+  gamma({a: 2, b: 4})  // mean ~0.33
+})
+
+var meanness_goal = mem(function({person, movie}) {
+  gamma({a: 2, b: 4})  // mean ~0.33
+})
+
+// Condition: Kara wanted to be mean — her meanness goal is high relative to others.
+var wanted_to_be_mean = function(person) {
+  return person === 'kara' ? meanness_goal({person: person, movie: 'molly'}) > 0.6 : false
+}
+
+// Probability of each utterance given true feeling and goal weights.
+// Combines accuracy (honesty) with valence alignment (niceness / meanness).
+var utterance_probability = function({speaker, movie}) {
+  var hearts = felt_hearts({person: speaker, movie: movie})
+  var h = honesty_goal({person: speaker, movie: movie})
+  var n = niceness_goal({person: speaker, movie: movie})
+  var m = meanness_goal({person: speaker, movie: movie})
+
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // For each word, compute a utility score combining all three goals
+  var log_probs = map(function(word) {
+    var accuracy = literal_meaning({word: word, hearts: hearts})   // honesty alignment
+    var val = word_valence(word)                                    // 0=negative, 1=positive
+    // Utility: honest + nice − mean contributions
+    // Being honest: reward words that accurately describe the feeling
+    // Being nice: reward positive-valence words
+    // Being mean: reward negative-valence words
+    var utility = h * accuracy + n * val - m * val
+    return utility
+  }, words)
+
+  // Convert to probabilities via softmax
+  var max_lp = max(function(w) {return w}, log_probs)
+  var exp_scores = map(function(lp) {return Math.exp(lp - max_lp)}, log_probs)
+  var total = sum(exp_scores)
+  var probs = map(function(e) {return e / total}, exp_scores)
+
+  return categorical({vs: words, ps: probs})
+}
+
+// What the speaker actually said — a distribution over possible utterances.
+var speaker_said = function({speaker, movie}) {
+  return utterance_probability({speaker: speaker, movie: movie})
+}
+
+var model = function() {
+  // Draw latent variables
+  var hearts = felt_hearts({person: 'kara', movie: 'molly'})
+  var h = honesty_goal({person: 'kara', movie: 'molly'})
+  var n = niceness_goal({person: 'kara', movie: 'molly'})
+  var m = meanness_goal({person: 'kara', movie: 'molly'})
+
+  // CONDITIONS
+  // Kara wanted to be mean.
+  condition(wanted_to_be_mean('kara'))
+  // "Your movie was bad," Kara said to Molly.
+  observe(speaker_said({speaker: 'kara', movie: 'molly'}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's movie?
+  return {
+    query1: felt_hearts({person: 'kara', movie: 'molly'})
+  }
+}
+
+var posterior = Infer({model: model, method: "rejection", samples: 5000})
+viz(posterior)
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

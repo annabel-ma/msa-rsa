@@ -1,0 +1,129 @@
+# score: 7.0
+<START_SCRATCHPAD>
+The scenario involves a speaker (Heather) who tasted Grace's cake and is being asked about it. We need to model the causal chain from Heather's true feeling, through her communicative goal, to her actual utterance.
+
+**Heather's felt hearts**: This represents how Heather genuinely evaluated the cake on a scale of 1-5 hearts. It is drawn independently as a prior — there is no information about it before conditioning. The condition tells us it equals 2.
+
+**Heather's goal**: Before speaking, Heather forms a communicative goal: she can be honest (report her true opinion), nice (be kind regardless of her true feelings), or mean (be deliberately harsh). Each goal has a prior probability. The goal is formed based on social context — Heather knows Grace baked the cake and asked for feedback, so social norms matter. A reasonable prior might give each goal roughly equal probability, or slightly favor honesty/niceness over meanness given the social context.
+
+**Heather's utterance**: Given her felt hearts and her goal, Heather chooses an utterance from the set {terrible, bad, okay, good, amazing}. The mapping from felt hearts to utterances depends on the goal:
+- If **honest**: Heather picks the utterance that best matches her true feeling using `literal_meaning`. She samples from a distribution weighted by how well each word describes her feeling (with some noise/softmax).
+- If **nice**: Heather tends to pick positive utterances (good, amazing) regardless of her true feeling, perhaps weighting toward words that are kinder than her true assessment.
+- If **mean**: Heather tends to pick negative utterances (terrible, bad) regardless of her true feeling, perhaps exaggerating negatively.
+
+The utterance distribution should use `literal_meaning` for the honest case, and for nice/mean cases, shift the effective hearts up or down before computing literal meaning, or directly weight toward certain categories.
+
+**Reasoning structure**: The listener (or observer) sees the utterance and reasons backward: given what was said, what was Heather's goal? With 2 hearts, saying "terrible" is consistent with honesty (2 hearts maps to terrible/bad range), but also consistent with meanness (exaggerating negatively) or inconsistent with niceness. The posterior over goals depends on how likely each goal would produce the observed utterance given the true feeling.
+
+Key dependencies:
+- heathers_felt_hearts is independent (prior)
+- heathers_goal is independent (prior)  
+- heathers_utterance depends on both heathers_felt_hearts and heathers_goal
+- The queries ask about the posterior over heathers_goal given the observed utterance and conditioned felt hearts
+
+<START_CONCEPT_TRACE>
+- heathers_felt_hearts
+- heathers_goal
+- utterance_categories
+- heart_to_utterance_distribution
+  - depends on: utterance_categories
+- heathers_utterance
+  - depends on: heathers_felt_hearts, heathers_goal, heart_to_utterance_distribution
+</START_CONCEPT_TRACE>
+
+Let me refine this description:
+
+**Detailed causal model:**
+
+1. **heathers_felt_hearts(person)**: Drawn from a uniform distribution over {1, 2, 3, 4, 5} representing how many hearts the person truly deserved the cake in their mind. This is the ground truth feeling.
+
+2. **heathers_goal(person)**: Drawn from a categorical distribution over {'honest', 'nice', 'mean'} with some prior probabilities. Since Grace asked Heather directly and Heather knows Grace cares, a reasonable prior might be something like [0.5, 0.3, 0.2] for honest/nice/mean, though equal priors [1/3, 1/3, 1/3] are also defensible.
+
+3. **utterance_categories**: The five possible utterances mapped to heart levels: ['terrible', 'bad', 'okay', 'good', 'amazing'] corresponding to hearts [1, 2, 3, 4, 5].
+
+4. **heart_to_utterance_distribution(hearts, goal)**: Given a heart value and a goal, returns a probability distribution over the five utterance categories. For 'honest', uses `literal_meaning({word: w, hearts: hearts})` for each word as weights (normalized). For 'nice', shifts the hearts upward (e.g., adds 2) before computing literal meanings, reflecting a tendency to say nicer things. For 'mean', shifts hearts downward (e.g., subtracts 2), reflecting a tendency to say harsher things. Clamp shifted values to [1, 5].
+
+5. **heathers_utterance({speaker, hearer})**: Draws the utterance from `heart_to_utterance_distribution(heathers_felt_hearts(speaker), heathers_goal(speaker))`.
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map from heart level to utterance category
+var utterance_categories = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heart_levels = [1, 2, 3, 4, 5];
+
+// Map a heart value to a distribution over utterance categories
+var heart_to_utterance_distribution = function(hearts) {
+    // Use literal_meaning to get how well each word describes this feeling
+    var weights = map(function(w) {
+        return Math.max(literal_meaning({word: w, hearts: hearts}), 0.01);
+    }, utterance_categories);
+    var total = sum(weights);
+    var probs = map(function(w) { return w / total; }, weights);
+    return categorical(probs, utterance_categories);
+};
+
+var model = function() {
+    // Heather's true feeling about the cake
+    var heathers_felt_hearts = mem(function(person) {
+        return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5]);
+    });
+
+    // Heather's communicative goal
+    var heathers_goal = mem(function(person) {
+        return categorical([0.5, 0.3, 0.2], ['honest', 'nice', 'mean']);
+    });
+
+    // Compute utterance distribution based on felt hearts and goal
+    var compute_utterance_dist = function(hearts, goal) {
+        if (goal === 'honest') {
+            return heart_to_utterance_distribution(hearts);
+        } else if (goal === 'nice') {
+            // Shift hearts up to be nicer (clamp to max 5)
+            var nice_hearts = Math.min(hearts + 2, 5);
+            return heart_to_utterance_distribution(nice_hearts);
+        } else {
+            // 'mean': shift hearts down (clamp to min 1)
+            var mean_hearts = Math.max(hearts - 2, 1);
+            return heart_to_utterance_distribution(mean_hearts);
+        }
+    };
+
+    // Heather's utterance
+    var heathers_utterance = function(args) {
+        var hearts = heathers_felt_hearts(args.speaker);
+        var goal = heathers_goal(args.speaker);
+        var dist = compute_utterance_dist(hearts, goal);
+        return dist();
+    };
+
+    // CONDITIONS
+    // Heather actually felt that Grace's cake deserved 2 out of 5 hearts.
+    condition(heathers_felt_hearts('heather') == 2);
+    // "Your cake was terrible," Heather said to Grace.
+    observe(heathers_utterance({speaker: 'heather', hearer: 'grace'}), "terrible");
+
+    // QUERIES
+    // Query 1: likelihood Heather's goal was honest
+    var q1 = heathers_goal('heather') == 'honest';
+    // Query 2: likelihood Heather's goal was nice
+    var q2 = heathers_goal('heather') == 'nice';
+    // Query 3: likelihood Heather's goal was mean
+    var q3 = heathers_goal('heather') == 'mean';
+
+    return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+
+Wait, I need to reconsider the `observe` call. The language-to-code says `observe(heathers_utterance({speaker: 'heather', hearer: 'grace'}), "Your cake was terrible")`. But my utterance distribution returns one of ['terrible', 'bad', 'okay', 'good', 'amazing']. The observation string is "Your cake was terrible" which contains "terrible". I should either make the utterance categories match the full phrase, or extract just the key word. Let me adjust to use the full phrases or just use the single word. Looking at the example more carefully, the observe target should match what the distribution produces. Let me use the single words as categories and observe "terrible".
+
+Actually, re-reading the instructions: "observe(distribution_over_what_they_could_say, 'what they said')". The distribution should be over what she could say. If I define the categories as single words, then I should observe the single word. But the condition says she said "Your cake was terrible." Let me just map the categories to include the word and observe accordingly. I'll keep single words for simplicity since the mapping is clear.
+
+Let me also reconsider whether `literal_meaning` already handles the mapping well. For hearts=2, `literal_meaning` would tell us how well each word describes a 2-heart experience. That's exactly what we want for the honest case.
+
+Here's my refined approach:
+</START_CONCEPT_TRACE>
+
+<END_SCRATCHPAD>

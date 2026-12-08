@@ -1,0 +1,57 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Words available for describing quality of a song
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // James's actual feeling about the song (1 heart = worst, 5 hearts = best)
+    var james_hearts = mem(function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+    })
+
+    // Goal prior: before considering context, each goal has some base likelihood
+    var goalPrior = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    })
+
+    // Given the true feeling and the selected goal, compute probability distribution over words.
+    // Each goal shifts the desired perceived hearts relative to the true feeling:
+    //   Honest: say what you truly feel (shift = 0)
+    //   Nice: inflate positivity (shift = +2)
+    //   Mean: deflate positivity (shift = -2)
+    var chooseWord = function(hearts, goal) {
+        var shift = goal === 'nice' ? 2 : goal === 'mean' ? -2 : 0
+        var desiredHearts = Math.max(1, Math.min(5, hearts + shift))
+        var probs = map(function(word) {
+            var lm = literal_meaning({word: word, hearts: desiredHearts})
+            return lm * lm * lm + 0.001  // Sharpened cubic + floor for exploration
+        }, words)
+        var total = sum(probs)
+        return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+    }
+
+    // Draw both goal and utterance together so they are jointly inferred
+    var goal = goalPrior()
+    var said = chooseWord(james_hearts(), goal)
+
+    // CONDITIONS
+    // James actually felt that Kyle's song deserved 5 out of 5 hearts.
+    condition(james_hearts() == 5)
+    // "Your song was bad," James said to Kyle.
+    condition(said == "bad")
+
+    // QUERIES
+    // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,130 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 103: Did you mean var meanness_score = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:276:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsInnerStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:268:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:263:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Bill's true feeling about Tom's app, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform across the five levels since Tom had no idea what people thought.
+    var bill_hearts_prior = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The five possible utterances and their associated "positivity index" (0 = most negative, 4 = most positive).
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_positivity = [0, 1, 2, 3, 4]
+
+    // Goal weights: how much honesty, niceness, and meanness matter to this person in this situation.
+    // Drawn independently from a Beta distribution centered around moderate values.
+    var honesty_weight = mem(function(person) {
+      return beta(5, 2)  // Generally honesty matters somewhat, but varies widely.
+    })
+
+    var niceness_weight = mem(function(person) {
+      return beta(3, 3)  // Niceness varies from person to person.
+    })
+
+    var meanness_weight = mem(function(person) {
+      return beta(3, 3)  // Meanness varies from person to person.
+    })
+
+    // Whether this person wanted to be mean (meanness weight is high relative to others).
+    var wanted_to_be_mean = function(person) {
+      var h = honesty_weight(person)
+      var n = niceness_weight(person)
+      var m = meanness_weight(person)
+      return m > h && m > n
+    }
+
+    // How positive a given word is on a 0-4 scale (used for niceness/meanness calculations).
+    var wordPositivity = function(word) {
+      return _.indexOf(words, word)
+    }
+
+    // Utility of saying a given word, given true hearts and goal weights.
+    // - Honesty: literal_meaning gives how well the word matches the true feeling (0 to 1).
+    // - Niceness: preferring more positive words than the truth warrants.
+    //   We compute how much more positive the word is relative to the true hearts level.
+    // - Meanness: preferring more negative words than the truth warrants.
+    //   We compute how much more negative the word is relative to the true hearts level.
+    var utterance_utility = function({word, hearts, honesty, niceness, meanness}) {
+      // Honesty component: how literally accurate the word is for this heart level.
+      var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+      // Niceness component: how much more positive the word is than the true feeling.
+      // If the word is more positive than the hearts level, that's "nice."
+      // Hearts are 1-5, positivity is 0-4; we align them by subtracting 1 from hearts.
+      var niceness_score = (wordPositivity(word) - (hearts - 1)) / 4.0
+      // Clamp to avoid extreme values
+      niceness_score = Math.max(niceness_score, -1)
+
+      // Meanness component: how much more negative the word is than the true feeling.
+      // If the word is more negative than the hearts level, that's "mean."
+      var meanness_score = ((hearts - 1) - wordPositivity(word)) / 4.0
+      meanness_score = Math.max(meanness_score, -1)
+
+      // Combined utility (log-utility style, so we can exponentiate later).
+      return honesty * honesty_score + niceness * niceness_score + meanness * meanness_score
+    }
+
+    // Bill's distribution over what he could say to Tom, given his true feeling and goals.
+    var bill_said_to_tom = function() {
+      var hearts = bill_hearts_prior('bill')
+      var honesty = honesty_weight('bill')
+      var niceness = niceness_weight('bill')
+      var meanness = meanness_weight('bill')
+
+      // Compute utilities for each word.
+      var utilities = map(function(word) {
+        return utterance_utility({word: word, hearts: hearts, honesty: honesty, niceness: niceness, meanness: meanness})
+      }, words)
+
+      // Convert to probabilities via softmax (exponentiate and normalize).
+      var exp_utilities = map(function(u) { return Math.exp(u) }, utilities)
+      var total = sum(exp_utilities)
+      var probs = map(function(eu) { return eu / total }, exp_utilities)
+
+      return categorical({vs: words, ps: probs})
+    }
+
+    // BILL'S TRUE HEARTS (the variable we query about).
+    var bill_hearts = bill_hearts_prior('bill')
+
+    // CONDITIONS
+    // Bill wanted to be mean.
+    condition(wanted_to_be_mean('bill'))
+
+    // "Your app was bad," Bill said to Tom.
+    observe(bill_said_to_tom(), 'bad')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's app?
+    return {
+      query1: bill_hearts
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

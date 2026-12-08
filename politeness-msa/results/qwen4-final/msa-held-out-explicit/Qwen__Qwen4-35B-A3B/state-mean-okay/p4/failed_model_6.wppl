@@ -1,0 +1,98 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 104: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3582,
+  lineNumber: 104,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// Steven's true feeling about the poem: 1 heart (worst) to 5 hearts (best)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Steven's goal strengths for honesty, niceness, and meanness
+// Each goal is drawn independently as low (0.2), medium (0.5), or high (0.8)
+var goalPrior = function() {
+  var levels = [0.2, 0.5, 0.8]
+  return {
+    honesty: uniformDraw(levels),
+    niceness: uniformDraw(levels),
+    meanness: uniformDraw(levels)
+  }
+}
+
+// Returns true if meanness is strictly higher than both other goals
+var wanted_to_be_mean = function(goals) {
+  return goals.meanness > goals.honesty && goals.meanness > goals.niceness
+}
+
+// Steven says words based on his true feeling and goals
+// said_words returns a distribution over what Steven could say
+var said_words = function({speaker, hearts}) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var implied_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  return Infer({method: 'enumerate', model: function() {
+    var goals = goalPrior()
+    var utt = categorical({vs: utterances, ps: [1, 1, 1, 1, 1]})
+    var implied = implied_hearts[utt]
+    // Honest component: how well the word matches true feeling (0 to 1)
+    var honest_utility = literal_meaning({word: utt, hearts: hearts})
+    // Nice component: how much the word makes Zack feel better than truth
+    var nice_utility = implied > hearts ? 1 : 0
+    // Mean component: how much the word makes Zack feel worse than truth
+    var mean_utility = implied < hearts ? 1 : 0
+    // Combined utility weighted by goal strengths
+    factor(goals.honesty * honest_utility +
+           goals.niceness * nice_utility +
+           goals.meanness * mean_utility)
+    return utt
+  }})
+}
+
+var model = function() {
+  // Steven's true feeling about the poem (1 to 5 hearts)
+  var hearts = mem(function() { return heartsPrior() })
+
+  // CONDITIONS
+  // Steven wanted to be mean.
+  condition(wanted_to_be_mean(mem(goalPrior)))
+  // "Your poem was okay," Steven said to Zack.
+  observe(said_words({speaker: 'steven', hearts: mem(function() { return 1 })}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's poem?
+  return {
+    query1: hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+
+**Key fixes:**
+
+1. **Discrete goal levels**: Changed from continuous Gaussians to `uniformDraw([0.2, 0.5, 0.8])`, giving only 27 possible goal triples. With 9 satisfying "mean" (where meanness=0.8 > both others), the condition has ~33% pass rate — perfectly tractable for SMC.
+
+2. **Condition uses provided function**: `condition(wanted_to_be_mean(mem(goalPrior)))` now takes the goals object as argument and checks strict dominance of meanness. Since all values are discrete, this condition is always satisfiable.
+
+3. **Removed redundant `goals` variable**: The goals are drawn once via `mem(goalPrior)` in the condition and shared across the model.
+<END_WEBPPL_MODEL>

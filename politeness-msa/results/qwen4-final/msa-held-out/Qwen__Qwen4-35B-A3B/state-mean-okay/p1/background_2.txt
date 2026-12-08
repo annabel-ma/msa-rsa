@@ -1,0 +1,302 @@
+# score: 6.0
+<START_SCRATCHPAD>
+George wrote a review for a book and has no idea what people think about it. Henry read the review and formed his own genuine feeling about it, which can be described on a scale from 1 heart (terrible) to 5 hearts (amazing). George then asked Henry how the review was.
+
+Henry's actual feeling is determined by the quality of the review — some reviews are genuinely good and some are genuinely bad. This is independent of any social considerations.
+
+Henry also has a social disposition or communicative goal when answering. He may want to be nice (to make George feel good), neutral (to be honest), or mean (to be harshly critical). The condition tells us Henry wanted to be mean.
+
+Given his actual feeling and his communicative goal, Henry chooses an utterance from {terrible, bad, okay, good, amazing}. A pragmatic speaker selects an utterance by weighing how well each word matches his true feeling (using literal meaning scores that map each word to a heart level) against the pressure of his social goal. If he wants to be mean, he will tend to pick words that are worse than his true feeling would suggest; if he wants to be nice, he will pick words better than his true feeling; if neutral, he picks the most literally accurate word.
+
+A listener (or observer) hearing "okay" infers Henry's actual feeling by reasoning backwards: given that Henry wanted to be mean, and that he chose to say "okay," what must his true feeling have been? Since a mean speaker under-reports positively (says worse things than they truly feel), saying "okay" while wanting to be mean suggests his actual feeling might be higher than "okay" — perhaps "good" or even "amazing."
+
+The key concepts are:
+- Review quality: how good the review actually is (a latent variable)
+- Actual feeling: Henry's genuine reaction, influenced by review quality, on a 1–5 heart scale
+- Communicative goal: whether Henry wants to be nice, neutral, or mean
+- Utterance choice: depends on actual feeling and communicative goal, modeled as a pragmatic speaker who balances literal accuracy with social goals
+- The observation is what Henry said, and we infer his actual feeling from it
+
+<START_CONCEPT_TRACE>
+- review_quality
+- actual_feeling
+  - depends on: review_quality
+- wanted_to_be_mean
+- communicative_goal
+  - depends on: wanted_to_be_mean
+- speaker_said
+  - depends on: actual_feeling, communicative_goal
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model based on this description.
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+// Helper: map utterances to their heart levels
+var utteranceHearts = function(utterance) {
+    var mapping = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    }
+    return mapping[utterance]
+}
+
+// Helper: get all possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: get all possible feelings (hearts)
+var feelings = [1, 2, 3, 4, 5]
+
+// Helper: get all possible communicative goals
+var goals = ['nice', 'neutral', 'mean']
+
+// Model Henry's actual feeling based on review quality
+// Review quality is drawn first, then actual feeling correlates with it
+var reviewQualityPrior = function() {
+    // Review quality on a 1-5 scale, uniform prior
+    return uniformDraw([1, 2, 3, 4, 5])
+}
+
+var actualFeelingFromQuality = function(quality) {
+    // Actual feeling is correlated with review quality but with some noise
+    // Higher quality reviews tend to produce higher feelings
+    var probs = []
+    var result = mem(function() {
+        var feeling = Infer({method: 'enumerate'}, function() {
+            var q = reviewQualityPrior()
+            // Feeling is noisy version of quality
+            var likelihoods = map(function(f) {
+                // Gaussian-like: closer feeling to quality is more likely
+                var dist = Math.abs(f - q)
+                return Math.exp(-0.5 * dist * dist)
+            }, feelings)
+            var total = sum(likelihoods)
+            var normalized = map(function(l) { return l / total }, likelihoods)
+            return categorical(normalized, feelings)
+        })
+        return feeling
+    })
+    return result
+}
+
+// Model the communicative goal
+var communicativeGoalModel = function() {
+    return mem(function() {
+        // Prior over goals: mostly neutral
+        return categorical([0.2, 0.6, 0.2], goals)
+    })
+}
+
+// Pragmatic speaker model: given actual feeling and goal, choose utterance
+var speakerUtteranceDist = function(actualFeeling, goal) {
+    // Returns a distribution over utterances
+    // Uses literal_meaning to score how well each utterance matches the feeling
+    // Then adjusts based on the goal
+    
+    return Infer({method: 'enumerate'}, function() {
+        var utterance = categorical([1/5, 1/5, 1/5, 1/5, 1/5], utterances)
+        
+        // How well does this utterance match the actual feeling?
+        var heartsForUtterance = utteranceHearts(utterance)
+        var literalScore = literal_meaning({word: utterance, hearts: actualFeeling})
+        
+        // Goal adjustment: 
+        // 'nice' means prefer higher-rated utterances (shift up)
+        // 'mean' means prefer lower-rated utterances (shift down)
+        // 'neutral' means just use literal score
+        
+        var adjustedScore = 0
+        if (goal === 'nice') {
+            // Want to say something better than truth
+            // Bonus for utterances that rate higher than actual feeling
+            var shift = heartsForUtterance - actualFeeling
+            adjustedScore = literalScore + 0.3 * Math.max(0, shift) - 0.1 * Math.max(0, -shift)
+        } else if (goal === 'mean') {
+            // Want to say something worse than truth
+            // Bonus for utterances that rate lower than actual feeling
+            var shift = actualFeeling - heartsForUtterance
+            adjustedScore = literalScore + 0.3 * Math.max(0, shift) - 0.1 * Math.max(0, -shift)
+        } else {
+            // Neutral: just use literal score
+            adjustedScore = literalScore
+        }
+        
+        factor(adjustedScore * 5) // Scale up for sharper distribution
+        return utterance
+    })
+}
+
+// Main model
+var model = function() {
+    // Draw review quality
+    var quality = reviewQualityPrior()
+    
+    // Draw Henry's actual feeling based on quality
+    var actualFeeling = Infer({method: 'enumerate'}, function() {
+        var q = quality
+        var likelihoods = map(function(f) {
+            var dist = Math.abs(f - q)
+            return Math.exp(-0.5 * dist * dist)
+        }, feelings)
+        var total = sum(likelihoods)
+        var normalized = map(function(l) { return l / total }, likelihoods)
+        return categorical(normalized, feelings)
+    })
+    
+    // Determine communicative goal
+    var goal = Infer({method: 'enumerate'}, function() {
+        var g = categorical([0.2, 0.6, 0.2], goals)
+        // Condition: Henry wanted to be mean
+        condition(wantedToBeMean(g))
+        return g
+    })
+    
+    // Speaker says something based on feeling and goal
+    var said = speakerUtteranceDist(actualFeeling, goal)
+    
+    observe(said, 'okay')
+    
+    return {actualFeeling: actualFeeling, goal: goal}
+}
+
+var wantedToBeMean = function(goal) {
+    return goal === 'mean'
+}
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Henry actually felt about George's review?
+Infer({method: 'enumerate', model: model}, {samples: 5000})
+.map(function(sample) { return sample.actualFeeling })
+```
+
+Wait, I need to reconsider the structure. Let me re-examine the requirements and fix issues.
+
+<START_SCRATCHPAD>
+Let me reconsider the model structure more carefully.
+
+Key elements:
+1. Henry has an actual feeling (1-5 hearts) about the review
+2. Henry has a communicative goal (nice, neutral, mean) - conditioned to be "mean"
+3. Given his feeling and goal, he picks an utterance pragmatically
+4. We observe he said "okay"
+5. We want to infer his actual feeling
+
+The actual feeling should have some prior - maybe based on review quality or just a general prior. Since we don't know anything specific about the review quality, I'll use a reasonable prior.
+
+For the speaker model, I need to use `literal_meaning` properly. The function `literal_meaning({word: 'good', hearts: 4})` returns how well a word describes a feeling between 0 and 1.
+
+So for each possible utterance, I compute `literal_meaning({word: utterance, hearts: actualFeeling})` to see how well it matches.
+
+Then the goal shifts the preference:
+- Mean: prefers utterances that are worse than the true feeling
+- Nice: prefers utterances that are better than the true feeling  
+- Neutral: prefers the most literally accurate utterance
+
+The speaker model should be written as a nested Infer that returns a distribution, and we observe from that distribution.
+
+Let me also make sure the functions are defined in order and follow WebPPL rules.
+</START_SCRATCHPAD>
+
+Here is my final WebPPL model:
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+// Possible utterances and their heart equivalents
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utteranceHeartLevels = [1, 2, 3, 4, 5]
+var possibleFeelings = [1, 2, 3, 4, 5]
+var possibleGoals = ['nice', 'neutral', 'mean']
+
+// Compute the speaker's utterance distribution given actual feeling and goal
+// Returns a distribution over utterances using nested Infer
+var speakerSaid = function(actualFeeling, goal) {
+    return Infer({method: 'enumerate'}, function() {
+        var utt = categorical([1/5, 1/5, 1/5, 1/5, 1/5], utterances)
+        
+        // How well does this utterance literally describe the feeling?
+        var litScore = literal_meaning({word: utt, hearts: actualFeeling})
+        
+        // Get the heart level of the utterance
+        var uttHeart = utteranceHeartLevels[utterances.indexOf(utt)]
+        
+        // Adjust based on goal
+        // For 'mean': boost utterances that are worse than the true feeling
+        // For 'nice': boost utterances that are better than the true feeling
+        // For 'neutral': just use literal score
+        var adjustedScore = 0
+        if (goal === 'mean') {
+            // Prefer saying something worse than truth
+            var gap = actualFeeling - uttHeart
+            adjustedScore = litScore + 0.5 * Math.max(0, gap) - 0.2 * Math.max(0, -gap)
+        } else if (goal === 'nice') {
+            // Prefer saying something better than truth
+            var gap = uttHeart - actualFeeling
+            adjustedScore = litScore + 0.5 * Math.max(0, gap) - 0.2 * Math.max(0, -gap)
+        } else {
+            adjustedScore = litScore
+        }
+<END_SCRATCHPAD>

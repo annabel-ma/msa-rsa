@@ -1,0 +1,105 @@
+/* ERROR:
+TypeError: fn is not a function
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     ----------------------------------------------------------^
+203| }
+
+    at /tmp/tmpk6owj8nn.wppl:94
+
+93|     // Final score: blend of both, weighted by strength.
+94|     var scores = map(candidate_words, function(word) {
+    -----------------^
+95|       var literal_fit = literal_meaning({word: word, hearts: true_hearts})
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // Kelly's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior: uniform over the five possible heart levels.
+  var felt_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Kelly's goals when speaking: honesty, niceness, and meanness.
+  // Each goal has a weight that varies per person and situation.
+  // We draw which goal is dominant for Kelly.
+  var kelly_goals = mem(function(person) {
+    // Goals: 'honest' (convey true feeling), 'nice' (make them feel good), 'mean' (make them feel bad)
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.35, 0.25]})
+  })
+
+  // wanted_to_be_nice checks whether Kelly's dominant goal is niceness.
+  var wanted_to_be_nice = function(person) {
+    return kelly_goals(person) === 'nice'
+  }
+
+  // How much Kelly inflates positivity due to her goals.
+  // When nice, she shifts toward more positive language (+1.5 hearts shift).
+  // When mean, she shifts toward less positive language (-1.5 hearts shift).
+  // When honest, no shift.
+  var goal_shift = function(person) {
+    var goal = kelly_goals(person)
+    return goal === 'nice' ? 1.5 : goal === 'mean' ? -1.5 : 0
+  }
+
+  // The strength of the goal influence (how strongly goals override literal meaning).
+  // Higher means goals dominate more; lower means honesty dominates more.
+  var goal_strength = function(person) {
+    var goal = kelly_goals(person)
+    return goal === 'honest' ? 3.0 : 1.5
+  }
+
+  // said_by_kelly: the distribution over what Kelly could say, given her true feeling and goals.
+  // She chooses among five words. The probability of each word depends on:
+  //   1. How well the word literally matches her true feeling (literal_meaning fit)
+  //   2. How well the word matches her goal-adjusted feeling (true hearts + goal shift)
+  // Both factors are weighted by the goal strength.
+  var said_by_kelly = function(person) {
+    var true_hearts = felt_hearts(person)
+    var shift = goal_shift(person)
+    var strength = goal_strength(person)
+    var adjusted_hearts = Math.max(1, Math.min(5, true_hearts + shift))
+
+    var candidate_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // For each candidate word, compute a score combining literal fit and goal-driven fit.
+    // Literal fit: how well the word describes the true feeling.
+    // Goal fit: how well the word describes the goal-adjusted feeling.
+    // Final score: blend of both, weighted by strength.
+    var scores = map(candidate_words, function(word) {
+      var literal_fit = literal_meaning({word: word, hearts: true_hearts})
+      var goal_fit = literal_meaning({word: word, hearts: Math.round(adjusted_hearts)})
+      // Blend: when strength is high, goals matter more; when low, literal matters more.
+      return strength * goal_fit + (6 - strength) * literal_fit
+    })
+
+    // Normalize scores into probabilities using softmax-like approach.
+    var max_score = Math.max.apply(null, scores)
+    var exp_scores = map(scores, function(s) { return Math.exp(s - max_score) })
+    var total = sum(exp_scores)
+    var probs = map(exp_scores, function(e) { return e / total })
+
+    return categorical({vs: candidate_words, ps: probs})
+  }
+
+  // CONDITIONS
+  // Kelly wanted to be nice.
+  condition(wanted_to_be_nice('kelly'))
+
+  // "Your app was amazing," Kelly said to Justine.
+  observe(said_by_kelly('kelly'), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt about Justine's app?
+  return {
+    query1: felt_hearts('kelly')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

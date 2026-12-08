@@ -1,0 +1,84 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpwdel8ho5.wppl:84
+
+83| 
+84|         return categorical({vs: words, ps: ps})
+    ---------------^
+85|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Kyle's actual feeling about the recital performance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var kyles_hearts = mem(function() {
+        return categorical({ps: [0.1, 0.15, 0.2, 0.25, 0.3], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Kyle's dominant communicative goal: honest (tell the truth), nice (make James feel good), or mean (make James feel bad).
+    var kyles_goal = mem(function() {
+        return categorical({ps: [0.4, 0.4, 0.2], vs: ['honest', 'nice', 'mean']})
+    })
+
+    // Kyle's speech given their actual feeling and dominant goal.
+    // Uses literal_meaning to evaluate how well each word matches the true feeling,
+    // then adjusts the weighting based on the speaker's goal.
+    var kyles_speech = mem(function(hearts, goal) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var lm = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+
+        // Compute log-scores for each word under each goal, then use softmax-style weighting.
+        var beta = 8 // temperature: higher means more peaked around the best option
+        var eps = 0.001 // floor to avoid zero probabilities
+
+        var log_scores = mapIndexed(function(i, val) {
+            if (goal === 'honest') {
+                // Honest: choose the word most literally accurate for the true feeling
+                return beta * Math.log(Math.max(val, eps))
+            } else if (goal === 'nice') {
+                // Nice: shift toward positive words regardless of true feeling
+                var positivity = (i + 1) / 5
+                return beta * Math.log(Math.max(val, eps)) + 4 * Math.log(positivity)
+            } else {
+                // Mean: shift toward negative words regardless of true feeling
+                var negativity = (5 - i) / 5
+                return beta * Math.log(Math.max(val, eps)) + 4 * Math.log(negativity)
+            }
+        }, words)
+
+        // Softmax: subtract max for numerical stability, exponentiate, add epsilon, normalize
+        var max_log = Math.max.apply(null, log_scores)
+        var exp_scores = map(function(ls) { return Math.exp(ls - max_log) + eps }, log_scores)
+        var total = sum(exp_scores)
+        var ps = map(function(s) { return s / total }, exp_scores)
+
+        return categorical({vs: words, ps: ps})
+    })
+
+    // CONDITIONS
+    // Kyle actually felt that James's recital performance deserved 5 out of 5 hearts.
+    condition(kyles_hearts() == 5)
+    // "Your recital performance was amazing," Kyle said to James.
+    observe(kyles_speech(kyles_hearts(), kyles_goal()), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kyles_goal() == "honest",
+        query2: kyles_goal() == "nice",
+        query3: kyles_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

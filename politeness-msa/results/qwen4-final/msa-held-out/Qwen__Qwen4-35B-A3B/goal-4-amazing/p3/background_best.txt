@@ -1,0 +1,195 @@
+<START_SCRATCHPAD>
+In this scenario, Emma baked cookies and asked Wendy for her opinion. We need to model the causal chain from Wendy's true feelings about the cookie, through her communicative goal, to her actual utterance.
+
+First, we establish the ground truth of how Wendy felt about the cookie. This is represented as a continuous or discrete variable indicating "hearts" (1 to 5), which represents the quality of the cookie in Wendy's mind. The problem states Wendy actually felt it deserved 4 hearts.
+
+Next, we model Wendy's internal state regarding communication. Wendy has a goal when answering Emma. This goal influences how she translates her internal feeling into an external utterance. The possible goals are 'honest' (telling the truth), 'nice' (being polite/encouraging), or 'mean' (being harsh/deceptive). We assume a prior distribution over these goals.
+
+We must model the relationship between Wendy's hearts, her goal, and her speech.
+- If the goal is 'honest', the probability of saying a specific word depends on how well that word matches the hearts level. For example, 4 hearts might be described as "good" or "okay", but rarely "amazing" or "terrible". We can use a helper function `literal_meaning` to map hearts to word probabilities.
+- If the goal is 'nice', Wendy might exaggerate the positivity. If the hearts are high (like 4), she might say "amazing" even if it wasn't perfect. If hearts were low, being nice might mean saying "it was okay" instead of "bad".
+- If the goal is 'mean', she might understate the quality or be overly critical, though the prompt implies a specific observation ("amazing") which usually contrasts with 'mean' unless the cookies were actually terrible. However, given the condition is 4 hearts, 'mean' would likely result in negative words.
+
+The observation is that Wendy said "amazing". We need to infer the posterior probability of the goals ('honest', 'nice', 'mean') given this observation and the knowledge that the hearts were 4.
+
+Finally, we query the probability of each goal.
+
+Concepts needed:
+1. `wendys_hearts`: The internal rating (1-5).
+2. `wendys_goal`: The intention behind the speech ('honest', 'nice', 'mean').
+3. `wendys_speech`: The word spoken ('terrible', 'bad', 'okay', 'good', 'amazing').
+4. `literal_meaning`: Helper to get probability of words given hearts (used for honest/nice logic).
+5. Model structure connecting Hearts + Goal -> Speech.
+
+Dependencies:
+- `wendys_hearts` is independent (conditioned on evidence).
+- `wendys_goal` is independent (prior).
+- `wendys_speech` depends on `wendys_hearts` and `wendys_goal`.
+
+Refining the "Nice" and "Mean" logic:
+- Honest: Distribution follows `literal_meaning`.
+- Nice: Shifts distribution towards positive words. Since 4 hearts is already positive, "Nice" reinforces this, making "amazing" more likely than under "Honest".
+- Mean: Shifts distribution towards negative words. With 4 hearts, "Mean" makes "amazing" very unlikely.
+
+The prompt provides `literal_meaning({word: '...', hearts: ...})`. This returns a score 0-1. We can use this to construct the probability distribution for the 'honest' case. For 'nice' and 'mean', we can adjust these probabilities or define specific mappings if the helper isn't enough, but using the helper as a base and adjusting weights seems appropriate for a general model.
+
+Actually, looking at the previous examples, specifically the "apples" one, the speaker logic was explicit. Here, we need to define `wendys_speech` carefully.
+
+Let's verify the inputs for `wendys_speech`. It takes `{hearts, goal}`.
+Inside `wendys_speech`:
+- Calculate base probs using `literal_meaning` for all 5 words.
+- Normalize them to sum to 1.
+- If goal is 'nice': Boost probabilities of positive words ("good", "amazing").
+- If goal is 'mean': Boost probabilities of negative words ("terrible", "bad").
+- If goal is 'honest': Use base probs.
+- Return categorical sample.
+
+Wait, the prompt says "Wendy could say... terrible, bad, okay, good, amazing".
+And `literal_meaning` measures how well a word describes a feeling.
+
+Structure:
+1. Define `wendys_hearts(person)`.
+2. Define `wendys_goal(person)`.
+3. Define `wendys_speech(args)` where args has `hearts` and `goal`.
+4. Main model.
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- wendys_hearts
+- wendys_goal
+- literal_meaning
+- wendys_speech
+  - depends on: wendys_hearts, wendys_goal, literal_meaning
+</END_CONCEPT_TRACE>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// CONDITIONS
+Wendy actually felt that Emma's cookie deserved 4 out of 5 hearts.
+    condition(wendys_hearts('wendy') == 4)
+"Your cookie was amazing," Wendy said to Emma.
+    observe(wendys_speech({hearts: 4, goal: 'nice'}), "amazing")
+
+// QUERIES
+Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    wendys_goal('wendy') == 'honest'
+Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    wendys_goal('wendy') == 'nice'
+Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    wendys_goal('wendy') == 'mean'
+<END_LANGUAGE_TO_WEBPPL_CODE>
+
+<START_WEBPPL_CODE>
+var wendys_hearts = function(person) {
+  // Wendy's internal rating of the cookie, 1 to 5 hearts.
+  // In a general model without conditioning, this would be drawn from a distribution.
+  // Here we rely on the condition in the main model to fix this value.
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+var wendys_goal = function(person) {
+  // Wendy's goal when speaking: honest, nice, or mean.
+  // Prior probability is equal among the three options.
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+};
+
+var wendys_speech = function(args) {
+  // args.hearts: The internal feeling (1-5).
+  // args.goal: The communicative goal ('honest', 'nice', 'mean').
+  
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var hearts = args.hearts;
+  var goal = args.goal;
+  
+  // Calculate base probabilities based on how well each word fits the feeling.
+  // literal_meaning returns a score between 0 and 1.
+  var base_scores = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts});
+  }, words);
+  
+  // Convert scores to probabilities (normalize)
+  var sum_scores = sum(base_scores);
+  // Avoid division by zero if all scores are 0 (unlikely with this helper, but safe practice)
+  var safe_sum = sum_scores === 0 ? 1 : sum_scores;
+  var base_probs = map(function(score) {
+    return score / safe_sum;
+  }, base_scores);
+  
+  // Adjust probabilities based on the goal
+  var final_probs = [];
+  
+  if (goal === 'honest') {
+    // Honest speakers speak according to the base fit of the words
+    final_probs = base_probs;
+  } else if (goal === 'nice') {
+    // Nice speakers exaggerate positivity. 
+    // We boost the probabilities of positive words ('good', 'amazing')
+    // Indices: terrible(0), bad(1), okay(2), good(3), amazing(4)
+    var boost_factor = 2.0;
+    var adjusted = [
+      base_probs[0] * 0.5, // Reduce negative
+      base_probs[1] * 0.5, // Reduce negative
+      base_probs[2],       // Neutral stays same
+      base_probs[3] * boost_factor, // Boost positive
+      base_probs[4] * boost_factor  // Boost positive
+    ];
+    // Renormalize
+    var s = sum(adjusted);
+    final_probs = map(function(p) { return p / s; }, adjusted);
+  } else if (goal === 'mean') {
+    // Mean speakers exaggerate negativity.
+    // Boost 'terrible', 'bad'. Reduce 'good', 'amazing'.
+    var boost_factor = 2.0;
+    var adjusted = [
+      base_probs[0] * boost_factor, // Boost negative
+      base_probs[1] * boost_factor, // Boost negative
+      base_probs[2],               // Neutral stays same
+      base_probs[3] * 0.5,         // Reduce positive
+      base_probs[4] * 0.5          // Reduce positive
+    ];
+    // Renormalize
+    var s = sum(adjusted);
+    final_probs = map(function(p) { return p / s; }, adjusted);
+  }
+  
+  return categorical(final_probs, words);
+};
+
+var model = function() {
+  // 1. Determine the internal state (Hearts)
+  // Although defined as a function, we use mem to ensure consistency if called multiple times,
+  // though here we mostly rely on the condition below.
+  var hearts_wendy = mem(function() {
+     return wendys_hearts('wendy');
+  });
+  
+  // 2. Determine the goal
+  var goal_wendy = mem(function() {
+    return wendys_goal('wendy');
+  });
+  
+  // 3. CONDITION: Wendy actually felt 4 hearts.
+  condition(hearts_wendy === 4);
+  
+  // 4. OBSERVATION: Wendy said "amazing".
+  // We pass the known hearts (4) and the latent goal to the speech function.
+  observe(wendys_speech({hearts: 4, goal: goal_wendy}), "amazing");
+  
+  // Return the variables we want to query
+  return {
+    goal: goal_wendy
+  };
+};
+
+// Execute inference
+var posterior = Infer({method: 'enumerate', model: model});
+
+// Query 1: Probability goal was honest
+print("Probability goal was honest: " + expectation(posterior, function(x) { return x.goal === 'honest' ? 1 : 0; }));
+
+// Query 2: Probability goal was nice
+print("Probability goal was nice: " + expectation(posterior, function(x) { return x.goal === 'nice' ? 1 : 0; }));
+
+// Query 3: Probability goal was mean
+print("Probability goal was mean: " + expectation(posterior, function(x) { return x.goal === 'mean' ? 1 : 0; }));
+</END_WEBPPL_CODE>
+<END_SCRATCHPAD>

@@ -1,0 +1,65 @@
+/* ERROR:
+dist { params: { mu: 3, sigma: 1 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The cake has an intrinsic quality that is independent of anyone's opinion of it.
+    var cake_quality = mem(function() {
+        return gaussian(3, 1); // Scale roughly 1-5, centered at moderate quality
+    });
+
+    // After tasting the cake, Rebecca forms a genuine internal feeling about it on a scale from 1 heart (terrible) to 5 hearts (best). Her feeling depends on the cake's actual quality.
+    var rebecca_feeling = mem(function() {
+        var q = cake_quality();
+        return Math.max(1, Math.min(5, Math.round(gaussian(q, 0.8)))); // Hearts (1=worst, 5=best)
+    });
+
+    // Rebecca has a disposition toward being nice or not in social interactions.
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.5);
+    });
+
+    // How much Rebecca adjusts her language for politeness when she wants to be nice.
+    var niceness_sensitivity = mem(function() {
+        return wanted_to_be_nice('rebecca') ? uniform(0.2, 0.6) : 0;
+    });
+
+    // Given her true feeling (hearts), her niceness disposition, and Cheryl's vulnerability, Rebecca selects one of five words to communicate.
+    var rebecca_said_dist = Infer({method: 'enumerate', model: function() {
+        var feeling = rebecca_feeling();
+        var sensitivity = niceness_sensitivity();
+        var candidate_words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+        var word_hearts = [1, 2, 3, 4, 5];
+        var log_probs = mapIndexed(function(i, w) {
+            var literal_fit = literal_meaning({word: w, hearts: feeling});
+            var shift = sensitivity * (i - (feeling - 1)) / 4;
+            var adjusted = literal_fit + shift;
+            return Math.log(Math.max(adjusted, 0.001));
+        }, candidate_words);
+        var max_lp = max(log_probs);
+        var probs = map(function(lp) { return Math.exp(lp - max_lp); }, log_probs);
+        var total = sum(probs);
+        var normalized = map(function(p) { return p / total; }, probs);
+        return categorical({vs: candidate_words, ps: normalized});
+    }});
+
+    // CONDITIONS
+    // Rebecca wanted to be nice.
+    condition(wanted_to_be_nice('rebecca'));
+
+    // "Your cake was bad," Rebecca said to Cheryl.
+    observe(rebecca_said_dist, 'bad');
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Rebecca actually felt about Cheryl's cake?
+    return {
+        query1: rebecca_feeling()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

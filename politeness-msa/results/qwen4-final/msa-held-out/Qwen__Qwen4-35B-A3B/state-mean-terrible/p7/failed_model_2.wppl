@@ -1,0 +1,85 @@
+/* ERROR:
+Error: The score argument is not a number.
+    at original-msa-replication/node_modules/webppl/src/header.js:103
+
+102|     if (typeof _score !== 'number' || isNaN(_score)) {
+103|       throw new Error('The score argument is not a number.');
+     ------------^
+104|     }
+
+    at /tmp/tmparmzqg_v.wppl:85
+
+84|             // Use log(match_score) as factor weight with a small floor to avoid -Infinity
+85|             factor(Math.log(Math.max(match_score, 0.01)))
+    ------------^
+86|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Jake's actual feeling about the painting is on a scale from 1 heart (worst) to 5 hearts (best).
+    // Before hearing anything, each heart level is equally likely.
+    var jake_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Jake has a dispositional tendency toward being mean or not.
+    var wanted_to_be_mean = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // The set of utterances Jake could use.
+    var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Jake's verbosity / communication style parameter (nuisance variable).
+    // Some people are more expressive; this affects how much they deviate from literal meaning.
+    var jake_verbosity = mem(function() {
+        return uniformDraw([0.5, 1.0, 1.5])
+    })
+
+    // A pragmatic speaker model: given Jake's true feeling (in hearts), his desire to be mean,
+    // and his verbosity, Jake chooses an utterance.
+    // Being mean makes Jake more likely to use a harsher word than his true feeling warrants.
+    // We model this by adjusting the effective hearts downward when Jake wants to be mean,
+    // then using literal_meaning to score each utterance against the adjusted feeling.
+    var speaker = cache(function(feelings, meanness) {
+        return Infer({method: 'enumerate', model: function() {
+            var utterance = uniformDraw(utterance_options)
+            var true_hearts = feelings()
+            var is_mean = meanness('jake')
+            var verb = jake_verbosity()
+
+            // When Jake wants to be mean, he shifts his expressed feeling downward
+            // (makes it seem worse than it truly is). The degree of shift depends on verbosity.
+            // Effective hearts for utterance selection: lower means more negative expression.
+            var effective_hearts = is_mean ? Math.max(1, true_hearts - verb) : true_hearts
+
+            // Score how well this utterance matches the effective feeling (returns 0–1)
+            var match_score = literal_meaning({word: utterance, hearts: effective_hearts})
+
+            // Use log(match_score) as factor weight with a small floor to avoid -Infinity
+            factor(Math.log(Math.max(match_score, 0.01)))
+
+            return utterance
+        }})
+    })
+
+    // CONDITIONS
+    // Jake wanted to be mean.
+    condition(wanted_to_be_mean('jake'))
+
+    // "Your painting was terrible," Jake said to Kevin.
+    observe(speaker(jake_hearts, wanted_to_be_mean), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's painting?
+    return {
+        query1: jake_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

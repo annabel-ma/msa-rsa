@@ -1,0 +1,101 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpwytvgp1s.wppl:107
+
+106|     // "Your painting was bad," Grace said to Heather.
+107|     observe(grace_said('grace', hearts('grace')), "bad")
+     ----^
+108|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Grace's true feeling about the painting, on a scale of 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Grace's communicative goal in this situation: honest, nice, or mean.
+    // Each person's dominant goal varies by person and situation.
+    var goalPrior = mem(function(person) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // The set of possible utterances Grace could use.
+    var wordUtterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How much each word literally describes the true feeling (0 to 1 scale).
+    // "terrible" ~ 1 heart, "bad" ~ 2 hearts, "okay" ~ 3 hearts, "good" ~ 4 hearts, "amazing" ~ 5 hearts.
+    var literalMeaning = function(word, h) {
+      return literal_meaning({word: word, hearts: h})
+    }
+
+    // An honest speaker picks the word whose literal meaning best matches their true feeling.
+    var honestUtility = function(utterance, h) {
+      return literalMeaning(utterance, h)
+    }
+
+    // A nice speaker prefers positive-sounding words regardless of the true feeling.
+    var niceUtility = function(utterance, h) {
+      var positivity = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1}
+      return positivity[utterance]
+    }
+
+    // A mean speaker prefers negative-sounding words regardless of the true feeling.
+    var meanUtility = function(utterance, h) {
+      var negativity = {'terrible': 1, 'bad': 0.75, 'okay': 0.5, 'good': 0.25, 'amazing': 0}
+      return negativity[utterance]
+    }
+
+    // Grace chooses what to say based on her true feeling and which goals matter to her.
+    // She combines utilities weighted by goal importance, with some randomness.
+    var grace_said = mem(function(speaker, h) {
+      var g = goalPrior(speaker)
+      var temperature = 0.5  // lower = more deterministic choice
+
+      var logProbs = map(function(w) {
+        var utility = g == 'honest' ? honestUtility(w, h) :
+                      g == 'nice'   ? niceUtility(w, h) :
+                                      meanUtility(w, h)
+        return utility / temperature
+      }, wordUtterances)
+
+      // Normalize log-probs into probabilities using softmax manually
+      var maxLogProb = Math.max.apply(null, logProbs)
+      var exps = map(function(lp) { return Math.exp(lp - maxLogProb) }, logProbs)
+      var sumExps = sum(exps)
+      var probs = map(function(e) { return e / sumExps }, exps)
+
+      return categorical({vs: wordUtterances, ps: probs})
+    })
+
+    // CONDITIONS
+    // Grace actually felt that Heather's painting deserved 1 out of 5 hearts.
+    condition(hearts('grace') == 1)
+    // "Your painting was bad," Grace said to Heather.
+    observe(grace_said('grace', hearts('grace')), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = goalPrior('grace')
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

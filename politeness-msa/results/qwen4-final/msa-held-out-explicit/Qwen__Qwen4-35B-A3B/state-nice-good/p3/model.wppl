@@ -1,0 +1,69 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Possible utterances and their corresponding heart levels
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var heart_levels = [1, 2, 3, 4, 5]
+
+    // Stephanie's genuine feeling about Barbara's song after hearing it.
+    // Scale from 1 heart (worst) to 5 hearts (best). Uniform prior since we have no other information.
+    var felt_hearts = mem(function(speaker) {
+        return uniformDraw(heart_levels)
+    })
+
+    // Goal weights for honesty, niceness, and meanness. These vary by person and situation.
+    // Each weight is drawn independently from a uniform distribution over [0, 1].
+    var goal_weights = mem(function(speaker) {
+        return {
+            honesty: uniform(0, 1),
+            niceness: uniform(0, 1),
+            meanness: uniform(0, 1)
+        }
+    })
+
+    // Whether a person wanted to be nice: their niceness goal weight exceeds both other goals.
+    var wanted_to_be_nice = function(speaker) {
+        var weights = goal_weights(speaker)
+        return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+    }
+
+    // Stephanie's choice of what to say to Barbara, given her true feeling and social goals.
+    // She picks among five possible utterances. Each utterance's utility is a weighted combination
+    // of three goals:
+    //   - Honesty: how accurately the word reflects her true feeling (via literal_meaning)
+    //   - Niceness: how positive the word is (pushes toward more positive language)
+    //   - Meanness: how negative the word is (pushes toward more negative language)
+    var said = function({speaker, listener}) {
+        var my_hearts = felt_hearts(speaker)
+        var weights = goal_weights(speaker)
+        return Infer({method: 'enumerate', model: function() {
+            var utterance = categorical([1/5, 1/5, 1/5, 1/5, 1/5], utterances)
+            var word_heart = heart_levels[utterances.indexOf(utterance)]
+            var honesty_utility = literal_meaning({word: utterance, hearts: my_hearts})
+            var niceness_utility = (word_heart - 1) / 4
+            var meanness_utility = (5 - word_heart) / 4
+            factor(weights.honesty * honesty_utility +
+                   weights.niceness * niceness_utility +
+                   weights.meanness * meanness_utility)
+            return utterance
+        }})
+    }
+
+    // CONDITIONS
+    // Stephanie wanted to be nice.
+    condition(wanted_to_be_nice('stephanie'))
+    // "Your song was good," Stephanie said to Barbara.
+    observe(said({speaker: 'stephanie', listener: 'barbara'}), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt about Barbara's song?
+    return {
+        query1: felt_hearts('stephanie')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

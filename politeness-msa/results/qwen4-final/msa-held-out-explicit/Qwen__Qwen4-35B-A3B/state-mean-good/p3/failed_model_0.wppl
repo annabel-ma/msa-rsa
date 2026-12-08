@@ -1,0 +1,95 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 107: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4165,
+  lineNumber: 107,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of words James could use, ordered from worst to best
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // James's actual feeling about Kyle's review on a 1-to-5 heart scale (1 = worst, 5 = best).
+    // Prior is uniform over the five levels since we have no information about the review quality.
+    var actual_feeling = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goal weights for a person in a situation.
+    // Each goal (honesty, niceness, meanness) has an importance drawn independently from a Beta distribution.
+    // Higher values indicate stronger motivation toward that goal.
+    var goal_weights = mem(function(person) {
+        return {
+            honesty: beta(2, 2),   // centered around 0.5, moderate variance
+            niceness: beta(2, 2),  // centered around 0.5, moderate variance
+            meanness: beta(2, 2)   // centered around 0.5, moderate variance
+        }
+    })
+
+    // Whether a person wanted to be mean: their meanness goal weight exceeds both other goals.
+    var wanted_to_be_mean = function(person) {
+        var w = goal_weights(person)
+        return w.meanness > w.honesty && w.meanness > w.niceness
+    }
+
+    // Utility of saying a given word, combining three goals:
+    // - Honesty: how well the word describes James's actual feeling (using literal_meaning)
+    // - Niceness: how positive the word is (makes the recipient feel good); scaled to [0, 1]
+    // - Meanness: how negative the word is (makes the recipient feel bad); scaled to [0, 1]
+    var word_utility = function(word, person) {
+        var hearts = actual_feeling(person)
+        var w = goal_weights(person)
+        var honesty_score = literal_meaning({word: word, hearts: hearts})
+        var niceness_score = (words.indexOf(word)) / 4
+        var meanness_score = 1 - niceness_score
+        return w.honesty * honesty_score + w.niceness * niceness_score + w.meanness * meanness_score
+    }
+
+    // Pragmatic speaker: James chooses a word by sampling proportional to its utility.
+    // Uses softmax-style factor so that higher-utility words are more likely but not certain.
+    var said = function(speaker_person, listener_person) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            factor(word_utility(word, speaker_person))
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // James wanted to be mean.
+    condition(wanted_to_be_mean('james'))
+    // "Your review was good," James said to Kyle.
+    observe(said('james', 'kyle'), 'good')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think James actually felt about Kyle's review?
+    return {
+        query1: actual_feeling('james')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+
+**Key reasoning:** When James wanted to be mean (his meanness goal dominates), saying "good" — a positive word — is surprising because the mean goal pushes toward negative words like "terrible" or "bad." For James to choose "good" despite wanting to be mean, his actual feeling must have been quite high (likely 4 or 5 hearts), making "good" a reasonable compromise between his honest assessment and his desire to say something negative. The posterior should shift strongly toward higher heart ratings compared to the uniform prior.
+<END_WEBPPL_MODEL>

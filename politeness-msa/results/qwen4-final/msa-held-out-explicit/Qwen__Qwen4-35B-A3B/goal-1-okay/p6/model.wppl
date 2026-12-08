@@ -1,0 +1,117 @@
+<START_WEBPPL_MODEL>
+// Helper: map from word to the number of hearts it represents (1-5 scale)
+var wordHearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: compute how well each word literally describes a given feeling (hearts level)
+// Uses literal_meaning which returns a score between 0 and 1
+var wordFit = function({hearts}) {
+  // For each candidate word, get its literal fit score for this hearts value
+  return map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words)
+}
+
+// Helper: given goals (honesty weight, niceness weight, meanness weight) and hearts,
+// compute the probability distribution over what Emma would say.
+// Returns a distribution (via Infer) so that observe() can call .score() on it.
+var emmaSaidDistribution = function({goals, hearts}) {
+  var honestyWeight = goals.honest
+  var nicenessWeight = goals.nice
+  var meannessWeight = goals.mean
+
+  // Get literal fit for each word given actual hearts
+  var fits = wordFit({hearts: hearts})
+
+  // Compute utility for each word based on goals
+  var utilities = mapIndexed(function(i, word) {
+    var wordH = wordHearts[word]
+    var fit = fits[i]
+
+    // Honest utility: just the literal fit
+    var honestUtility = fit
+
+    // Nice utility: prefer overstating quality
+    var niceUtility = Math.max(0, (wordH - hearts)) / 4
+
+    // Mean utility: prefer understating quality
+    var meanUtility = Math.max(0, (hearts - wordH)) / 4
+
+    // Combined utility is weighted sum of all three goals
+    return honestyWeight * honestUtility + nicenessWeight * niceUtility + meannessWeight * meanUtility
+  }, words)
+
+  // Convert utilities to probabilities using softmax-like approach
+  var eps = 0.001
+  var adjustedUtilities = map(function(u) { return u + eps }, utilities)
+  var totalUtility = sum(adjustedUtilities)
+  var probs = map(function(u) { return u / totalUtility }, adjustedUtilities)
+
+  // Wrap in Infer so the result is a distribution with a .score method
+  return Infer({method: 'enumerate', model: function() {
+    var word = categorical({vs: words, ps: probs})
+    return word
+  }})
+}
+
+// The main model
+var model = function() {
+  // Emma's actual feeling: 1 to 5 hearts
+  var emma_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goals: relative weights of honesty, niceness, and meanness
+  // Drawn from a Dirichlet-like distribution over three components
+  var goals = mem(function() {
+    // Each goal weight drawn independently from an exponential distribution
+    // Add a small floor to avoid division by zero
+    var h = exponential(1) + 0.01
+    var n = exponential(1) + 0.01
+    var m = exponential(1) + 0.01
+    var total = h + n + m
+    return {honest: h / total, nice: n / total, mean: m / total}
+  })
+
+  // Determine which goal dominated (the one with highest weight)
+  var emma_goal = mem(function() {
+    var g = goals()
+    if (g.honest >= g.nice && g.honest >= g.mean) {
+      return 'honest'
+    } else if (g.nice >= g.honest && g.nice >= g.mean) {
+      return 'nice'
+    } else {
+      return 'mean'
+    }
+  })
+
+  // CONDITIONS
+  // Emma actually felt that Wendy's app deserved 1 out of 5 hearts.
+  condition(emma_hearts() == 1)
+
+  // "Your app was okay," Emma said to Wendy.
+  observe(emmaSaidDistribution({goals: goals(), hearts: emma_hearts()}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: emma_goal() === 'honest',
+    query2: emma_goal() === 'nice',
+    query3: emma_goal() === 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

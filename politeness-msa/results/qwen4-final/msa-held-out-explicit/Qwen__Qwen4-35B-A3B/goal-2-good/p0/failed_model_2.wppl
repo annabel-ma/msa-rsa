@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: whatEMMASaidDist is not a function
+    at /tmp/tmp94idoiop.wppl:106
+
+105|   // "Your app was good," Emma said to Wendy.
+106|   observe(whatEMMASaidDist(), "good")
+     ----------^
+107|
+*/
+<START_WEBPPL_MODEL>
+// Model of how Emma's communicative goal shapes her word choice given her actual feeling
+
+var model = function() {
+  // Emma's actual feeling: 1 to 5 hearts (worst to best)
+  var emma_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Emma's dominant communicative goal
+  var emma_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // The set of words Emma could say
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Valence of each word on a 0-1 scale (how positive the word sounds)
+  var wordValence = {
+    terrible: 0.0,
+    bad: 0.25,
+    okay: 0.5,
+    good: 0.75,
+    amazing: 1.0
+  }
+
+  // How much the goal bias matters (temperature-like parameter)
+  var beta = 5
+
+  // Compute utility for saying each word given hearts and goal
+  var wordUtility = function(word, hearts, goal) {
+    // Accuracy: how well the word literally describes the true feeling
+    var accuracy = literal_meaning({word: word, hearts: hearts})
+    // Valence: how positive the word sounds generally
+    var valence = wordValence[word]
+
+    if (goal === 'honest') {
+      // Honest speakers maximize accuracy
+      return accuracy
+    } else if (goal === 'nice') {
+      // Nice speakers balance accuracy with making the listener feel good
+      return accuracy + beta * valence
+    } else {
+      // Mean speakers balance accuracy with making the listener feel bad
+      return accuracy - beta * valence
+    }
+  }
+
+  // Build the probability distribution over what Emma said, given her feeling and goal
+  var whatEMMASaidDist = Infer({method: 'enumerate', model: function() {
+    var hearts = emma_hearts()
+    var goal = emma_goal()
+    // Compute utilities for each word
+    var utilities = map(function(w) { return wordUtility(w, hearts, goal) }, words)
+    // Softmax: subtract max for numerical stability
+    var maxUtil = Math.max.apply(null, utilities)
+    var weights = map(function(u) { return Math.exp(u - maxUtil) }, utilities)
+    var totalWeight = sum(weights)
+    var probs = map(function(wt) { return wt / totalWeight }, weights)
+    return categorical({vs: words, ps: probs})
+  }})
+
+  // CONDITIONS
+  // Emma actually felt that Wendy's app deserved 2 out of 5 hearts.
+  condition(emma_hearts() == 2)
+  // "Your app was good," Emma said to Wendy.
+  observe(whatEMMASaidDist(), "good")
+
+  // QUERIES
+  // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: emma_goal() == "honest",
+    query2: emma_goal() == "nice",
+    query3: emma_goal() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

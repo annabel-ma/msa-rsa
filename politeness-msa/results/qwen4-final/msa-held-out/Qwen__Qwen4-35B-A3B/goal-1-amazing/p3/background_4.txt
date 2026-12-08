@@ -1,0 +1,112 @@
+# score: 1.0
+<START_SCRATCHPAD>
+Grace has read Heather's poem and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is independent of any social considerations.
+
+When Heather asks Grace how the poem was, Grace must choose a goal for her response. Her goal could be to be honest (report her true feelings), to be nice (spare Heather's feelings with positive language regardless of her true opinion), or to be mean (deliberately say something hurtful or misleading). The prior probability of each goal depends on general social norms—people tend to lean toward being nice when delivering bad news, but honesty is also common.
+
+Given Grace's goal, she selects a word from the set {terrible, bad, okay, good, amazing} to communicate. If her goal is honest, she picks the word whose literal meaning best matches her true hearts rating. If her goal is nice, she tends to pick a more positive word than her true feeling warrants (e.g., saying "good" or "amazing" even if the poem was bad). If her goal is mean, she might pick a word that is deliberately misleading in a negative direction, though since the poem already deserved low marks, meanness would manifest as choosing an even harsher framing or adding unnecessary cruelty—but in this simple model, the key distinction is between honest mapping, positively-biased mapping (nice), and negatively-biased mapping (mean).
+
+Heather hears Grace's word choice. A listener reasons backward: given what Grace said and what we know about human communication tendencies, what is Grace's likely goal? We observe Grace's actual utterance and infer the goal distribution.
+
+The concept trace involves:
+- grace_hearts: Grace's true feeling (conditioned to 1 heart)
+- grace_goal: Grace's communicative goal (honest, nice, or mean) drawn from a prior
+- grace_said: the word Grace says, which depends on both her goal and her true hearts rating
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- grace_hearts
+- grace_goal
+- grace_said
+  - depends on: grace_hearts, grace_goal
+</START_CONCEPT_TRACE>
+
+Now I'll write the WebPPL model:
+
+```javascript
+// CONDITIONS
+// Grace actually felt that Heather's poem deserved 1 out of 5 hearts.
+condition(hearts('grace') == 1)
+// "Your poem was amazing," Grace said to Heather.
+observe(grace_said, "amazing")
+
+// QUERIES
+// Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest?
+grace_goal == "honest"
+// Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice?
+grace_goal == "nice"
+// Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean?
+grace_goal == "mean"
+```
+
+Here is the full model:
+
+```javascript
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var model = function() {
+  // Grace's true feeling about the poem (1 to 5 hearts)
+  var grace_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })('grace');
+
+  // Grace's communicative goal
+  var grace_goal = mem(function() {
+    return categorical([0.4, 0.4, 0.2], ['honest', 'nice', 'mean']);
+  })();
+
+  // What Grace says depends on her goal and true hearts
+  var grace_said = function() {
+    var goal = grace_goal;
+    var hearts_val = grace_hearts;
+
+    if (goal === 'honest') {
+      // Pick the word whose literal meaning best matches her true feeling
+      var scores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts_val});
+      }, words);
+      // Sample proportional to match quality (with some noise)
+      var log_probs = map(function(s) { return s * 5; }, scores);
+      return categorical(softmax(log_probs), words);
+    } else if (goal === 'nice') {
+      // Bias toward positive words regardless of true feeling
+      // Shift hearts up by 2 for the purpose of word selection
+      var shifted_hearts = Math.min(5, hearts_val + 2);
+      var scores_nice = map(function(w) {
+        return literal_meaning({word: w, hearts: shifted_hearts});
+      }, words);
+      var log_probs_nice = map(function(s) { return s * 5; }, scores_nice);
+      return categorical(softmax(log_probs_nice), words);
+    } else {
+      // Mean: bias toward negative words regardless of true feeling
+      // Shift hearts down by 2 for the purpose of word selection
+      var shifted_hearts_mean = Math.max(1, hearts_val - 2);
+      var scores_mean = map(function(w) {
+        return literal_meaning({word: w, hearts: shifted_hearts_mean});
+      }, words);
+      var log_probs_mean = map(function(s) { return s * 5; }, scores_mean);
+      return categorical(softmax(log_probs_mean), words);
+    }
+  };
+
+  condition(grace_hearts === 1);
+  observe(grace_said(), 'amazing');
+
+  return {
+    grace_goal: grace_goal
+  };
+};
+
+var samples = Infer({method: 'enumerate', model: model});
+
+// Query 1: How likely is Grace's goal to be honest?
+samples.score ? null : null;
+var q1 = marginal(samples, function(x) { return x.grace_goal === 'honest'; });
+var q2 = marginal(samples, function(x) { return x.grace_goal === 'nice'; });
+var q3 = marginal(samples, function(x) { return x.grace_goal === 'mean'; });
+
+display(q1);
+display(q2);
+display(q3);
+```
+<END_SCRATCHPAD>

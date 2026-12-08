@@ -1,0 +1,74 @@
+<START_WEBPPL_MODEL>
+
+// greg_hearts: Greg's true feeling about the review on a scale from 1 (worst) to 5 (best) hearts
+var greg_hearts = mem(function(athlete) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// greg_goal_prior: prior distribution over Greg's communicative goal
+var greg_goal_prior = function() {
+  var goals = ['honest', 'nice', 'mean']
+  var probs = [0.4, 0.4, 0.2] // Being nice and honest are common; being mean is rarer
+  return categorical({vs: goals, ps: probs})
+}
+
+// greg_said: distribution over utterances given Greg's true hearts and chosen goal
+// Uses literal_meaning to map heart levels to word appropriateness
+var greg_said = cache(function() {
+  Infer({method: 'enumerate', model: function() {
+    var hearts = greg_hearts('greg')
+    var goal = greg_goal_prior()
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute probability of each word based on goal and true hearts
+    var probs = map(function(word) {
+      var base_prob = literal_meaning({word: word, hearts: hearts})
+
+      if (goal == 'honest') {
+        // Report true opinion with some noise
+        return Math.pow(base_prob, 2) + 0.05
+      } else if (goal == 'nice') {
+        // Inflate assessment upward by shifting toward more positive hearts
+        var inflated_hearts = Math.min(hearts + 2, 5)
+        var inflated_prob = literal_meaning({word: word, hearts: inflated_hearts})
+        return 0.6 * inflated_prob + 0.4 * base_prob + 0.02
+      } else { // mean
+        // Deflate assessment downward (limited room below 1 heart)
+        var deflated_hearts = Math.max(hearts - 2, 1)
+        var deflated_prob = literal_meaning({word: word, hearts: deflated_hearts})
+        return 0.6 * deflated_prob + 0.4 * base_prob + 0.02
+      }
+    }, words)
+
+    // Normalize probabilities
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+
+    var word = categorical({vs: words, ps: normalized_probs})
+    return word
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Greg actually felt that Colin's review deserved 1 out of 5 hearts.
+  condition(greg_hearts('greg') == 1)
+  // "Your review was okay," Greg said to Colin.
+  observe(greg_said(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Greg said, how likely do you think it is that Greg's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Greg said, how likely do you think it is that Greg's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Greg said, how likely do you think it is that Greg's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var greg_goal = greg_goal_prior()
+  return {
+    query1: greg_goal == 'honest',
+    query2: greg_goal == 'nice',
+    query3: greg_goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,115 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 124: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 5533,
+  lineNumber: 124,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Barbara's actual feeling about the app on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Barbara's three communicative goals, each varying from 0 (not active) to 1 (fully dominant).
+    // These differ from person to person and situation to situation.
+    var honesty_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    var niceness_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    var meanness_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    // Compute the probability distribution over possible words given hearts and goals.
+    // For each word we build a small score vector over the four drivers
+    // (honesty, niceness, meanness, baseline), turn it into a softmax, and then
+    // normalize the resulting per-word weights into a single distribution over words.
+    var word_distribution = function(hearts_val, honesty, niceness, meanness) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        // For each word, compute a score vector across 4 components:
+        // honesty, niceness, meanness, baseline
+        var all_scores = mapIndexed(function(i, w) {
+            var h = literal_meaning({word: w, hearts: hearts_val})
+            // Honesty: prefer words that match actual feeling (high h -> high score)
+            var logit_honesty = (h - 0.5) * 6 * honesty
+            // Niceness: prefer words more positive than actual feeling (low h -> high score)
+            var logit_nice = (0.5 - h) * 6 * niceness
+            // Meanness: prefer words more negative than actual feeling (reverse pattern)
+            var logit_mean = (h - 0.5) * (-6) * meanness
+            // Baseline/uniform component (score = 0)
+            return [logit_honesty, logit_nice, logit_mean, 0]
+        }, words)
+        // Softmax within each word's own score vector, giving one weight per word.
+        var word_weights = map(function(scores) {
+            var max_score = max(function(x) { return x }, scores)
+            var exps = map(function(s) { return Math.exp(s - max_score) }, scores)
+            return sum(exps)
+        }, all_scores)
+        // Normalize the per-word weights into a proper distribution over the five words.
+        var total = sum(word_weights)
+        return map(function(wt) { return wt / total }, word_weights)
+    }
+
+    // Speaker model: returns a distribution over what words could be said
+    // given a person's hearts and goals.
+    var speaker_said = function({person}) {
+        var hearts_val = hearts(person)
+        var honesty = honesty_goal(person)
+        var niceness = niceness_goal(person)
+        var meanness = meanness_goal(person)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var probs = word_distribution(hearts_val, honesty, niceness, meanness)
+        return categorical(probs, words)
+    }
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's app deserved 2 out of 5 hearts.
+    condition(hearts('barbara') == 2)
+
+    // "Your app was bad," Barbara said to Stephanie.
+    observe(speaker_said({person: 'barbara'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: mean(map(function(h) { return h > 0.25 ? 1 : 0 }, mapN(function(x) { return honesty_goal('barbara') }, 1))),
+        query2: mean(map(function(n) { return n > 0.25 ? 1 : 0 }, mapN(function(x) { return niceness_goal('barbara') }, 1))),
+        query3: mean(map(function(m) { return m > 0.25 ? 1 : 0 }, mapN(function(x) { return meanness_goal('barbara') }, 1)))
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+The key fixes:
+
+- `word_distribution` now does a **per-word** softmax (over each word's 4-component score vector) and then normalizes the five resulting weights, so it returns exactly 5 probabilities matching the 5 words. This resolves the `ps`/`vs` length mismatch.
+- Replaced the invalid `max(flat_scores)` call (which passed an array where a scoring function was expected) with `max(function(x){return x}, scores)`.
+- Used `mapIndexed` instead of manually flattening with `reduce`, since position isn't needed but the cleaner mapping avoids the flatten step entirely.
+- Queries return the posterior probability that each goal exceeds 0.25, consistent with the parsed query semantics.
+<END_WEBPPL_MODEL>

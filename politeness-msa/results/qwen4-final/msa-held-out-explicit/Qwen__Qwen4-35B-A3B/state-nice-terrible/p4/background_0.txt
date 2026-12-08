@@ -1,0 +1,225 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Ann has just looked at Diana's mobile app and formed a genuine feeling about it. This true feeling is represented as a number of hearts on a scale from 1 (worst) to 5 (best), drawn from some prior distribution over how people feel about apps they've just seen.
+
+Before speaking, Ann has communicative goals that shape what she says. These goals include being honest (saying what she truly thinks), being nice (making the speaker feel good), and being mean (making the speaker feel bad). Each goal has an associated weight that varies by person and situation. In this case, we are told that Ann wanted to be nice, meaning her niceness goal is dominant.
+
+Given her true feeling (ann_hearts) and her goals, Ann chooses a word from the set {terrible, bad, okay, good, amazing} to describe the app. The choice depends on two factors: (1) how well each word matches her true feeling (captured by literal_meaning, which maps heart values to probabilities for each word category), and (2) how much each word serves her active goals. Being nice means preferring words that make Diana feel good (good, amazing) even if her true feeling was lower; being honest means choosing the word that best matches her actual hearts.
+
+The pragmatic speaker model works as follows: for each candidate word, compute a utility that combines the literal fit between the word and her true feeling with the social/goal-driven desirability of saying that word given her goals. She then samples from a softmax over these utilities.
+
+Diana observes Ann's utterance. We want to infer Ann's true feeling (ann_hearts) by reasoning backwards: what level of genuine feeling would have led someone with a strong desire to be nice to say "terrible"? Since being nice pushes toward positive words, saying something negative like "terrible" despite wanting to be nice suggests her true feeling must have been quite low — perhaps even lower than "terrible" implies, since the pressure toward positivity was working against that word choice.
+
+Key variables:
+- ann_hearts: Ann's true feeling (1-5 hearts), drawn from a uniform-ish prior
+- ann_goal: Ann's communicative goal orientation (nice, honest, mean), with weights
+- word_utility: utility of each candidate word given ann_hearts and ann_goal
+- speaker_ann: Ann's word choice, a distribution over words parameterized by ann_hearts and ann_goal
+
+Dependencies:
+- ann_hearts is drawn first (no dependencies)
+- ann_goal is drawn (no dependencies, but conditioned to be 'nice')
+- word_utility depends on ann_hearts and ann_goal
+- speaker_ann depends on word_utility
+- observe conditions on speaker_ann producing "terrible"
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- ann_hearts
+  - depends on: nothing (drawn from prior)
+
+- ann_goal
+  - depends on: nothing (drawn from prior, conditioned to 'nice')
+
+- word_utility
+  - depends on: ann_hearts, ann_goal
+
+- speaker_ann
+  - depends on: word_utility
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: literal_meaning is provided externally
+// Returns how well a word describes a feeling given hearts (1-5)
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartValues = [1, 2, 3, 4, 5];
+
+// Map hearts to probability of each word via literal_meaning
+var wordLiteralProb = function(hearts, word) {
+    return literal_meaning({word: word, hearts: hearts});
+};
+
+// How desirable is saying a given word for each goal?
+// Nice: prefer words that make the recipient feel good (positive words)
+// Mean: prefer words that make the recipient feel bad (negative words)
+// Honest: prefer words that match the true feeling
+var goalDesirability = function(goal, word) {
+    var wordPositivity = {
+        'terrible': 0,
+        'bad': 0.25,
+        'okay': 0.5,
+        'good': 0.75,
+        'amazing': 1
+    };
+    var pos = wordPositivity[word];
+    if (goal === 'nice') {
+        return pos; // higher positivity = more desirable when being nice
+    } else if (goal === 'mean') {
+        return 1 - pos; // lower positivity = more desirable when being mean
+    } else {
+        // honest: neutral goal weighting (handled separately)
+        return 0.5;
+    }
+};
+
+// Compute utility of saying a word given hearts and goal
+var computeUtility = function(hearts, goal, word) {
+    var literalFit = wordLiteralProb(hearts, word);
+    var goalWeight = 0.5; // weight on goal vs literal meaning
+    var honestyWeight = 0.5;
+    var goalScore = goalDesirability(goal, word);
+    return honestyWeight * literalFit + goalWeight * goalScore;
+};
+
+// Speaker model: returns distribution over words given hearts and goal
+var speaker_ann = function(hearts) {
+    var goal = mem(function() {
+        return categorical([0.6, 0.2, 0.2], ['honest', 'nice', 'mean']);
+    });
+    
+    var utilities = map(function(word) {
+        return computeUtility(hearts, goal(), word);
+    }, words);
+    
+    var maxUtil = max(function(w) { return w; }, utilities);
+    var expUtilities = map(function(u) { return Math.exp((u - maxUtil) * 5); }, utilities);
+    var sumExp = sum(expUtilities);
+    var probs = map(function(e) { return e / sumExp; }, expUtilities);
+    
+    return categorical(probs, words);
+};
+
+var model = function() {
+    var ann_hearts = mem(function() {
+        return uniformDraw(heartValues);
+    });
+    
+    condition(ann_goal('nice'));
+    
+    observe(speaker_ann(ann_hearts), 'terrible');
+    
+    return {ann_hearts: ann_hearts};
+};
+
+var ann_goal = function(goal) {
+    // Check if the sampled goal in the speaker model is 'nice'
+    // We need to restructure so goal is accessible
+    return true; // placeholder
+};
+
+// Actually, let me restructure this properly:
+
+var ann_goal_fn = function() {
+    return mem(function() {
+        return categorical([0.6, 0.2, 0.2], ['honest', 'nice', 'mean']);
+    });
+};
+
+var speaker_ann_v2 = function(hearts) {
+    var goal = ann_goal_fn();
+    
+    var utilities = map(function(word) {
+        return computeUtility(hearts, goal, word);
+    }, words);
+    
+    var maxUtil = max(function(w) { return w; }, utilities);
+    var expUtilities = map(function(u) { return Math.exp((u - maxUtil) * 5); }, utilities);
+    var sumExp = sum(expUtilities);
+    var probs = map(function(e) { return e / sumExp; }, expUtilities);
+    
+    return categorical(probs, words);
+};
+
+var model_v2 = function() {
+    var ann_hearts = mem(function() {
+        return uniformDraw(heartValues);
+    });
+    
+    var goal = ann_goal_fn();
+    condition(goal === 'nice');
+    
+    observe(speaker_ann_v2(ann_hearts), 'terrible');
+    
+    return {ann_hearts: ann_hearts};
+};
+
+Infer({method: 'enumerate', model: model_v2});
+```
+
+Wait, I need to reconsider the structure to match the translated code format. Let me rewrite cleanly:
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartValues = [1, 2, 3, 4, 5];
+
+var wordPositivity = {
+    'terrible': 0,
+    'bad': 0.25,
+    'okay': 0.5,
+    'good': 0.75,
+    'amazing': 1
+};
+
+var goalDesirability = function(goal, word) {
+    var pos = wordPositivity[word];
+    if (goal === 'nice') {
+        return pos;
+    } else if (goal === 'mean') {
+        return 1 - pos;
+    } else {
+        return 0.5;
+    }
+};
+
+var computeUtility = function(hearts, goal, word) {
+    var literalFit = literal_meaning({word: word, hearts: hearts});
+    var goalScore = goalDesirability(goal, word);
+    return 0.5 * literalFit + 0.5 * goalScore;
+};
+
+var ann_goal = function() {
+    return mem(function() {
+        return categorical([0.6, 0.2, 0.2], ['honest', 'nice', 'mean']);
+    });
+};
+
+var speaker_ann = function(hearts) {
+    var goal = ann_goal();
+    var utilities = map(function(word) {
+        return computeUtility(hearts, goal, word);
+    }, words);
+    var maxUtil = max(function(w) { return w; }, utilities);
+    var expUtilities = map(function(u) { return Math.exp((u - maxUtil) * 5); }, utilities);
+    var sumExp = sum(expUtilities);
+    var probs = map(function(e) { return e / sumExp; }, expUtilities);
+    return categorical(probs, words);
+};
+
+var model = function() {
+    var ann_hearts = mem(function() {
+        return uniformDraw(heartValues);
+    });
+    
+    condition(ann_goal() === 'nice');
+    
+    observe(speaker_ann(ann_hearts), 'terrible');
+    
+    return {ann_hearts: ann_hearts};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

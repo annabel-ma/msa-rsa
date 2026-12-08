@@ -1,0 +1,61 @@
+<START_WEBPPL_MODEL>
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over Ann's actual feeling about the app (1 to 5 hearts).
+var ann_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Ann wants to be honest in giving feedback.
+var honest = function(name) {
+  return flip(0.7)
+}
+
+// Given Ann's true feeling (hearts), how likely is each utterance?
+// Uses literal_meaning to get a semantic fit score for each word-heart pairing,
+// then converts scores to probabilities via softmax with temperature controlling noise.
+var utterance_mapping = function(hearts, is_honest) {
+  // Temperature: lower means more deterministic (more honest speakers are sharper)
+  var temperature = is_honest ? 0.3 : 1.5
+  var log_scores = map(function(u) {
+    return Math.log(literal_meaning({word: u, hearts: hearts}) + 0.001) / temperature
+  }, utterances)
+  // Softmax normalization
+  var max_score = max(function(x){return x}, log_scores)
+  var exp_scores = map(function(s){return Math.exp(s - max_score)}, log_scores)
+  var total = sum(exp_scores)
+  var probs = map(function(e){return e / total}, exp_scores)
+  return categorical({vs: utterances, ps: probs})
+}
+
+// Ann's utterance given her honesty level — wrapped in Infer so observe() can call .score().
+var ann_said = function() {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = ann_hearts_prior()
+    var is_honest = honest('ann')
+    return utterance_mapping(hearts, is_honest)
+  }})
+}
+
+var model = function() {
+  // Ann's private feeling about the app (1–5 hearts scale)
+  var ann_hearts = ann_hearts_prior()
+
+  // CONDITIONS
+  // Ann wanted to be honest.
+  condition(honest('ann'))
+
+  // "Your app was okay," Ann said to Diana.
+  observe(ann_said(), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's app?
+  return {
+    query1: ann_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

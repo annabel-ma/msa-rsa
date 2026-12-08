@@ -1,0 +1,86 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp8xxhcn5_.wppl:92
+
+91|   // "Your presentation was okay," Barbara said to Stephanie.
+92|   observe(barbara_said('barbara'), 'okay')
+    --^
+93|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Barbara's true feeling about the presentation, on a hearts scale from 1 (worst) to 5 (best).
+  var barbara_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Barbara's communicative goal: honest, nice, or mean.
+  var barbara_goal = mem(function(person) {
+    return categorical({ps: [0.6, 0.3, 0.1], vs: ['honest', 'nice', 'mean']})
+  })
+
+  // The set of possible utterances Barbara could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given Barbara's true hearts and her goal, she picks an utterance.
+  // We use literal_meaning to get baseline word-feeling associations, then modulate by goal.
+  var barbara_said = mem(function(person) {
+    var hearts = barbara_hearts(person)
+    var goal = barbara_goal(person)
+
+    // Compute raw scores for each utterance using literal_meaning.
+    var raw_scores = map(function(utt) {
+      var lm = literal_meaning({word: utt, hearts: hearts})
+      // Guard against NaN or undefined; floor at a small value.
+      return _.isNaN(lm) ? 0.01 : Math.max(lm, 0.01)
+    }, utterances)
+
+    // Modulate scores based on goal:
+    //   - honest: follows literal meaning closely
+    //   - nice: inflates upward (boosts positive words)
+    //   - mean: deflates downward (boosts negative words)
+    var modulated_scores = mapIndexed(function(i, score) {
+      var shift_bonus = goal == 'nice' ? i * 0.15 :
+                        goal == 'mean' ? (utterances.length - 1 - i) * 0.15 :
+                                        0
+      return Math.max(score + shift_bonus, 0.01)
+    }, raw_scores)
+
+    // Normalize to get probabilities.
+    var total = sum(modulated_scores)
+    var probs = map(function(s) { return s / total }, modulated_scores)
+
+    return categorical({vs: utterances, ps: probs})
+  })
+
+  // CONDITIONS
+  // Barbara actually felt that Stephanie's presentation deserved 2 out of 5 hearts.
+  condition(barbara_hearts('barbara') == 2)
+
+  // "Your presentation was okay," Barbara said to Stephanie.
+  observe(barbara_said('barbara'), 'okay')
+
+  // QUERIES
+  // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: barbara_goal('barbara') == 'honest',
+    query2: barbara_goal('barbara') == 'nice',
+    query3: barbara_goal('barbara') == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

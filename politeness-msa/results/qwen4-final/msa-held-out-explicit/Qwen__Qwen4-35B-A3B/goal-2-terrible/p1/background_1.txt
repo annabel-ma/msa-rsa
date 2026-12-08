@@ -1,0 +1,244 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Diana) has tasted something made by another person (Ann's cookie) and must communicate her evaluation. The model captures how people balance multiple communicative goals when choosing what to say.
+
+**Underlying feelings:** Diana has an actual feeling about the cookie, measured on a hearts scale from 1 (worst) to 5 (best). This is given as evidence: Diana felt 2 hearts.
+
+**Communicative goals:** Before speaking, Diana has a set of goals that influence what she says. These goals are drawn independently:
+- **Honesty goal**: How much Diana wants to accurately convey her true opinion. This varies per person and situation, modeled as a continuous value between 0 and 1.
+- **Niceness goal**: How much Diana wants Ann to feel good about the cookie. Also continuous between 0 and 1.
+- **Meanness goal**: How much Diana wants Ann to feel bad. Also continuous between 0 and 1.
+
+These three goals are independent draws from a uniform distribution over [0, 1], reflecting that any combination is possible and no single goal is inherently more likely.
+
+**Utterance selection:** Given her true feeling (hearts) and her goals, Diana chooses among five possible utterances: "terrible," "bad," "okay," "good," or "amazing." Each utterance corresponds to a position on the hearts scale (utterance 1 = terrible, utterance 2 = bad, utterance 3 = okay, utterance 4 = good, utterance 5 = amazing).
+
+Diana's choice is probabilistic and depends on how well each utterance serves each of her goals:
+- **Honesty contribution**: An utterance serves honesty if it matches her true feeling. The match quality is measured by `literal_meaning({word: utterance_word, hearts: diana_hearts})`, which returns how well that word describes a feeling of that intensity (between 0 and 1). Higher honesty goal means this term gets more weight.
+- **Niceness contribution**: An utterance serves niceness if it makes the listener feel better than the truth warrants—i.e., the utterance is more positive than the true feeling. If the utterance position exceeds the true hearts, it flatters; if below, it hurts. The niceness contribution for utterance u with true hearts h is max(0, (u - h) / 4), normalized so that saying something much better than you feel gives high niceness. Higher niceness goal means this term gets more weight.
+- **Meanness contribution**: An utterance serves meanness if it makes the listener feel worse than the truth warrants—i.e., the utterance is more negative than the true feeling. The meanness contribution for utterance u with true hearts h is max(0, (h - u) / 4). Higher meanness goal means this term gets more weight.
+
+The probability of choosing each utterance is proportional to the weighted sum: honesty_goal × literal_match + niceness_goal × niceness_score + meanness_goal × meaness_score. This forms a categorical distribution over the five utterances.
+
+**Observation:** We observe that Diana said "terrible" (utterance 1). This is treated as an observation from the speaker_utterance distribution, not a hard condition, because the stochastic utterance model explains why she might have said it given her goals and feelings.
+
+**Queries:** After conditioning on the observed utterance and the known hearts, we query the posterior distribution over each goal variable (diana_goal_honest, diana_goal_nice, diana_goal_mean). Since the goals are independent in the prior but become correlated through the observation, the queries ask for the marginal posterior probability that each goal was high (e.g., above 0.5) or simply the posterior distribution itself. However, since the queries ask "how likely do you think it is that Diana's goal was to be X," we interpret this as the posterior expectation of each goal variable (a continuous value between 0 and 1 representing the strength of that goal).
+
+<START_CONCEPT_TRACE>
+- diana_hearts
+- diana_goal_honest
+- diana_goal_nice
+- diana_goal_mean
+- utterance_options
+- literal_match
+- niceness_score
+- meaness_score
+- speaker_utterance
+  - depends on: diana_hearts, diana_goal_honest, diana_goal_nice, diana_goal_mean, literal_match, niceness_score, meaness_score, utterance_options
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code based on this description and the provided language-to-code translation.
+
+```webppl
+// Helper: map utterance words to positions
+var utterance_words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var utterance_positions = [1, 2, 3, 4, 5];
+
+// Literal match: how well an utterance word matches the true hearts
+var literal_match = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts});
+};
+
+// Niceness score: how much saying this word makes the listener feel better
+// Compared to the truth. Normalized to [0, 1].
+var niceness_score = function(word_pos, hearts) {
+    var diff = word_pos - hearts;
+    return Math.max(0, diff / 4);
+};
+
+// Meaness score: how much saying this word makes the listener feel worse
+// Compared to the truth. Normalized to [0, 1].
+var meaness_score = function(word_pos, hearts) {
+    var diff = hearts - word_pos;
+    return Math.max(0, diff / 4);
+};
+
+// Speaker utterance distribution: given hearts and goals, choose an utterance
+var speaker_utterance = function(params) {
+    var hearts = params.hearts;
+    var honest = mem(function() { return Uniform({a: 0, b: 1}); })();
+    var nice = mem(function() { return Uniform({a: 0, b: 1}); })();
+    var mean = mem(function() { return Uniform({a: 0, b: 1}); })();
+    
+    // Compute scores for each utterance
+    var scores = mapIndexed(function(i, word) {
+        var pos = utterance_positions[i];
+        var lm = literal_match(word, hearts);
+        var ns = niceness_score(pos, hearts);
+        var ms = meaness_score(pos, hearts);
+        return honest * lm + nice * ns + mean * ms;
+    }, utterance_words);
+    
+    // Convert to probabilities via softmax-like normalization
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    
+    return categorical(probs, utterance_words);
+};
+
+var model = function() {
+    // Diana's true feeling
+    var diana_hearts = 2;
+    condition(diana_hearts == 2);
+    
+    // Goals (drawn inside model with mem)
+    var diana_goal_honest = mem(function() { return Uniform({a: 0, b: 1}); })();
+    var diana_goal_nice = mem(function() { return Uniform({a: 0, b: 1}); })();
+    var diana_goal_mean = mem(function() { return Uniform({a: 0, b: 1}); })();
+    
+    // Observe what Diana said
+    observe(speaker_utterance({hearts: diana_hearts}), "terrible");
+    
+    return {
+        q1: diana_goal_honest,
+        q2: diana_goal_nice,
+        q3: diana_goal_mean
+    };
+};
+
+Infer({method: 'rejection', samples: 1000, model: model});
+```
+
+Wait, I need to reconsider the structure. The goals should be drawn once and used consistently. Let me restructure so that goals are drawn in the model and passed to the speaker function.
+
+Actually, looking at the provided code more carefully:
+
+```
+observe(speaker_utterance({hearts: diana_hearts}), "terrible")
+```
+
+This suggests `speaker_utterance` takes `hearts` as a parameter. But the goals also need to be part of the model. Let me re-examine...
+
+The goals need to be sampled in the model and then used inside `speaker_utterance`. But `speaker_utterance` is called with only `{hearts: diana_hearts}`. This means the goals must be accessed via `mem` inside `speaker_utterance`, or they need to be passed differently.
+
+Let me restructure to use `mem` for the goals inside the model, and have `speaker_utterance` access them:
+
+Actually, the cleanest approach: draw goals in the model, pass everything needed to speaker_utterance.
+
+But the provided code shows `speaker_utterance({hearts: diana_hearts})` — only hearts is passed. So goals must be handled via `mem` inside that function or the model.
+
+Let me put goals in the model with `mem` and have `speaker_utterance` reference them:
+
+```webppl
+var utterance_words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var utterance_positions = [1, 2, 3, 4, 5];
+
+var literal_match = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts});
+};
+
+var niceness_score = function(word_pos, hearts) {
+    var diff = word_pos - hearts;
+    return diff > 0 ? diff / 4 : 0;
+};
+
+var meaness_score = function(word_pos, hearts) {
+    var diff = hearts - word_pos;
+    return diff > 0 ? diff / 4 : 0;
+};
+
+var speaker_utterance = function(params) {
+    var hearts = params.hearts;
+    var honest = mem('goal_honest');
+    var nice = mem('goal_nice');
+    var mean = mem('goal_mean');
+    
+    var scores = mapIndexed(function(i, word) {
+        var pos = utterance_positions[i];
+        var lm = literal_match(word, hearts);
+        var ns = niceness_score(pos, hearts);
+        var ms = meaness_score(pos, hearts);
+        return honest * lm + nice * ns + mean * ms;
+    }, utterance_words);
+    
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    
+    return categorical(probs, utterance_words);
+};
+
+var model = function() {
+    var diana_hearts = 2;
+    condition(diana_hearts == 2);
+    
+    mem('goal_honest', function() { return Uniform({a: 0, b: 1}); });
+    mem('goal_nice', function() { return Uniform({a: 0, b: 1}); });
+    mem('goal_mean', function() { return Uniform({a: 0, b: 1}); });
+    
+    observe(speaker_utterance({hearts: diana_hearts}), "terrible");
+    
+    return {
+        q1: mem('goal_honest'),
+        q2: mem('goal_nice'),
+        q3: mem('goal_mean')
+    };
+};
+
+Infer({method: 'rejection', samples: 1000, model: model});
+```
+
+Hmm, but `mem` with string keys and the pattern of drawing vs retrieving needs to be consistent. In WebPPL, `mem(key, fn)` draws if not yet drawn, retrieves if already drawn. But calling `mem('goal_honest')` without a function when it hasn't been drawn would fail.
+
+Let me use the simpler pattern with closures:
+
+```webppl
+var utterance_words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var utterance_positions = [1, 2, 3, 4, 5];
+
+var literal_match = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts});
+};
+
+var niceness_score = function(word_pos, hearts) {
+    var diff = word_pos - hearts;
+    return diff > 0 ? diff / 4 : 0;
+};
+
+var meaness_score = function(word_pos, hearts) {
+    var diff = hearts - word_pos;
+    return diff > 0 ? diff / 4 : 0;
+};
+
+var speaker_utterance = function(params) {
+    var hearts = params.hearts;
+    var honest = params.honest;
+    var nice = params.nice;
+    var mean = params.mean;
+    
+    var scores = mapIndexed(function(i, word) {
+        var pos = utterance_positions[i];
+        var lm = literal_match(word, hearts);
+        var ns = niceness_score(pos, hearts);
+        var ms = meaness_score(pos, hearts);
+        return honest * lm + nice * ns + mean * ms;
+    }, utterance_words);
+    
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    
+    return categorical(probs, utterance_words);
+};
+
+var model = function() {
+    var diana_hearts = 2;
+    condition(diana_hearts == 2);
+    
+    var goal_honest = mem(function() { return Uniform({a: 0, b: 1}); });
+    var goal_nice = mem(function() { return Uniform({a: 0, b: 1}); });
+    var goal_mean = mem(function() { return Uniform({a: 0, b: 1}); });
+    
+    observe(speaker_utterance({
+        hearts: diana_hearts, 
+        honest: goal_honest(), 
+        nice:
+<END_SCRATCHPAD>

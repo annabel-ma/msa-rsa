@@ -1,0 +1,95 @@
+/* ERROR:
+TypeError: Expected a function
+    at original-msa-replication/node_modules/lodash/lodash.js:10896
+
+10895|       if (typeof func != 'function') {
+10896|         throw new TypeError(FUNC_ERROR_TEXT);
+       --------------^
+10897|       }
+
+    at /tmp/tmpl9lvxhgf.wppl:90
+
+89|             if (arr.length <= 1) { return -1 }
+90|             var rest = findIndex(_.rest(arr), val)
+    -----------------------------------^
+91|             return rest === -1 ? -1 : rest + 1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Rebecca's true feeling about the recital (1-5 hearts scale)
+    var rebecca_hearts = mem(function(person) {
+        return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Rebecca's communicative goal prior
+    var rebecca_goal = mem(function(person) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    })
+
+    // Given a true feeling and a goal, choose what word to say
+    var rebecca_said = function() {
+        var hearts = rebecca_hearts('rebecca')
+        var goal = rebecca_goal('rebecca')
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // Determine target hearts based on goal:
+        // honest: convey true feeling; nice: shift up by 2; mean: shift down by 2
+        var targetHearts = goal == 'honest' ? hearts :
+                           goal == 'nice' ? Math.min(hearts + 2, 5) :
+                                           Math.max(hearts - 2, 1)
+
+        // Compute how well each word matches the goal-adjusted target feeling
+        var targetScores = map(function(w) {
+            return literal_meaning({word: w, hearts: targetHearts})
+        }, words)
+
+        // Also factor in how well each word matches the true feeling (noise / imperfect expression)
+        var matchScores = map(function(w) {
+            return literal_meaning({word: w, hearts: hearts})
+        }, words)
+
+        // Blend between matching goal target and matching true feeling
+        var wordProbs = mapIndexed(function(i, w) {
+            return Math.pow(targetScores[i], 2) * Math.pow(matchScores[i], 2) + 0.01
+        }, words)
+
+        // Normalize probabilities
+        var total = sum(wordProbs)
+        var normalizedProbs = map(function(p) { return p / total }, wordProbs)
+
+        // Use uniformDraw + factor to ensure a proper distribution is returned
+        var chosenWord = uniformDraw(words)
+        var idx = argMax(function(i) { return i }, _.range(words.length))
+        // Find index of chosenWord using a helper
+        var findIndex = function(arr, val) {
+            if (arr[0] === val) { return 0 }
+            if (arr.length <= 1) { return -1 }
+            var rest = findIndex(_.rest(arr), val)
+            return rest === -1 ? -1 : rest + 1
+        }
+        var idx = findIndex(words, chosenWord)
+        factor(Math.log(normalizedProbs[idx]))
+        return chosenWord
+    }
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's recital performance deserved 4 out of 5 hearts.
+    condition(rebecca_hearts('rebecca') == 4)
+    // "Your recital performance was bad," Rebecca said to Cheryl.
+    observe(rebecca_said(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: rebecca_goal('rebecca') == "honest",
+        query2: rebecca_goal('rebecca') == "nice",
+        query3: rebecca_goal('rebecca') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

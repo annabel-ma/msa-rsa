@@ -1,0 +1,72 @@
+# score: 6.0
+<START_SCRATCHPAD>
+Nathan designed a mobile app and has no prior knowledge of what people think about it. Nathan approaches Patrick, who has just looked at the app, and asks for their opinion.
+
+Patrick forms an internal feeling about the app on a scale from 1 heart (worst) to 5 hearts (best). This is drawn from some prior distribution over how people might feel about a newly seen app — perhaps centered around 3 (okay) with spread across all five levels, reflecting general uncertainty about any given person's reaction.
+
+Patrick then decides whether to be honest or not when reporting his opinion to Nathan. Honesty is a binary disposition: if honest, Patrick reports truthfully; if not honest, he may exaggerate or downplay. In this scenario, we are told Patrick wanted to be honest, so honesty('patrick') == 'honest'.
+
+When Patrick speaks, he must choose one of five words: "terrible," "bad," "okay," "good," or "amazing." The mapping from his internal feeling (hearts) to the word he chooses depends on the literal meaning of each word. Each word has a prototype heart level: "terrible" ≈ 1, "bad" ≈ 2, "okay" ≈ 3, "good" ≈ 4, "amazing" ≈ 5. An honest speaker selects the word whose prototype heart value is closest to (or best matches) their actual feeling, using the `literal_meaning` function which returns how well each word describes a given heart level (between 0 and 1). The speaker samples from a distribution proportional to these literal meanings, possibly with some noise parameter allowing occasional imprecision.
+
+A listener (us, trying to infer Patrick's true feelings) reasons in reverse: given that Patrick said "amazing" and that Patrick was honest, what hearts did he likely feel? The listener conditions on the utterance and the honesty status, then infers the posterior over hearts.
+
+Key causal chain:
+1. Patrick sees the app → forms internal feeling (hearts, 1–5).
+2. Patrick's honesty disposition is determined (here conditioned as 'honest').
+3. Given his hearts and honesty, Patrick selects a word via the literal_meaning-based distribution.
+4. We observe the word "amazing" and know Patrick is honest, then infer his hearts.
+
+The prior over hearts should be uniform or mildly distributed across {1,2,3,4,5}. The speaker model uses literal_meaning({word: w, hearts: h}) to determine the probability of saying each word given the true hearts. Since Patrick is honest, there is no strategic distortion — the word distribution is driven purely by how well each word matches his actual feeling.
+
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- patrick_hearts_prior
+- honesty
+- say_app_opinion
+  - depends on: patrick_hearts_prior, honesty
+- patrick_hearts
+  - depends on: patrick_hearts_prior
+</END_CONCEPT_TRACE>
+
+```webppl
+// FUNCTIONS
+
+var patrick_hearts_prior = function() {
+  return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5])
+};
+
+var say_app_opinion = function(args) {
+  var person = args.person;
+  var honesty_status = args.honesty;
+  var hearts = patrick_hearts();
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var probs = map(function(w) {
+    return Math.pow(literal_meaning({word: w, hearts: hearts}), 2) + 0.01;
+  }, words);
+  var total = sum(probs);
+  var norm_probs = map(function(p) { return p / total; }, probs);
+  return categorical(norm_probs, words);
+};
+
+// MODEL
+var model = function() {
+  var patrick_hearts = mem(patrick_hearts_prior);
+  var honesty_patrick = mem(function() {
+    return categorical([0.7, 0.3], ['honest', 'not_honest'])
+  });
+
+  // CONDITIONS
+  // Patrick wanted to be honest.
+  condition(honesty_patrick() === 'honest');
+  // "Your app was amazing," Patrick said to Nathan.
+  observe(say_app_opinion({person: 'patrick', honesty: 'honest'}), "amazing");
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Patrick actually felt about Nathan's app?
+  return patrick_hearts;
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

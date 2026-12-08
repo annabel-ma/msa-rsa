@@ -1,0 +1,94 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The objective quality of a tap dance performance varies widely.
+    var dance_quality = mem(function() {
+        return uniform(0, 1)
+    })
+
+    // Greg's felt hearts depends on the dance quality plus person-to-person perception variation.
+    var greg_felt_hearts = mem(function() {
+        var perceived_quality = Math.max(0, Math.min(1, dance_quality() + gaussian(0, 0.15)))
+        // Map perceived quality to a continuous hearts value between 1 and 5, then round.
+        var raw_hearts = 1 + perceived_quality * 4
+        return Math.max(1, Math.min(5, Math.round(raw_hearts)))
+    })
+
+    // How much Greg values being honest (0 to 1). Conditioned to be high.
+    var greg_honesty = mem(function() {
+        return beta(5, 2)
+    })
+
+    // How much Greg values being nice (0 to 1).
+    var greg_niceness = mem(function() {
+        return beta(2, 3)
+    })
+
+    // How much Greg values being mean (0 to 1).
+    var greg_meanness = mem(function() {
+        return beta(1, 5)
+    })
+
+    // The set of possible utterances.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The heart level each word best corresponds to.
+    var word_to_hearts = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    }
+
+    // How well a given word describes a feeling level (0 to 1).
+    var literal_meaning_for_word = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Distribution over what Greg could say, given his felt hearts and communicative goals.
+    // Each word's probability is weighted by how well it matches the true feeling (honesty),
+    // how much it inflates or deflates the rating (niceness/meanness), with noise.
+    var greg_said = mem(function() {
+        var hearts = greg_felt_hearts()
+        var honesty = greg_honesty()
+        var niceness = greg_niceness()
+        var meanness = greg_meanness()
+
+        // For each candidate word, compute a utility score.
+        var scores = map(function(word) {
+            var target_hearts = word_to_hearts[word]
+            // How well this word literally matches the true feeling (0 to 1).
+            var lm = literal_meaning_for_word(word, hearts)
+            // Niceness bonus: higher if the word makes the listener feel better than truth.
+            var niceness_bonus = niceness * Math.max(0, (target_hearts - hearts) / 4)
+            // Meanness bonus: higher if the word makes the listener feel worse than truth.
+            var meanness_bonus = meanness * Math.max(0, (hearts - target_hearts) / 4)
+            // Combine: honesty drives accuracy, niceness/meanness shift the preference.
+            return honesty * lm + niceness_bonus + meanness_bonus + 0.01
+        }, words)
+
+        // Normalize to probabilities via softmax-like approach.
+        var total = sum(scores)
+        var ps = map(function(s) { return s / total }, scores)
+        return categorical({vs: words, ps: ps})
+    })
+
+    // CONDITIONS
+    // Greg wanted to be honest.
+    condition(greg_honesty() > 0.6)
+    // "Your dance was okay," Greg said to Colin.
+    condition(greg_said() == "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Greg actually felt about Colin's dance?
+    return {
+        query1: greg_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

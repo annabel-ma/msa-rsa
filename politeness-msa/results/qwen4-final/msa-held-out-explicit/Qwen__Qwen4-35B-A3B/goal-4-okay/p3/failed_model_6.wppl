@@ -1,0 +1,118 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpsgdivkrw.wppl:124
+
+123|     // "Your solo was okay," Stephanie said to Barbara.
+124|     observe(categorical({vs: words, ps: stephanie_said()}), "okay")
+     ----^
+125|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Possible words Stephanie could say, corresponding to heart levels 1 through 5
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Stephanie's actual feeling about Barbara's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.3, 0.25]})
+    })
+
+    // Goal weights representing how much each goal matters to the speaker.
+    // Higher weight means the goal more strongly influences word choice.
+    var honesty_weight = mem(function(person) {
+        return Math.max(gaussian(0.5, 0.3), 0)
+    })
+
+    var niceness_weight = mem(function(person) {
+        return Math.max(gaussian(0.5, 0.3), 0)
+    })
+
+    var meanness_weight = mem(function(person) {
+        return Math.max(gaussian(0.5, 0.3), 0)
+    })
+
+    // The active goal is whichever goal has the highest weight for this person.
+    // Returns 0 for honest, 1 for nice, 2 for mean.
+    var active_goal = mem(function(person) {
+        var h = honesty_weight(person)
+        var n = niceness_weight(person)
+        var m = meanness_weight(person)
+        return argMax(function(w) { return w }, [h, n, m])
+    })
+
+    // Stephanie chooses what word to say based on her true feeling and which goals matter to her.
+    // Each goal shifts the perceived hearts in a different direction.
+    // This function returns a PROBABILITY VECTOR over words (not a sampled value),
+    // so it can be passed to observe() or used with categorical().
+    var stephanie_said = mem(function() {
+        var h = hearts('stephanie')
+
+        // Compute raw scores under each goal strategy using literal_meaning
+        // Honest: report based on true hearts
+        var honest_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: h})
+        }, words)
+
+        // Nice: shift perceived hearts upward (more positive)
+        var nice_hearts = Math.min(h + 1.5, 5)
+        var nice_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: nice_hearts})
+        }, words)
+
+        // Mean: shift perceived hearts downward (more negative)
+        var mean_hearts = Math.max(h - 1.5, 1)
+        var mean_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: mean_hearts})
+        }, words)
+
+        // Blend based on relative weights of all goals
+        var hw = honesty_weight('stephanie')
+        var nw = niceness_weight('stephanie')
+        var mw = meanness_weight('stephanie')
+        var total_w = Math.max(hw + nw + mw, 0.001)
+
+        var blended_probs = mapIndexed(function(i, w) {
+            return (hw * honest_scores[i] + nw * nice_scores[i] + mw * mean_scores[i]) / total_w
+        }, words)
+
+        // Ensure all probabilities are strictly positive and finite
+        var noisy_probs = map(function(p) {
+            var val = p + 0.001
+            return (_.isFinite(val) && val > 0) ? val : 0.001
+        }, blended_probs)
+
+        // Normalize to get a valid probability distribution
+        var total_noise = sum(noisy_probs)
+        return map(function(p) { return p / total_noise }, noisy_probs)
+    })
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's solo deserved 4 out of 5 hearts.
+    condition(hearts('stephanie') == 4)
+    // "Your solo was okay," Stephanie said to Barbara.
+    observe(categorical({vs: words, ps: stephanie_said()}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = active_goal('stephanie')
+    return {
+        query1: goal == 0,
+        query2: goal == 1,
+        query3: goal == 2
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

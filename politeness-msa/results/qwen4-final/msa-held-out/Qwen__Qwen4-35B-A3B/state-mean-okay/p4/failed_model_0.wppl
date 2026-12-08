@@ -1,0 +1,74 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     -------------------------^
+203| }
+
+    at /tmp/tmpyljkts1j.wppl:7
+
+6| var max = function(f, ar){ 
+7|     return maxWith(f, ar)[1]
+   -----------^
+8| }
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // Steven's actual feeling about the poem on a scale from 1 heart (worst) to 5 hearts (best).
+    var actual_feeling = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Steven wanted to be mean in his communication.
+    var wanted_to_be_mean = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // Steven chooses an utterance based on his true feeling and communicative intent.
+    // A mean speaker shades their utterance downward relative to their true feeling,
+    // biasing toward less favorable words. The meanness parameter controls how strongly
+    // the speaker biases toward negative utterances.
+    var speaker_said = mem(function({speaker, message}) {
+        var feeling = actual_feeling({person: speaker})
+        var is_mean = wanted_to_be_mean(speaker)
+
+        // Meanness strength: how much the speaker biases toward negative utterances.
+        var meanness_strength = is_mean ? 2 : 0
+
+        // For each candidate utterance, compute a utility combining:
+        //   - literal accuracy: how well the word describes the true feeling (via literal_meaning)
+        //   - meanness bonus: more negative words get extra utility when the speaker wants to be mean
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var utilities = map(function(utt) {
+            var lm = literal_meaning({word: utt, hearts: feeling})
+            var negativity_bonus = (6 - _.indexOf(utterances, utt) - 1) / 4 * meanness_strength
+            return lm + negativity_bonus
+        }, utterances)
+
+        // Choose utterance via softmax over utilities
+        var max_util = max(utilities)
+        var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+        categorical({vs: utterances, ps: exp_utilities})
+    })
+
+    // CONDITIONS
+    // Steven wanted to be mean.
+    condition(wanted_to_be_mean('steven'))
+    // "Your poem was okay," Steven said to Zack.
+    observe(speaker_said({speaker: 'steven', message: 'okay'}), 'okay')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's poem?
+    return {
+        query1: actual_feeling({person: 'steven'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

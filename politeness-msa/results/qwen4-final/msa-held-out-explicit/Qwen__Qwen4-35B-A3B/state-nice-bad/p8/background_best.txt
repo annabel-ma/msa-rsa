@@ -1,0 +1,116 @@
+<START_SCRATCHPAD>
+Larry directed a movie whose true quality is unknown to Larry. The movie's actual quality is drawn from some prior distribution over quality levels (e.g., 1 to 5 hearts). Matt watched the movie, and his genuine feeling about it (represented as a number of hearts from 1 to 5) depends on the movie's actual quality plus some person-specific noise — Matt might be harsher or more generous than average in his private assessment.
+
+Matt then needs to communicate something to Larry. He has three goals that vary in strength: being honest (saying what he truly thinks), being nice (saying something that makes Larry feel good), and being mean (saying something that makes Larry feel bad). These goal weights are drawn per-person and per-situation. In this scenario, we condition on Matt wanting to be nice, meaning his niceness goal is high relative to his other goals.
+
+Given his true feeling (hearts) and his active goals, Matt chooses an utterance from {terrible, bad, okay, good, amazing}. Each word maps to a typical heart level (terrible=1, bad=2, okay=3, good=4, amazing=5). The probability of choosing each word is determined by a softmax over how well each word matches his honesty goal (how close the word's heart level is to his true feeling), his niceness goal (how much the word inflates the perceived quality above his true feeling), and his meanness goal (how much the word deflates the perceived quality below his true feeling). A literal-meaning function helps determine how well each word describes a given heart level.
+
+Larry, upon hearing the utterance, would reason backward about Matt's true feelings given Matt's likely goals. However, since we are modeling from an omniscient perspective with the condition that Matt wanted to be nice, we directly infer Matt's hearts from the model.
+
+The key causal chain is: movie_quality → matt_true_feeling → (matt_goals + true_feeling) → matt_utterance. We observe the utterance "bad" and condition on niceness, then query backwards for matt_true_feeling.
+
+- movie_quality
+- matt_true_feeling
+  - depends on: movie_quality
+- matt_goals (honesty_weight, niceness_weight, meanness_weight)
+- wanted_to_be_nice
+  - depends on: matt_goals
+- speaker_said
+  - depends on: matt_true_feeling, matt_goals
+- hearts (query output = matt_true_feeling)
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- movie_quality
+- matt_true_feeling
+  - depends on: movie_quality
+- matt_honesty_weight
+- matt_niceness_weight
+- matt_meanness_weight
+- wanted_to_be_nice
+  - depends on: matt_honesty_weight, matt_niceness_weight, matt_meanness_weight
+- word_for_hearts
+- speaker_said
+  - depends on: matt_true_feeling, matt_honesty_weight, matt_niceness_weight, matt_meanness_weight
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var heartLevels = [1, 2, 3, 4, 5]
+
+// How well does each word describe a given heart level? Uses literal_meaning helper.
+var wordForHearts = function(hearts) {
+  // Returns a distribution over words given a heart level and goal weights
+  var honesty_w = mem('matt_honesty_weight')
+  var niceness_w = mem('matt_niceness_weight')
+  var meanness_w = mem('matt_meanness_weight')
+
+  var logProbs = map(function(w) {
+    var wordHeart = _.find(function(h) { return h.word === w }, 
+      mapN(function(i) { return {word: words[i], hearts: heartLevels[i]} }, 5))
+    // Actually let's just use literal_meaning directly
+    var lm = literal_meaning({word: w, hearts: hearts})
+    // Honesty: prefer words that accurately describe the feeling
+    var honestyScore = honesty_w * lm
+    // Niceness: prefer words that paint a rosier picture (higher heart level than truth)
+    var wordIndex = indexOf(words, w)
+    var inflation = (heartLevels[wordIndex] - hearts) / 4.0 // ranges from negative to positive
+    var nicenessScore = niceness_w * Math.max(0, inflation)
+    // Meanness: prefer words that paint a worse picture
+    var meannessScore = meanness_w * Math.max(0, -inflation)
+    return honestyScore + nicenessScore + meannessScore
+  }, words)
+
+  return softmax(logProbs)(words)
+}
+
+var speakerSaid = function(params) {
+  var dist = wordForHearts(params.hearts)
+  return dist
+}
+
+var wantedToBeNice = function(person) {
+  var niceness_w = mem('matt_niceness_weight')
+  var honesty_w = mem('matt_honesty_weight')
+  var meanness_w = mem('matt_meanness_weight')
+  // Niceness is the dominant goal
+  return niceness_w > honesty_w && niceness_w > meanness_w
+}
+
+var model = function() {
+  // Movie quality: uniform over 1-5 hearts
+  var movie_quality = categorical([1/5, 1/5, 1/5, 1/5, 1/5], heartLevels)
+
+  // Matt's true feeling: correlated with movie quality but with noise
+  // Model as: with prob 0.6 same as quality, with prob 0.4 one level off (up or down)
+  var offset = categorical([0.2, 0.6, 0.2], [-1, 0, 1])
+  var raw = movie_quality + offset
+  var matt_hearts = Math.max(1, Math.min(5, raw))
+
+  // Goal weights: Dirichlet-like, drawn uniformly from simplex
+  var raw_weights = map(function() { return exponential(1) }, [0, 0, 0])
+  var total = sum(raw_weights)
+  var honesty_w = raw_weights[0] / total
+  var niceness_w = raw_weights[1] / total
+  var meanness_w = raw_weights[2] / total
+
+  mem('matt_honesty_weight', honesty_w)
+  mem('matt_niceness_weight', niceness_w)
+  mem('matt_meanness_weight', meanness_w)
+
+  // Condition: Matt wanted to be nice
+  condition(wantedToBeNice('matt'))
+
+  // Observe: Matt said "bad"
+  observe(speakerSaid({person: 'matt', hearts: matt_hearts}), 'bad')
+
+  return {
+    hearts: matt_hearts
+  }
+}
+
+Infer({method: 'rejection', samples: 5000, model: model})
+```
+<END_SCRATCHPAD>

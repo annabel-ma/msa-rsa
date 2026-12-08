@@ -1,0 +1,119 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Sean designed a mobile app and asked Chris for feedback after Chris looked at it. Chris has an actual feeling about the app, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is drawn from some prior distribution over how people feel about apps in general — perhaps centered around 3 hearts with some spread, since most apps are neither amazing nor terrible.
+
+Chris then chooses what to say to Sean. The available utterances are: "terrible", "bad", "okay", "good", or "amazing". Chris's choice depends on two things: (1) their true feeling about the app, and (2) their communicative goals.
+
+The communicative goals include being honest (telling Sean how good the app really was), being nice (making Sean feel good), and being mean (making Sean feel bad). Each goal has a weight that varies from person to person and situation to situation. In this case, we know Chris wanted to be honest, meaning the honesty goal dominates.
+
+The probability of choosing each word is determined by how well that word matches Chris's true feeling (using literal_meaning to map hearts to word appropriateness), modulated by the communicative goals. When someone wants to be honest, they choose the word that best matches their true feeling. The honesty goal pushes toward selecting the word whose literal meaning most closely corresponds to the actual hearts rating. Being nice would push toward more positive words, and being mean toward more negative words.
+
+A listener (Sean) hearing the utterance would reason backward: given that Chris wanted to be honest and said "bad," what hearts rating is most likely? Since Chris is honest, the word "bad" is strong evidence that the true feeling was low — probably around 2 hearts — but not certain, because even honest speakers may approximate or have noise in their word choice.
+
+The concept trace involves:
+- chris_felt_hearts: Chris's true feeling about the app (1-5 hearts), drawn from a prior
+- chris_goals: the weights on honesty, niceness, and meanness goals
+- word_from_hearts: the distribution over utterances given the true feeling and goals, using literal_meaning to score each word against the true hearts value
+- chris_said: the observed utterance, which is the output of word_from_hearts
+- wanted_to_be_honest: whether the honesty goal is dominant (conditioned as true here)
+- chris_felt_hearts is queried directly
+
+Dependencies:
+- chris_felt_hearts depends on nothing (prior draw)
+- chris_goals depends on nothing (drawn per person/situation)
+- word_from_hearts depends on chris_felt_hearts and chris_goals (uses literal_meaning)
+- chris_said depends on word_from_hearts
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- chris_felt_hearts
+
+- chris_goals
+
+- word_from_hearts
+  - depends on: chris_felt_hearts, chris_goals
+
+- chris_said
+  - depends on: word_from_hearts
+
+- wanted_to_be_honest
+  - depends on: chris_goals
+</START_CONCEPT_TRACE>
+
+```webppl
+// Model: Chris evaluating Sean's app
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var hearts_values = [1, 2, 3, 4, 5];
+
+// Chris's true feeling about the app (1-5 hearts)
+var chris_felt_hearts = function() {
+  return categorical([0.1, 0.2, 0.4, 0.2, 0.1], hearts_values);
+};
+
+// Chris's communicative goals: weights on honesty, niceness, meanness
+var chris_goals = function() {
+  var h = Math.exp(gaussian(0, 1));
+  var n = Math.exp(gaussian(0, 1));
+  var m = Math.exp(gaussian(0, 1));
+  var total = h + n + m;
+  return {honesty: h / total, niceness: n / total, meanness: m / total};
+};
+
+// Distribution over what Chris says given true feeling and goals
+var word_from_hearts = function(hearts, goals) {
+  // For each word, compute how well it matches the true feeling (honesty component)
+  var honest_scores = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts});
+  }, words);
+
+  // Niceness: prefer positive words regardless of true feeling
+  var nice_scores = map(function(w) {
+    var idx = indexOf(words, w);
+    return idx / 4; // maps terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1
+  }, words);
+
+  // Meanness: prefer negative words regardless of true feeling
+  mean_scores = map(function(w) {
+    var idx = indexOf(words, w);
+    return 1 - idx / 4; // maps amazing=0, good=0.25, okay=0.5, bad=0.75, terrible=1
+  }, words);
+
+  // Combine goals with scores
+  var combined = mapIndexed(function(i, w) {
+    var log_h = Math.log(Math.max(honest_scores[i], 0.01));
+    var log_n = Math.log(Math.max(nice_scores[i], 0.01));
+    var log_m = Math.log(Math.max(mean_scores[i], 0.01));
+    return goals.honesty * log_h + goals.niceness * log_n + goals.meanness * log_m;
+  }, words);
+
+  // Convert to probabilities via softmax
+  var max_val = max(function(x){return x}, combined);
+  var exp_vals = map(function(v) { return Math.exp(v - max_val); }, combined);
+  var sum_exp = sum(exp_vals);
+  var probs = map(function(v) { return v / sum_exp; }, exp_vals);
+
+  return categorical(probs, words);
+};
+
+var model = function() {
+  var hearts = mem(chris_felt_hearts());
+  var goals = mem(chris_goals());
+
+  // CONDITIONS
+  // Chris wanted to be honest
+  condition(goals.honesty > goals.niceness && goals.honesty > goals.meanness);
+
+  // "Your app was bad," Chris said to Sean.
+  observe(word_from_hearts(hearts, goals), "bad");
+
+  // QUERIES
+  var result = {
+    chris_felt_hearts: hearts
+  };
+  return result;
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

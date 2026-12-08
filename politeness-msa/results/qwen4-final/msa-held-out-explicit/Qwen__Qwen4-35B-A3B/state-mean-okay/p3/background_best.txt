@@ -1,0 +1,127 @@
+<START_SCRATCHPAD>
+Jasmine composed a song, and Victoria heard it. Victoria's actual feeling about the song is captured by a continuous valence on a scale from 0 (worst possible) to 1 (best possible), drawn from some prior distribution before hearing the song. How much the song actually moved Victoria depends on its quality — modeled as a latent quality of Jasmine's song drawn from a prior, which then influences Victoria's felt valence through a noisy relationship (higher-quality songs tend to produce higher felt valence, but with individual variation).
+
+Victoria has three communicative goals that vary in strength: honesty (wanting to accurately convey how she feels), niceness (wanting to make Jasmine feel good regardless of the truth), and meanness (wanting to make Jasmine feel bad). Each goal has an associated weight drawn from a Dirichlet-like distribution over the simplex, so they sum to 1. The condition tells us that Victoria's meanness weight is high — specifically, we condition on meanness being the dominant goal for Victoria in this situation.
+
+Given Victoria's felt valence and her goal weights, she chooses one of five utterances: "terrible," "bad," "okay," "good," or "amazing." Each utterance corresponds to a different implied valence level (roughly evenly spaced from 0 to 1). Victoria picks the utterance that maximizes a utility function combining all three goals: the honesty component rewards utterances whose implied valence matches her true felt valence; the niceness component rewards utterances whose implied valence is higher than her true feeling (making Jasmine feel better than reality); the meanness component rewards utterances whose implied valence is lower than her true feeling (making Jasmine feel worse than reality). A softmax with some temperature parameter governs stochasticity in the choice.
+
+We observe that Victoria said "okay" and that she wanted to be mean. We want to infer what Victoria actually felt — her felt valence mapped back to hearts (1–5). Since Victoria was mean and chose "okay" (a middling word), this suggests her true feeling may have been higher than "okay" (she could have been even meaner but chose a middle ground, or her meanness pushed her down from a genuinely positive feeling to "okay").
+
+Key causal chain: song quality → Victoria's felt valence → Victoria's utterance choice (modulated by goal weights including meanness).
+
+- song_quality
+  - depends on: nothing (prior draw)
+- felt_valence
+  - depends on: song_quality
+- goal_weights
+  - depends on: nothing (prior draw)
+- wanted_to_be_mean
+  - depends on: goal_weights
+- utterance_utility
+  - depends on: felt_valence, goal_weights
+- said_by_person
+  - depends on: utterance_utility, felt_valence, goal_weights
+- felt_hearts
+  - depends on: felt_valence
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- song_quality
+- felt_valence
+  - depends on: song_quality
+- goal_weights
+- wanted_to_be_mean
+  - depends on: goal_weights
+- utterance_utility
+  - depends on: felt_valence, goal_weights
+- said_by_person
+  - depends on: utterance_utility, felt_valence, goal_weights
+- felt_hearts
+  - depends on: felt_valence
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper: map felt valence (continuous 0-1) to hearts (1-5 discrete)
+var felt_hearts = function(valence) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = [1, 2, 3, 4, 5];
+    var probs = map(function(h) {
+      var center = (h - 1) / 4; // maps 1->0, 2->0.25, 3->0.5, 4->0.75, 5->1
+      var dist = Math.abs(valence - center);
+      return Math.exp(-dist * dist / (2 * 0.15 * 0.15));
+    }, hearts);
+    var total = sum(probs);
+    var normalized = map(function(p) { return p / total; }, probs);
+    var h = categorical(normalized, hearts);
+    return h;
+  }});
+};
+
+// Helper: the set of possible utterances and their implied valence levels
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var utterance_valences = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+// Helper: compute utility of each utterance given felt valence and goal weights
+var utterance_utility = function(felt_valence, goal_weights) {
+  var honesty_w = goal_weights[0];
+  var niceness_w = goal_weights[1];
+  var meanness_w = goal_weights[2];
+  
+  var utilities = mapIndexed(function(i, u) {
+    var implied_v = utterance_valences[i];
+    // Honesty: reward when implied matches true feeling
+    var honesty_score = -Math.pow(implied_v - felt_valence, 2) / (2 * 0.1 * 0.1);
+    // Niceness: reward when implied > true feeling (uplift for the listener)
+    var niceness_score = Math.max(0, implied_v - felt_valence);
+    // Meanness: reward when implied < true feeling (downgrade for the listener)
+    var meanness_score = Math.max(0, felt_valence - implied_v);
+    
+    return honesty_w * honesty_score + niceness_w * niceness_score + meanness_w * meanness_score;
+  }, utterances);
+  
+  return utilities;
+};
+
+// Main model
+var model = function() {
+  // Song quality: latent quality of Jasmine's song
+  var song_quality = Beta(2, 2)(); // centered around 0.5
+  
+  // Victoria's felt valence depends on song quality with noise
+  var felt_valence_raw = Normal(song_quality, 0.2)();
+  var felt_valence = Math.max(0, Math.min(1, felt_valence_raw));
+  
+  // Goal weights: honesty, niceness, meanness (Dirichlet-like via stick-breaking)
+  var honesty_raw = Gamma(1, 1)();
+  var niceness_raw = Gamma(1, 1)();
+  var meanness_raw = Gamma(1, 1)();
+  var total_raw = honesty_raw + niceness_raw + meanness_raw;
+  var goal_weights = [honesty_raw / total_raw, niceness_raw / total_raw, meanness_raw / total_raw];
+  
+  // Compute utilities for each utterance
+  var utilities = utterance_utility(felt_valence, goal_weights);
+  
+  // Softmax choice with temperature
+  var temp = 0.3;
+  var max_u = max(function(x) { return x; }, utilities);
+  var exp_utilities = map(function(u) { return Math.exp((u - max_u) / temp); }, utilities);
+  var sum_exp = sum(exp_utilities);
+  var probs = map(function(e) { return e / sum_exp; }, exp_utilities);
+  
+  var said = categorical(probs, utterances);
+  
+  // CONDITIONS
+  // Victoria wanted to be mean (meanness is the dominant goal)
+  condition(goal_weights[2] > 0.4);
+  
+  // "Your song was okay," Victoria said to Jasmine.
+  observe(function() { return said; }, 'okay');
+  
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt?
+  return felt_hearts(felt_valence);
+};
+
+Infer({method: 'importance', samples: 5000}, model);
+```
+<END_SCRATCHPAD>

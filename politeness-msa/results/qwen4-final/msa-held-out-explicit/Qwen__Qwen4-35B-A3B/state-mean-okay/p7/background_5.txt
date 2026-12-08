@@ -1,0 +1,105 @@
+# score: 9.0
+<START_SCRATCHPAD>
+James filmed a movie. Kyle saw the movie and formed a genuine feeling about it, captured as a number of hearts from 1 (terrible) to 5 (amazing). This true feeling is drawn from some prior distribution over heart values before any communication takes place.
+
+Kyle then needs to decide what to say to James. Kyle has three communicative goals that vary in strength: honesty (wanting to accurately convey how good or bad the movie was), niceness (wanting James to feel good about his work), and meanness (wanting James to feel bad). The relative weight of each goal differs by person and situation. In this scenario, we are told that Kyle wanted to be mean, which means the meanness goal is especially strong for Kyle in this situation.
+
+Given Kyle's true feeling (hearts) and his goal weights, Kyle chooses an utterance from the set {terrible, bad, okay, good, amazing}. Each utterance maps to a typical heart range — terrible corresponds roughly to 1 heart, bad to 2, okay to 3, good to 4, and amazing to 5. Kyle's choice is modeled pragmatically: he picks the utterance that best balances his goals. Being honest means picking the word whose associated hearts value is closest to his true feeling. Being nice means picking a word with higher hearts than his true feeling (to make James feel good). Being mean means picking a word with lower hearts than his true feeling (to make James feel bad). The utility of each candidate utterance is a weighted combination of these three goal satisfactions, plus noise. Kyle samples from a softmax over these utilities.
+
+A pragmatic listener (James, or an outside observer) does not know Kyle's goal weights directly. To infer Kyle's true feeling given what Kyle said, the listener reasons backwards: they consider all possible combinations of (true feeling, goal weights) that could have led Kyle to produce the observed utterance, weighted by their priors. Since we condition on Kyle wanting to be mean, this constrains the goal weights but the exact degree of meanness and the balance between goals remains uncertain.
+
+The key inference is: if Kyle truly felt the movie was amazing (5 hearts) but wanted to be mean, saying "okay" (a downgrade) makes sense. If Kyle truly felt the movie was terrible (1 heart) and wanted to be mean, saying "okay" would actually be an upgrade, which contradicts meanness. So observing "okay" combined with meanness suggests Kyle's true feeling was somewhere above "okay" — likely 3, 4, or 5 hearts — because being mean means saying something worse than you truly think.
+
+Concepts and dependencies:
+- kyle_true_hearts: Kyle's actual feeling about the movie (1-5 hearts), drawn from a prior.
+- goal_weights: Kyle's relative weights on honesty, niceness, and meanness, drawn from a Dirichlet-like prior.
+- wanted_to_be_mean: whether the meanness goal dominates, derived from goal_weights.
+- utterance_hearts: the heart value typically associated with each utterance word.
+- utterance_utility: the utility of saying a particular word given true hearts and goal weights, combining honesty (closeness), niceness (upward shift), and meanness (downward shift).
+- kyle_said: the distribution over utterances given true hearts and goal weights via softmax on utilities.
+- kyle_felt_hearts: Kyle's true feeling, inferred by the listener after observing the utterance and conditioning on meanness.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- kyle_true_hearts
+- goal_weights
+- wanted_to_be_mean
+  - depends on: goal_weights
+- utterance_hearts
+- utterance_utility
+  - depends on: kyle_true_hearts, goal_weights, utterance_hearts
+- kyle_said
+  - depends on: kyle_true_hearts, goal_weights, utterance_hearts, utterance_utility
+- kyle_felt_hearts
+  - depends on: kyle_true_hearts, goal_weights, kyle_said, wanted_to_be_mean
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: map utterances to heart values
+var utterance_hearts = function() {
+  return {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+};
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Goal weights: honesty, niceness, meanness
+var goal_weights = function() {
+  // Draw from a Dirichlet-like distribution over 3 goals
+  var raw = [0, 1, 2].map(function(i) { return gamma(1, 1); });
+  var total = sum(raw);
+  return {honesty: raw[0]/total, niceness: raw[1]/total, meanness: raw[2]/total};
+};
+
+// Whether Kyle wanted to be mean (meanness is the dominant goal)
+var wanted_to_be_mean_fn = function(gw) {
+  return gw.meanness > gw.honesty && gw.meanness > gw.niceness;
+};
+
+// Utility of saying a particular utterance given true hearts and goal weights
+var utterance_utility = function(utt, true_hearts, gw) {
+  var uh = utterance_hearts();
+  var utt_h = uh[utt];
+  // Honesty: closeness of utterance hearts to true hearts (higher when close)
+  var honesty_score = -Math.abs(utt_h - true_hearts);
+  // Niceness: prefer saying something better than truth (positive gap = nice)
+  var niceness_score = utt_h - true_hearts;
+  // Meanness: prefer saying something worse than truth (negative gap = mean)
+  var meanness_score = -(utt_h - true_hearts); // i.e., true_hearts - utt_h
+  return gw.honesty * honesty_score + gw.niceness * niceness_score + gw.meanness * meanness_score;
+};
+
+// Kyle's utterance distribution given true hearts and goal weights
+var kyle_said_model = function(true_hearts, gw) {
+  var temps = [1, 1, 1, 1, 1];
+  var utils = map(function(u) { return utterance_utility(u, true_hearts, gw); }, utterances);
+  var maxU = max(function(x){return x;}, utils);
+  var shifted = map(function(u) { return Math.exp(u - maxU); }, utils);
+  var total = sum(shifted);
+  var probs = map(function(s) { return s / total; }, shifted);
+  return categorical(probs, utterances);
+};
+
+var model = function() {
+  // Kyle's true feeling about the movie
+  var true_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Kyle's goal weights
+  var gw = mem(function() {
+    return goal_weights();
+  });
+
+  // Condition: Kyle wanted to be mean
+  condition(wanted_to_be_mean_fn(gw));
+
+  // Kyle says something
+  observe(kyle_said_model(true_hearts, gw), "okay");
+
+  // Return query variables
+  return {kyle_felt_hearts: true_hearts};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,125 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // Albert's true feeling about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior centered around "okay" (3 hearts) with spread across all options.
+    var albert_hearts = mem(function(person) {
+        return categorical({ps: [0.15, 0.20, 0.30, 0.20, 0.15], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Albert's goal weights for being honest, nice, or mean.
+    // These vary from person to person and situation to situation.
+    // Using exponential distributions (rate=1) which have mean ~1.0 and vary widely.
+    var albert_goal_weights = mem(function(person) {
+        var honesty_weight = exponential(1)   // Mean ~1.0, varies widely
+        var niceness_weight = exponential(1)   // Mean ~1.0, varies widely
+        var meanness_weight = exponential(1)   // Mean ~1.0, varies widely
+        return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+    })
+
+    // Whether a person prioritizes honesty over their other goals.
+    var wanted_to_be_honest = function(person) {
+        var weights = albert_goal_weights(person)
+        return weights.honesty > weights.niceness && weights.honesty > weights.meanness
+    }
+
+    // Possible utterances Albert could use to describe the monologue.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Niceness score: how positive-sounding each word is (for the "being nice" goal).
+    var niceness_scores = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1}
+
+    // Meanness score: how negative-sounding each word is (for the "being mean" goal).
+    var meanness_scores = {'terrible': 1, 'bad': 0.75, 'okay': 0.5, 'good': 0.25, 'amazing': 0}
+
+    // Helper to compute unnormalized log-probability of each utterance given hearts and weights.
+    var utterance_log_probs = function(hearts, weights) {
+        return map(function(utt) {
+            var honesty_score = literal_meaning({word: utt, hearts: hearts})
+            var niceness_score = niceness_scores[utt]
+            var meanness_score = meanness_scores[utt]
+            return weights.honesty * honesty_score +
+                   weights.niceness * niceness_score +
+                   weights.meanness * meanness_score
+        }, utterances)
+    }
+
+    // Softmax helper: converts raw scores to a probability vector.
+    var softmax = function(scores) {
+        var maxScore = Math.max.apply(null, scores)
+        var exps = map(function(s) { return Math.exp(s - maxScore) }, scores)
+        var total = sum(exps)
+        return map(function(e) { return e / total }, exps)
+    }
+
+    // Albert's choice of what to say to Frank, given his true feeling and goal weights.
+    // Combines three goals: honesty (literal accuracy), niceness (positive words), and meanness (negative words).
+    // Wrapped in Infer({method: 'enumerate'}) so that observe(..., 'bad') can call .score() on the result.
+    var albert_said_to_frank = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = albert_hearts('albert')
+            var weights = albert_goal_weights('albert')
+            var scores = utterance_log_probs(hearts, weights)
+            var probs = softmax(scores)
+            return categorical({vs: utterances, ps: probs})
+        }})
+    }
+
+    // CONDITIONS
+    // Albert wanted to be honest.
+    condition(wanted_to_be_honest('albert'))
+    // "Your monologue was bad," Albert said to Frank.
+    observe(albert_said_to_frank(), 'bad')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Albert actually felt about Frank's monologue?
+    return {
+        query1: albert_hearts('albert')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

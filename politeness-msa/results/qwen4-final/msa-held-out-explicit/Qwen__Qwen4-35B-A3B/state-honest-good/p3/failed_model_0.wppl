@@ -1,0 +1,81 @@
+/* ERROR:
+ReferenceError: honesty is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmp9rc7gb8h.wppl:102
+
+101| 
+102| var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+     ----------------------^
+103| var __msa_support = __msa_posterior.support();
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of possible utterances and feelings
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// John's feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+// Prior: uniform over the five levels since we have no prior information.
+var johns_feeling_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Honesty is a continuous value between 0 and 1 representing how much John cares about
+// communicating his true feeling vs. other goals (being nice, being mean).
+var honesty_prior = function() {
+  return uniform(0, 1)
+}
+
+// Given John's actual feeling (in hearts) and his chosen word, compute how well that word
+// literally describes his feeling using the provided literal_meaning helper.
+var word_fit = function(word, feeling) {
+  return literal_meaning({word: word, hearts: feeling})
+}
+
+// John's utterance distribution given his feeling and honesty level.
+// With high honesty, John picks the word that best matches his feeling.
+// With low honesty, he may deviate toward nicer or meaner words.
+// We model this as: probability proportional to (fit)^honesty * (1 - fit)^(1 - honesty),
+// which concentrates mass on the best-fitting word when honesty is high,
+// and spreads more evenly when honesty is low.
+var john_said_distribution = function(feeling, honesty_level) {
+  var fits = map(function(w) { return word_fit(w, feeling) }, words)
+  // Use a power-mean weighting: raise each fit to the honesty power and complement to the non-honesty power.
+  // Add a small epsilon to avoid log(0).
+  var weights = map(function(fit) {
+    return Math.pow(Math.max(fit, 0.001), honesty_level) * Math.pow(Math.max(1 - fit, 0.001), 1 - honesty_level)
+  }, fits)
+  // Normalize to get probabilities
+  var total = sum(weights)
+  var probs = map(function(w) { return w / total }, weights)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Draw latent variables
+  var johns_feeling = johns_feeling_prior()
+  var john_honesty = honesty_prior()
+
+  // CONDITIONS
+  // John wanted to be honest.
+  condition(honesty('john') > 0.5)
+
+  // "Your poem was good," John said to Bob.
+  observe(john_said, "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's poem?
+  return {
+    query1: johns_feeling
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

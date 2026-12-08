@@ -1,0 +1,82 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpv6tv1nz8.wppl:88
+
+87|   // Steven wanted to be mean.
+88|   condition(wanted_to_be_mean(mem(function() { return goalPrior() })))
+    --^
+89|   // "Your poem was okay," Steven said to Zack.
+*/
+<START_WEBPPL_MODEL>
+
+// Steven's true feeling about the poem: 1 heart (worst) to 5 hearts (best)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Steven's goal strengths for honesty, niceness, and meanness (each in [0, 1])
+var goalPrior = function() {
+  return {
+    honesty: gaussian(0.5, 0.25),
+    niceness: gaussian(0.5, 0.25),
+    meanness: gaussian(0.5, 0.25)
+  }
+}
+
+// Steven wanted to be mean: meanness goal is very high (strongly desired)
+var wanted_to_be_mean = function(goals) {
+  return goals.meanness >= 0.9
+}
+
+// Steven says words based on his true feeling and goals
+var said_words = function({speaker, hearts}) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var implied_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  var goals = mem(function() { return goalPrior() })
+  return Infer({method: 'enumerate', model: function() {
+    var utt = categorical({vs: utterances, ps: [1, 1, 1, 1, 1]})
+    var implied = implied_hearts[utt]
+    // Honest component: how well the word matches true feeling (0 to 1)
+    var honest_utility = literal_meaning({word: utt, hearts: hearts})
+    // Nice component: how much the word makes Zack feel better than truth
+    var nice_utility = implied > hearts ? 1 : 0
+    // Mean component: how much the word makes Zack feel worse than truth
+    var mean_utility = implied < hearts ? 1 : 0
+    // Combined utility weighted by goal strengths
+    factor(goals.honesty * honest_utility +
+           goals.niceness * nice_utility +
+           goals.meanness * mean_utility)
+    return utt
+  }})
+}
+
+var model = function() {
+  // Steven's true feeling about the poem (1 to 5 hearts)
+  var hearts = mem(function() { return heartsPrior() })
+
+  // CONDITIONS
+  // Steven wanted to be mean.
+  condition(wanted_to_be_mean(mem(function() { return goalPrior() })))
+  // "Your poem was okay," Steven said to Zack.
+  observe(said_words({speaker: 'steven', hearts: mem(function() { return 1 })}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's poem?
+  return {
+    query1: hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

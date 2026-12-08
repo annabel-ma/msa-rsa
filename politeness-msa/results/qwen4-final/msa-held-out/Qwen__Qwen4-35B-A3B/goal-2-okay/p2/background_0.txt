@@ -1,0 +1,117 @@
+# score: 2.0
+<START_SCRATCHPAD>
+Chris has a true feeling about Sean's monologue, represented as a number of hearts from 1 to 5. This is the ground-truth quality of the monologue in Chris's eyes.
+
+Chris then decides on a communicative goal before choosing what to say. The goal can be 'honest' (report their true opinion), 'nice' (spare Sean's feelings by saying something more positive than they truly feel), or 'mean' (deliberately say something harsher than they truly feel). Each goal has a prior probability; being nice and honest are common motivations when someone asks "How was it?", while being mean is less common in this context.
+
+Given the goal and the true hearts value, Chris selects a word from {terrible, bad, okay, good, amazing}. The `literal_meaning` function maps each word to how well it describes a given hearts level (e.g., 'okay' best matches ~3 hearts, 'amazing' matches ~5 hearts). Chris's utterance distribution depends on the goal:
+- If honest: Chris picks the word whose literal meaning best matches the true hearts, with some noise.
+- If nice: Chris shifts toward words that describe a higher hearts level than the truth (upward bias), softening the feedback.
+- If mean: Chris shifts toward words that describe a lower hearts level than the truth (downward bias), harshening the feedback.
+
+The listener (Sean) would reason backwards: given the word said and a prior over goals, infer which goal Chris likely had, and possibly update beliefs about the true quality. But here we only need to infer the goal from the observed utterance and the known hearts value.
+
+Key relationships:
+- chris_hearts determines the true quality.
+- chris_goal is chosen independently (prior).
+- chris_said_to_sean depends on both chris_hearts and chris_goal — the speaker uses the literal_meaning mapping modulated by the goal's directional bias.
+
+<START_CONCEPT_TRACE>
+- chris_hearts
+- chris_goal
+  - depends on: (prior only)
+- literalMeaningScore
+  - depends on: (uses literal_meaning helper)
+- chris_said_to_sean
+  - depends on: chris_hearts, chris_goal, literalMeaningScore
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model based on this description.
+
+```javascript
+// FUNCTIONS
+
+// Prior over Chris's goal
+var chris_goal = mem(function() {
+    var goals = ['honest', 'nice', 'mean']
+    var goal_probs = [0.4, 0.4, 0.2]
+    return categorical(goal_probs, goals)
+});
+
+// Chris's true feeling about the monologue (hearts 1-5)
+var chris_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+});
+
+// Compute the score of each possible word for a given hearts value and goal.
+// Returns a distribution over words.
+var chris_word_distribution = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Get how well each word literally matches the true hearts
+    var literal_scores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+    }, words)
+
+    // Adjust scores based on goal
+    // For 'honest': use literal scores directly
+    // For 'nice': boost words that correspond to higher hearts (shift up)
+    // For 'mean': boost words that correspond to lower hearts (shift down)
+    var adjusted_scores = mapIndexed(function(i, score) {
+        if (goal === 'honest') {
+            return Math.pow(score + 0.01, 8)
+        } else if (goal === 'nice') {
+            // Nice speaker pretends it's better than it is
+            // Boost words that match higher hearts levels
+            var ideal_hearts = Math.min(5, hearts + 2)
+            var ideal_score = literal_meaning({word: words[i], hearts: ideal_hearts})
+            return Math.pow(ideal_score + 0.01, 8)
+        } else {
+            // Mean speaker says it's worse than it is
+            var ideal_hearts = Math.max(1, hearts - 2)
+            var ideal_score = literal_meaning({word: words[i], hearts: ideal_hearts})
+            return Math.pow(ideal_score + 0.01, 8)
+        }
+    }, words, literal_scores)
+
+    // Normalize to get probabilities
+    var total = sum(adjusted_scores)
+    var probs = map(function(s) { return s / total }, adjusted_scores)
+    return categorical(probs, words)
+};
+
+// What Chris actually said (distribution)
+var chris_said_to_sean = function() {
+    var hearts = chris_hearts('sean_monologue')
+    var goal = chris_goal()
+    return chris_word_distribution(hearts, goal)
+};
+
+// MODEL
+var model = function() {
+    var hearts = chris_hearts('sean_monologue')
+    var goal = chris_goal()
+
+    // Condition: Chris actually felt 2 out of 5 hearts
+    condition(hearts == 2)
+
+    // Observe: Chris said "okay"
+    observe(chris_said_to_sean(), "okay")
+
+    return {
+        goal: goal
+    }
+};
+
+// QUERIES
+var posterior = Infer({method: 'enumerate', model: model})
+
+// Query 1: How likely is it that Chris's goal was to be honest?
+console.log('Query 1 - Honest:', marginalize(posterior, function(r) { return r.goal === 'honest' }))
+
+// Query 2: How likely is it that Chris's goal was to be nice?
+console.log('Query 2 - Nice:', marginalize(posterior, function(r) { return r.goal === 'nice' }))
+
+// Query 3: How likely is it that Chris's goal was to be mean?
+console.log('Query 3 - Mean:', marginalize(posterior, function(r) { return r.goal === 'mean' }))
+```
+<END_SCRATCHPAD>

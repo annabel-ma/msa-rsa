@@ -1,0 +1,130 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Heather's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+var heather_true_feeling = mem(function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Goal weights: honesty, niceness, and meanness vary per person/situation.
+// Sampled from gamma distributions so they are positive and varied.
+var sample_goal_weights = function() {
+  var honesty_weight = gamma({shape: 2, scale: 0.25})
+  var niceness_weight = gamma({shape: 2, scale: 0.25})
+  var meanness_weight = gamma({shape: 2, scale: 0.25})
+  return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+}
+
+// Heather's goal weights for this situation.
+var heather_goal_weights = mem(function() {
+  return sample_goal_weights()
+})
+
+// Whether Heather wanted to be nice (niceness is her dominant goal).
+var wanted_to_be_nice = mem(function(person) {
+  var weights = heather_goal_weights()
+  return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+})
+
+// The five possible utterances and their corresponding heart values.
+var utterances_list = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_hearts_map = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+// What word a person would say given their true feeling (hearts), goal weights, and whether they are nice.
+// Uses enumerate over the five utterances, scoring each by how well it balances honesty, niceness, and meanness.
+var what_person_said = function({feeling, weights, is_nice}) {
+  return Infer({method: 'enumerate', model: function() {
+    var utterance = categorical([0.2, 0.2, 0.2, 0.2, 0.2], utterances_list)
+    var utterance_hearts = utterance_hearts_map[utterance]
+
+    // How well the utterance matches the true feeling (honesty component): 0 to 1
+    var honesty_score = literal_meaning({word: utterance, hearts: feeling})
+
+    // Niceness: prefer positive words (make Grace feel good). Ranges from 0 (terrible) to 1 (amazing).
+    var niceness_score = (utterance_hearts - 1) / 4
+
+    // Meanness: prefer negative words (make Grace feel bad). Ranges from 1 (terrible) to 0 (amazing).
+    var meanness_score = 1 - (utterance_hearts - 1) / 4
+
+    // Combine goals with weights into a single score.
+    var total_weight = weights.honesty + weights.niceness + weights.meanness
+    var combined_score = (weights.honesty * honesty_score + 
+                          weights.niceness * niceness_score + 
+                          weights.meanness * meanness_score) / total_weight
+
+    // Use log of combined_score to avoid factor(0) issues; add small epsilon.
+    factor(Math.log(combined_score + 0.001))
+    return utterance
+  }})
+}
+
+// Distribution over what Heather said, given her true feeling and goal weights.
+var what_heather_said = function(person) {
+  var feeling = heather_true_feeling()
+  var weights = heather_goal_weights()
+  var is_nice = wanted_to_be_nice(person)
+  return what_person_said({feeling: feeling, weights: weights, is_nice: is_nice})
+}
+
+// Query: Heather's actual feeling about the dance (in hearts, 1-5).
+var heather_felt_about_dance = function(person) {
+  return heather_true_feeling()
+}
+
+var model = function() {
+  // CONDITIONS
+  // Heather wanted to be nice.
+  condition(wanted_to_be_nice('heather'))
+  // "Your dance was terrible," Heather said to Grace.
+  observe(what_heather_said('heather'), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's dance?
+  return {
+    query1: heather_felt_about_dance('heather')
+  }
+}
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

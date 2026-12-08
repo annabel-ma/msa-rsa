@@ -1,0 +1,86 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Kevin's goal weights vary by person and situation.
+    var kevin_goal_weights = mem(function(athlete) {
+        return {
+            honesty: beta(5, 2),   // concentrated toward high values
+            niceness: beta(2, 2),  // uniform-ish over [0, 1]
+            meanness: beta(2, 2)   // uniform-ish over [0, 1]
+        }
+    })
+
+    // Kevin wanted to be honest: his honesty weight is high.
+    var wanted_to_be_honest = function(athlete) {
+        return kevin_goal_weights(athlete).honesty > 0.5
+    }
+
+    // Kevin's actual feeling about Jake's movie, on a scale of 1 heart (worst) to 5 hearts (best).
+    var kevin_actual_feeling = mem(function({movie_owner}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The five possible utterances Kevin could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How positive each utterance is for making the movie owner feel good (scale -1 to 1).
+    var utterance_positivity = {
+        'terrible': -1,
+        'bad': -0.5,
+        'okay': 0,
+        'good': 0.5,
+        'amazing': 1
+    }
+
+    // Kevin's utterance distribution given his actual feeling and goal weights.
+    // For each candidate utterance, compute a utility combining all three goals,
+    // then convert to probabilities via softmax.
+    var what_kevin_said = function({movie_owner, hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var weights = kevin_goal_weights('kevin')
+            var total_weight = weights.honesty + weights.niceness + weights.meanness
+
+            var utilities = map(function(utt) {
+                // Honesty: how well the word describes the true feeling (higher = more accurate)
+                var honesty_util = literal_meaning({word: utt, hearts: hearts})
+
+                // Niceness: how much the word makes the movie owner feel good
+                var niceness_util = (utterance_positivity[utt] + 1) / 2
+
+                // Meanness: how much the word makes the movie owner feel bad
+                var meanness_util = (1 - utterance_positivity[utt]) / 2
+
+                // Weighted combination of all three goals
+                return (weights.honesty * honesty_util +
+                        weights.niceness * niceness_util +
+                        weights.meanness * meanness_util) / total_weight
+            }, utterances)
+
+            // Convert utilities to probabilities via softmax with temperature
+            var max_util = max(function(x) { return x }, utilities)
+            var exp_utilities = map(function(u) { return Math.exp(5 * (u - max_util)) }, utilities)
+            var sum_exp = sum(exp_utilities)
+            var probs = map(function(e) { return e / sum_exp }, exp_utilities)
+
+            return categorical({vs: utterances, ps: probs})
+        }})
+    }
+
+    // CONDITIONS
+    // Kevin wanted to be honest.
+    condition(wanted_to_be_honest('kevin'))
+
+    // "Your movie was amazing," Kevin said to Jake.
+    observe(what_kevin_said({movie_owner: 'jake', hearts: 5}), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's movie?
+    return {
+        query1: kevin_actual_feeling({movie_owner: 'jake'})
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

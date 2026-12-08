@@ -1,0 +1,116 @@
+<START_SCRATCHPAD>
+Diana drew a painting and asked Ann for her opinion. Ann has just seen the painting and forms a genuine feeling about it, represented as a number of hearts from 1 (worst) to 5 (best). This is Ann's true internal evaluation of the painting.
+
+When Diana asks "How was my painting?", Ann must decide on a goal for her response. Her goal can be "honest" (say what she truly thinks), "nice" (spare Diana's feelings by saying something positive regardless), or "mean" (deliberately say something negative even if she liked it). Each goal is equally likely a priori.
+
+Ann then chooses a word to communicate: terrible, bad, okay, good, or amazing. How she maps her goal and her true feeling to a word depends on the goal:
+
+- If Ann's goal is honest, she picks a word whose literal meaning matches her true heart rating. The mapping uses the literal_meaning function: each word has a prototype heart value (terrible=1, bad=2, okay=3, good=4, amazing=5), and Ann selects the word that best describes her actual feeling, with some noise so she doesn't always pick perfectly.
+
+- If Ann's goal is nice, she tends to choose positive words (good or amazing) regardless of her true feeling, but may still occasionally let through a more moderate word. She weights her choice toward positive utterances.
+
+- If Ann's goal is mean, she tends to choose negative words (terrible or bad) regardless of her true feeling, weighting toward negative utterances.
+
+The key reasoning problem: given that Ann actually felt 5 hearts (the painting was great) and said "amazing," we need to infer which goal was most likely. Saying "amazing" when you truly feel 5 hearts is consistent with being honest, but also consistent with being nice. It is inconsistent with being mean. So the posterior should strongly rule out "mean" and leave uncertainty between "honest" and "nice."
+
+The causal chain is: ann_hearts (true feeling) → ann_goal (what she's trying to do) → ann_utterance (what she says). The observation of both the true feeling and the utterance allows Bayesian inference over the goal.
+
+Concepts in order:
+- ann_hearts: Ann's true feeling about the painting (1-5 hearts)
+- ann_goal: Ann's communicative goal (honest, nice, or mean)
+- wordPrototypeHearts: the prototype heart value for each possible word
+- wordFromGoalAndHearts: distribution over words given goal and true hearts
+- ann_said_to_diana: distribution over what Ann could say, marginalizing over goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- ann_hearts
+- ann_goal
+- wordPrototypeHearts
+- wordFromGoalAndHearts
+  - depends on: ann_goal, ann_hearts, wordPrototypeHearts
+- ann_said_to_diana
+  - depends on: ann_goal, wordFromGoalAndHearts
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL model:
+
+```webppl
+// Helper: map each word to its prototype heart rating
+var wordPrototypeHearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var prototypes = [1, 2, 3, 4, 5];
+    return prototypes[words.indexOf(word)];
+};
+
+// Given a goal and true hearts, compute distribution over what word Ann would say
+var wordFromGoalAndHearts = function(goal, hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    // Compute how well each word matches the true feeling
+    var matchScores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts});
+    }, words);
+
+    // Depending on goal, reweight toward certain valences
+    var goalWeights;
+    if (goal === 'honest') {
+        // Weight purely by how well the word matches true feeling
+        goalWeights = matchScores;
+    } else if (goal === 'nice') {
+        // Boost positive words (good, amazing), suppress negative ones
+        goalWeights = mapIndexed(function(i, s) {
+            var bonus = (i >= 3) ? 0.3 : -0.15; // indices 3=good, 4=amazing get boost
+            return Math.max(0.01, s + bonus);
+        }, matchScores);
+    } else { // mean
+        // Boost negative words (terrible, bad), suppress positive ones
+        goalWeights = mapIndexed(function(i, s) {
+            var bonus = (i <= 1) ? 0.3 : -0.15; // indices 0=terrible, 1=bad get boost
+            return Math.max(0.01, s + bonus);
+        }, matchScores);
+    }
+
+    // Normalize to probabilities
+    var total = sum(goalWeights);
+    var probs = map(function(w) { return w / total; }, goalWeights);
+
+    return categorical(probs, words);
+};
+
+var model = function() {
+    // Ann's true feeling about the painting (prior uniform over 1-5)
+    var hearts = mem(function() {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+    });
+
+    // Ann's goal
+    var goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+
+    // CONDITION: Ann actually felt 5 out of 5 hearts
+    condition(hearts() == 5);
+
+    // What Ann says, based on her goal and true feeling
+    var said = observe(wordFromGoalAndHearts(goal(), hearts()), 'amazing');
+
+    // QUERIES
+    return {
+        ann_goal: goal()
+    };
+};
+
+var samples = Infer({method: 'enumerate', model: model});
+
+// Query 1: P(goal == "honest")
+var p_honest = expectation(samples, function(s) { return s.ann_goal === 'honest' ? 1 : 0; });
+// Query 2: P(goal == "nice")
+var p_nice = expectation(samples, function(s) { return s.ann_goal === 'nice' ? 1 : 0; });
+// Query 3: P(goal == "mean")
+var p_mean = expectation(samples, function(s) { return s.ann_goal === 'mean' ? 1 : 0; });
+
+console.log('P(honest):', p_honest);
+console.log('P(nice):', p_nice);
+console.log('P(mean):', p_mean);
+```
+<END_SCRATCHPAD>

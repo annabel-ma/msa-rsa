@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpwe879l5c.wppl:95
+
+94|     // "Your dance was amazing," Kevin said to Jake.
+95|     observe(what_kevin_said('kevin'), 'amazing')
+    ----^
+96|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kevin's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    // No prior information about the quality of the dance, so each level is equally likely.
+    var kevin_felt_about_dance = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kevin's communicative goal weights: how much he cares about being honest, nice, or mean.
+    // These vary from person to person and situation to situation.
+    var kevin_goal_weights = mem(function(person) {
+        var honesty = gaussian(0.5, 0.25)
+        var niceness = gaussian(0.5, 0.25)
+        var meanness = gaussian(0.5, 0.25)
+        return {
+            honesty: Math.max(honesty, 0),
+            niceness: Math.max(niceness, 0),
+            meanness: Math.max(meanness, 0)
+        }
+    })
+
+    // Whether Kevin wanted to be nice: his niceness weight is notably higher than his other goal weights.
+    var wanted_to_be_nice = function(person) {
+        var weights = kevin_goal_weights(person)
+        return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+    }
+
+    // The set of possible utterances Kevin could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // What Kevin said to Jake, determined by his true feeling and goal weights.
+    // He picks the word that maximizes a weighted combination of:
+    //   - Honesty: how well the word matches his true feeling (via literal_meaning)
+    //   - Niceness: how positive the word makes Jake feel (inverted literal_meaning)
+    //   - Meanness: how negative the word makes Jake feel (literal_meaning directly)
+    // Returns a distribution over utterances.
+    var what_kevin_said = function(person) {
+        var felt = kevin_felt_about_dance(person)
+        var weights = kevin_goal_weights(person)
+        var ps = map(function(utt) {
+            var lm = literal_meaning({word: utt, hearts: felt})
+            return weights.honesty * lm + weights.niceness * (1 - lm) + weights.meanness * lm
+        }, utterances)
+        // Normalize probabilities so they sum to 1
+        var total = sum(ps)
+        var normalized_ps = map(function(p) { return p / total }, ps)
+        return categorical(normalized_ps, utterances)
+    }
+
+    // CONDITIONS
+    // Kevin wanted to be nice.
+    condition(wanted_to_be_nice('kevin'))
+    // "Your dance was amazing," Kevin said to Jake.
+    observe(what_kevin_said('kevin'), 'amazing')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's dance?
+    return {
+        query1: kevin_felt_about_dance('kevin')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,105 @@
+/* ERROR:
+Error: The score argument is not a number.
+    at original-msa-replication/node_modules/webppl/src/header.js:103
+
+102|     if (typeof _score !== 'number' || isNaN(_score)) {
+103|       throw new Error('The score argument is not a number.');
+     ------------^
+104|     }
+
+    at /tmp/tmp3_uosopb.wppl:86
+
+85| 
+86|         factor(score * 5)
+    --------^
+87|         return word
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Wendy's true feeling about the cookie is on a scale from 1 heart (terrible) to 5 hearts (amazing).
+    // Prior centered around "okay" (3 hearts) reflecting general expectations about homemade cookies.
+    var feelingPrior = mem(function({person, work}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // Goal strengths for honesty, niceness, and meanness are drawn independently per person-situation.
+    // Each goal strength is either high or low.
+    var honestyGoal = mem(function({person, work}) {
+      return flip(0.5)
+    })
+
+    var nicenessGoal = mem(function({person, work}) {
+      return flip(0.5)
+    })
+
+    var meannessGoal = mem(function({person, work}) {
+      return flip(0.5)
+    })
+
+    // Maps each utterance to how well it describes a given heart level (0 to 1).
+    var wordToHearts = function(word, hearts) {
+      return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Given a true feeling and goal strengths, computes the distribution over utterances.
+    // Uses Infer to ensure a proper distribution object is returned.
+    var utteranceDistribution = function({feeling, goals}) {
+      return Infer({method: 'enumerate', model: function() {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var word = uniformDraw(words)
+
+        // Desired targets based on goals
+        var honestTarget = feeling
+        var niceTarget = Math.min(feeling + 1.5, 5)
+        var meanTarget = Math.max(feeling - 1.5, 1)
+
+        // Score each word as the sum of contributions from each active goal
+        var score = (goals.honesty ? wordToHearts(word, honestTarget) : 0) +
+                    (goals.niceness ? wordToHearts(word, niceTarget) : 0) +
+                    (goals.meanness ? wordToHearts(word, meanTarget) : 0)
+
+        factor(score * 5)
+        return word
+      }})
+    }
+
+    // Whether a person wanted to be mean (meanness goal is high)
+    var wanted_to_be_mean = function(person) {
+      return meannessGoal({person: person, work: 'cookie'})
+    }
+
+    // What Wendy actually said to Emma about the cookie
+    var what_wendy_said = function({person, work}) {
+      var feeling = feelingPrior({person: person, work: work})
+      var goals = {
+        honesty: honestyGoal({person: person, work: work}),
+        niceness: nicenessGoal({person: person, work: work}),
+        meanness: meannessGoal({person: person, work: work})
+      }
+      return utteranceDistribution({feeling: feeling, goals: goals})
+    }
+
+    // Wendy's actual feeling about the cookie (the query target)
+    var wendys_feeling_about_cookie = function({person, work}) {
+      return feelingPrior({person: person, work: work})
+    }
+
+    // CONDITIONS
+    // Wendy wanted to be mean.
+    condition(wanted_to_be_mean('wendy'))
+    // "Your cookie was amazing," Wendy said to Emma.
+    observe(what_wendy_said({person: 'wendy', work: 'cookie'}), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Wendy actually felt about Emma's cookie?
+    return {
+        query1: wendys_feeling_about_cookie({person: 'wendy', work: 'cookie'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

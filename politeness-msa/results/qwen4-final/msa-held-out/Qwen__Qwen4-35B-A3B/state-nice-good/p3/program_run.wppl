@@ -1,0 +1,125 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Words available for describing the song
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Heart levels corresponding to each rating (1=worst to 5=best)
+    var heart_levels = [1, 2, 3, 4, 5]
+
+    // Positivity index for each word (0=most negative to 1=most positive)
+    var positivity_indices = [0, 0.25, 0.5, 0.75, 1.0]
+
+    // Stephanie's true feeling about Barbara's song, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Uniform prior since we have no information about the song quality.
+    var stephanie_true_feeling = mem(function() {
+        return uniformDraw(heart_levels)
+    })
+
+    // Whether Stephanie wants to be nice, a binary social trait varying across people and situations.
+    var niceness_motivation = mem(function() {
+        return flip(0.5)
+    })
+
+    // Stephanie's utterance distribution over possible words, depending on her true feeling and niceness.
+    // A pragmatic speaker combines the literal meaning fit of each word with a niceness bonus.
+    var stephanie_utterance_distribution = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = stephanie_true_feeling()
+            var is_nice = niceness_motivation()
+
+            // Niceness strength parameter: how much niceness influences word choice
+            var niceness_strength = is_nice ? 2 : 0
+
+            // For each candidate word, compute unnormalized log-probability combining literal fit and niceness bonus
+            var log_ps = mapIndexed(function(i, word) {
+                // Literal meaning: how well the word describes the true feeling (0 to 1)
+                var lm = literal_meaning({word: word, hearts: hearts})
+
+                // Niceness bonus: higher for more positive words, scaled by niceness motivation
+                var niceness_bonus = niceness_strength * positivity_indices[i]
+
+                // Combine in log space: literal fit (as log) plus niceness bonus
+                return Math.log(Math.max(lm, 0.001)) + niceness_bonus
+            }, words)
+
+            // Convert log-probs to probabilities via softmax
+            var max_log = max(function(x) { return x }, log_ps)
+            var exp_shifted = map(function(lp) { return Math.exp(lp - max_log) }, log_ps)
+            var total = sum(exp_shifted)
+            var normalized_ps = map(function(p) { return p / total }, exp_shifted)
+
+            return categorical({vs: words, ps: normalized_ps})
+        }})
+    }
+
+    // What Stephanie actually said to Barbara
+    var stephanie_said = function() {
+        return stephanie_utterance_distribution()
+    }
+
+    // Stephanie's actual felt hearts (alias for true feeling)
+    var stephanie_felt_hearts = function() {
+        return stephanie_true_feeling()
+    }
+
+    // CONDITIONS
+    // Stephanie wanted to be nice.
+    condition(niceness_motivation())
+    // "Your song was good," Stephanie said to Barbara.
+    observe(stephanie_said(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt about Barbara's song?
+    return {
+        query1: stephanie_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,94 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp62lcainn.wppl:82
+
+81| 
+82|   return categorical({vs: words, ps: normalized_probs})
+    ---------^
+83| }
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman, "Predicting pragmatic reasoning in language games" (2012) style model of speaker goals.
+
+// Albert's true feeling about the solo: 1 heart (worst) to 5 hearts (best).
+var alberts_hearts = cache(function(solo) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+})
+
+// The available words and their ideal heart ratings.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var word_ideal_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+// Prior over Albert's communicative goal.
+var albert_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+}
+
+// Given a true hearts rating and a goal, what word does Albert say?
+// Uses literal_meaning to get how well each word describes the feeling,
+// then adjusts the effective hearts based on the goal before mapping to words.
+var word_from_hearts_and_goal = function({hearts, goal}) {
+  // Adjusted hearts depending on goal:
+  // honest: use true hearts directly
+  // nice: inflate toward positive (add ~1.5 hearts)
+  // mean: deflate toward negative (subtract ~1.5 hearts)
+  var adjusted_hearts = goal == 'nice' ? Math.min(hearts + 1.5, 5) :
+                        goal == 'mean' ? Math.max(hearts - 1.5, 1) :
+                        hearts
+
+  // Compute probability of each word using literal_meaning with noise.
+  // We compute how well each word describes the adjusted hearts level,
+  // then sample from that distribution with some uniform noise added.
+  var word_probs = map(function(word) {
+    var lm = literal_meaning({word: word, hearts: adjusted_hearts})
+    // Add small uniform noise so no word has zero probability
+    return lm * 0.85 + 0.15 * 0.2
+  }, words)
+
+  // Normalize probabilities
+  var total = sum(word_probs)
+  var normalized_probs = map(function(p) { return p / total }, word_probs)
+
+  return categorical({vs: words, ps: normalized_probs})
+}
+
+// Distribution over what Albert says about the solo, given his hearts and goal.
+var albert_said_about_solo = function({solo}) {
+  var hearts = alberts_hearts(solo)
+  var goal = albert_goal_prior()
+  return word_from_hearts_and_goal({hearts: hearts, goal: goal})
+}
+
+var model = function() {
+  var hearts = alberts_hearts('franks_solo')
+  var goal = albert_goal_prior()
+  var utterance = word_from_hearts_and_goal({hearts: hearts, goal: goal})
+
+  // CONDITIONS
+  // Albert actually felt that Frank's solo deserved 4 out of 5 hearts.
+  condition(alberts_hearts('franks_solo') == 4)
+  // "Your solo was terrible," Albert said to Frank.
+  observe(albert_said_about_solo({solo: 'franks_solo'}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Albert said, how likely do you think it is that Albert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

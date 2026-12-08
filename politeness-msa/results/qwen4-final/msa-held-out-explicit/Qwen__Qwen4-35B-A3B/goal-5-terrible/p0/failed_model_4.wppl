@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp37kh_cfh.wppl:100
+
+ 99|   // "Your song was terrible," Emma said to Wendy.
+100|   observe(emma_said(), 'terrible')
+     --^
+101|
+*/
+<START_WEBPPL_MODEL>
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Positivity ranking: how much each word makes someone feel good (0-1 scale)
+var word_positivity_map = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1}
+var word_positivity = function(word) {
+  return word_positivity_map[word]
+}
+
+// Negativity ranking: how much each word makes someone feel bad (0-1 scale)
+var word_negativity_map = {'terrible': 1, 'bad': 0.75, 'okay': 0.5, 'good': 0.25, 'amazing': 0}
+var word_negativity = function(word) {
+  return word_negativity_map[word]
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Emma's actual feeling about the song on a 1-5 heart scale
+  var emma_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights drawn from a uniform distribution over the simplex (sum to 1)
+  // Each weight represents how much that goal matters to Emma in this situation
+  var goal_weights = mem(function() {
+    var raw = [uniform(0, 1), uniform(0, 1), uniform(0, 1)]
+    var total = raw[0] + raw[1] + raw[2]
+    return [raw[0] / total, raw[1] / total, raw[2] / total]
+  })
+
+  // How well each word serves each goal
+  // Honesty utility: how well the word literally describes Emma's true feeling (0-1)
+  var honesty_utility = function(word) {
+    return literal_meaning({word: word, hearts: emma_hearts()})
+  }
+
+  // Niceness utility: how positive the word is (makes person feel good)
+  var niceness_utility = function(word) {
+    return word_positivity(word)
+  }
+
+  // Meanness utility: how negative the word is (makes person feel bad)
+  var meanness_utility = function(word) {
+    return word_negativity(word)
+  }
+
+  // Emma chooses the word that maximizes the weighted combination of goal utilities
+  var emma_said = function() {
+    var w = goal_weights()
+    var scores = map(function(word) {
+      return w[0] * honesty_utility(word) + w[1] * niceness_utility(word) + w[2] * meanness_utility(word)
+    }, words)
+    return argMax(function(x) { return x }, scores)
+  }
+
+  // CONDITIONS
+  // Emma actually felt that Wendy's song deserved 5 out of 5 hearts.
+  condition(emma_hearts() == 5);
+
+  // "Your song was terrible," Emma said to Wendy.
+  observe(emma_said(), 'terrible')
+
+  // QUERIES
+  // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_weights()[0] >= goal_weights()[1] && goal_weights()[0] >= goal_weights()[2] ? 1 : 0,
+    query2: goal_weights()[1] >= goal_weights()[0] && goal_weights()[1] >= goal_weights()[2] ? 1 : 0,
+    query3: goal_weights()[2] >= goal_weights()[0] && goal_weights()[2] >= goal_weights()[1] ? 1 : 0
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

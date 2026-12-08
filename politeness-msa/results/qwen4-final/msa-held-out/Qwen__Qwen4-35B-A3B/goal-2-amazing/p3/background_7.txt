@@ -1,0 +1,107 @@
+# score: 3.0
+<START_SCRATCHPAD>
+Bill wrote a poem and asked Tom for feedback. Tom has read the poem and formed a genuine feeling about it, which can be described on a heart scale from 1 (worst) to 5 (best). When Bill asks "How was my poem?", Tom must choose what to say. Tom's goal in responding could be to be honest (report his true feelings), to be nice (spare Bill's feelings by saying something positive), or to be mean (deliberately mislead Bill negatively or hurt his feelings).
+
+Tom's actual feeling is drawn from a prior distribution over heart values. Given his actual feeling, Tom chooses an utterance based on his goal. An honest speaker maps his true hearts to the corresponding word using the literal meaning function: terrible for 1 heart, bad for 2, okay for 3, good for 4, amazing for 5, with some noise. A nice speaker, when the true feeling is below average, inflates the rating to something positive; when already positive, they may confirm or slightly enhance it. A mean speaker deflates the rating or says something deliberately harsher than warranted.
+
+A listener hearing the utterance would reason backwards: given that the speaker said "amazing," how likely is each goal? If the speaker truly felt 2 hearts but said "amazing," this is strong evidence against honesty (since an honest person with 2 hearts would rarely say "amazing") and somewhat consistent with being nice (sparing feelings). Being mean would predict negative language, not praise, so meanness is unlikely given the positive utterance.
+
+The key inference is: observing what Tom said, combined with knowing his actual hearts, lets us update beliefs about which goal drove his choice of words.
+
+- actual_hearts
+  - depends on: prior over hearts
+- tom_goal
+  - depends on: goalPrior
+- what_tom_said
+  - depends on: actual_hearts, tom_goal, literal_meaning
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- actual_hearts
+- tom_goal
+  - depends on: goalPrior
+- what_tom_said
+  - depends on: actual_hearts, tom_goal, literal_meaning
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL model:
+
+```javascript
+// Helper: prior over hearts (1-5, uniform)
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+};
+
+// Helper: goal prior (uniform over honest, nice, mean)
+var goalPrior = function() {
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+};
+
+// What Tom actually felt (drawn inside model via mem)
+var actual_hearts = function(who) {
+  return heartsPrior()
+};
+
+// Tom's goal
+var tom_goal = function(speaker, listener) {
+  return goalPrior()
+};
+
+// The set of possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// What Tom said, given his actual hearts and goal
+var what_tom_said = function(params) {
+  var hearts = params.hearts;
+  var goal = tom_goal('tom', 'bill');
+
+  // For each possible utterance, compute probability Tom would say it
+  var probs = map(function(u) {
+    if (goal === 'honest') {
+      // Honest: say the word that best matches true hearts, with some noise
+      // Use literal_meaning to get how well each word fits
+      var lm = literal_meaning({word: u, hearts: hearts});
+      // Convert to probability: higher lm -> higher prob, add small floor
+      return Math.pow(lm + 0.01, 3);
+    } else if (goal === 'nice') {
+      // Nice: inflate toward positive. Weight toward 'good' and 'amazing'
+      var lm = literal_meaning({word: u, hearts: hearts});
+      // Nice speakers boost positive words even when truth is low
+      var niceBoost = (u === 'amazing' || u === 'good') ? 2.0 : 0.3;
+      return Math.pow(lm * niceBoost + 0.01, 3);
+    } else {
+      // Mean: deflate toward negative. Weight toward 'terrible' and 'bad'
+      var lm = literal_meaning({word: u, hearts: hearts});
+      var meanBoost = (u === 'terrible' || u === 'bad') ? 2.0 : 0.3;
+      return Math.pow(lm * meanBoost + 0.01, 3);
+    }
+  }, utterances);
+
+  // Normalize
+  var total = sum(probs);
+  var normProbs = map(function(p) { return p / total; }, probs);
+
+  return categorical(normProbs, utterances);
+};
+
+var model = function() {
+  // CONDITIONS
+  // Tom actually felt that Bill's poem deserved 2 out of 5 hearts.
+  condition(actual_hearts('tom') == 2);
+  // "Your poem was amazing," Tom said to Bill.
+  observe(what_tom_said({hearts: 2}), "amazing");
+
+  // QUERIES
+  // Query 1: likelihood goal is honest
+  var q1 = tom_goal('tom', 'bill') === 'honest';
+  // Query 2: likelihood goal is nice
+  var q2 = tom_goal('tom', 'bill') === 'nice';
+  // Query 3: likelihood goal is mean
+  var q3 = tom_goal('tom', 'bill') === 'mean';
+
+  return {q1: q1, q2: q2, q3: q3}
+};
+
+Infer({method: 'rejection', samples: 5000, model: model})
+```
+<END_SCRATCHPAD>

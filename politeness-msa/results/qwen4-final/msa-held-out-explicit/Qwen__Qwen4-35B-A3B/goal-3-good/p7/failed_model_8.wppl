@@ -1,0 +1,89 @@
+/* ERROR:
+Error: Parameter "alpha" should be of type "vector (0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpe7o0rc73.wppl:52
+
+51|   var goal_weights = mem(function(person) {
+52|     var w = dirichlet([1.0, 1.0, 1.0])
+    ------------^
+53|     return {honest: w[0], nice: w[1], mean: w[2]}
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Patrick's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights: how much each of three goals matters to this person in this situation.
+  // We sample from a Dirichlet distribution so that they sum to 1 and represent competing motivations.
+  var goal_weights = mem(function(person) {
+    var w = dirichlet([1.0, 1.0, 1.0])
+    return {honest: w[0], nice: w[1], mean: w[2]}
+  })
+
+  // The five possible words Patrick could use, ordered from most negative to most positive.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // For each candidate word, compute a utility based on how well it fits Patrick's true feeling
+  // under each goal, then combine using the goal weights.
+  // - Honest goal: utility is literal_meaning(word, actual_hearts) — pick the word that best matches reality.
+  // - Nice goal: utility is literal_meaning(word, 5) — pick the most positive-sounding word regardless of truth.
+  // - Mean goal: utility is literal_meaning(word, 1) — pick the most negative-sounding word regardless of truth.
+  var said_word = cache(function(person) {
+    var actual_hearts = hearts(person)
+    var weights = goal_weights(person)
+
+    // Compute utilities for each candidate word under each goal
+    var honest_utils = map(function(w) { return literal_meaning({word: w, hearts: actual_hearts}) }, words)
+    var nice_utils   = map(function(w) { return literal_meaning({word: w, hearts: 5}) }, words)
+    var mean_utils   = map(function(w) { return literal_meaning({word: w, hearts: 1}) }, words)
+
+    // Combined utility for each word: weighted sum of the three goal utilities
+    var combined_utils = mapIndexed(function(i, w) {
+      return weights.honest * honest_utils[i] +
+             weights.nice   * nice_utils[i] +
+             weights.mean   * mean_utils[i]
+    }, words)
+
+    // Convert utilities to probabilities via softmax (with temperature parameter)
+    var temperature = 0.5
+    var max_util = max(function(x) { return x }, combined_utils)
+    var exp_utils = map(function(u) { return Math.exp((u - max_util) / temperature) }, combined_utils)
+    var total = sum(exp_utils)
+    var probs = map(function(e) { return e / total }, exp_utils)
+
+    return categorical({vs: words, ps: probs})
+  })
+
+  // CONDITIONS
+  // Patrick actually felt that Nathan's poem deserved 3 out of 5 hearts.
+  condition(hearts('patrick') == 3)
+  // "Your poem was good," Patrick said to Nathan.
+  observe(said_word('patrick'), "good")
+
+  // QUERIES
+  // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var dominant_goal = argMax(function(g) { return goal_weights('patrick')[g] }, ['honest', 'nice', 'mean'])
+
+  return {
+    query1: dominant_goal == 'honest',
+    query2: dominant_goal == 'nice',
+    query3: dominant_goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,101 @@
+<START_WEBPPL_MODEL>
+// Model of how Cheryl communicated her opinion about Rebecca's app,
+// balancing honesty, niceness, and meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Cheryl could use to describe the app.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Each utterance maps to a heart level (1-5) for computing niceness/meanness.
+    var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Heart levels corresponding to each utterance label.
+    var utterance_heart_values = [1, 2, 3, 4, 5]
+
+    // How well an utterance matches a given feeling level (Gaussian kernel).
+    // Returns a value between 0 and 1 representing literal accuracy.
+    var word_match = function(utterance_heart, feeling) {
+        return Math.exp(-Math.pow(utterance_heart - feeling, 2) / 2)
+    }
+
+    // Cheryl's actual feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Modeled as uniform since she had just looked at it with no prior investment.
+    var actual_feeling = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each person cares about being honest, nice, or mean.
+    // These vary from person to person and situation to situation.
+    var honesty_weight = mem(function({person}) {
+        return Math.exp(gaussian(0, 1))  // Log-normal, always positive
+    })
+
+    var niceness_weight = mem(function({person}) {
+        return Math.exp(gaussian(0, 1))  // Log-normal, always positive
+    })
+
+    var mean_weight = mem(function({person}) {
+        return Math.exp(gaussian(0, 1))  // Log-normal, always positive
+    })
+
+    // Whether a person wanted to be mean (high mean-spiritedness goal relative to others).
+    var wanted_to_be_mean = function(person) {
+        var mw = mean_weight({person: person})
+        var hw = honesty_weight({person: person})
+        var nw = niceness_weight({person: person})
+        // Wanting to be mean means the mean weight is dominant
+        return mw > hw && mw > nw
+    }
+
+    // How Cheryl chooses what to say given her actual feeling and goal weights.
+    // She picks an utterance stochastically based on utilities combining:
+    //   - Honesty: how literally accurate the word is for her true feeling
+    //   - Niceness: how positive the word makes the listener feel
+    //   - Meanness: how negative the word makes the listener feel
+    var said = function({person, listener}) {
+        var feeling = actual_feeling({person: person})
+        var hw = honesty_weight({person: person})
+        var nw = niceness_weight({person: person})
+        var mw = mean_weight({person: person})
+
+        // Compute utility for each utterance using factor() inside Infer
+        return Infer({method: 'enumerate', model: function() {
+            var utt = categorical({ps: [1/5, 1/5, 1/5, 1/5, 1/5], vs: utterances})
+            var utt_h = utterance_hearts[utt]
+
+            // How well this word describes the true feeling (literal accuracy), 0 to 1
+            var literal_accuracy = word_match(utt_h, feeling)
+
+            // Niceness: how positive the word is (higher hearts = nicer to say), scaled 0 to 1
+            var positivity = (utt_h - 1) / 4
+
+            // Meanness: how negative the word is (lower hearts = meaner to say), scaled 0 to 1
+            var negativity = 1 - positivity
+
+            // Combined utility
+            var utility = hw * literal_accuracy + nw * positivity + mw * negativity
+            factor(utility)
+
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Cheryl wanted to be mean.
+    condition(wanted_to_be_mean('cheryl'))
+    // "Your app was okay," Cheryl said to Rebecca.
+    observe(said({person: 'cheryl', listener: 'rebecca'}), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Cheryl actually felt about Rebecca's app?
+    return {
+        query1: actual_feeling({person: 'cheryl'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

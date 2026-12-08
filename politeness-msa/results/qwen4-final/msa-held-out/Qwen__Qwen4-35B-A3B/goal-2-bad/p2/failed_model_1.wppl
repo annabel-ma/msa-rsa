@@ -1,0 +1,90 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp0moxb4di.wppl:96
+
+95|     // "Your solo was bad," Colin said to Greg.
+96|     observe(colin_said(), "bad")
+    ----^
+97|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible evaluative words and their typical heart levels
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+    // Colin's genuine feeling about Greg's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    // This reflects Colin's perception of the quality of Greg's playing.
+    var colin_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // Colin's communicative goal when responding to Greg's question.
+    // Prior: people generally aim to be nice or honest; being mean is rare.
+    var colin_goal = mem(function() {
+        return categorical({
+            vs: ['honest', 'nice', 'mean'],
+            ps: [0.35, 0.50, 0.15]
+        });
+    });
+
+    // Given Colin's hearts rating and his goal, what word does he say?
+    // Each goal shifts the perceived hearts level used for word selection:
+    //   honest: uses actual hearts (no shift)
+    //   nice:   shifts upward by ~1.5 hearts (protects feelings)
+    //   mean:   shifts downward by ~1.5 hearts (deliberately harsher)
+    // Then picks the word whose typical hearts level is closest, with noise.
+    var colin_said = function() {
+        var hearts = colin_hearts();
+        var goal = colin_goal();
+
+        // Adjusted hearts based on communicative goal
+        var adjusted_hearts = goal === 'honest' ? hearts :
+                              goal === 'nice'   ? Math.min(hearts + 1.5, 5) :
+                                                  Math.max(hearts - 1.5, 1);
+
+        // Weight each word by how well it matches the adjusted hearts level.
+        // literal_meaning returns how well a word describes a given hearts level (0–1).
+        var raw_weights = map(function(word) {
+            var match = literal_meaning({word: word, hearts: adjusted_hearts});
+            // Add small baseline so no word has exactly zero probability
+            return Math.pow(match, 3) + 0.01;
+        }, words);
+
+        // Normalize weights into a valid probability vector
+        var total = sum(raw_weights);
+        var normalized = map(function(w) { return w / total; }, raw_weights);
+
+        return categorical({vs: words, ps: normalized});
+    };
+
+    // CONDITIONS
+    // Colin actually felt that Greg's solo deserved 2 out of 5 hearts.
+    condition(colin_hearts() == 2)
+
+    // "Your solo was bad," Colin said to Greg.
+    observe(colin_said(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: colin_goal() == "honest",
+        query2: colin_goal() == "nice",
+        query3: colin_goal() == "mean"
+    }
+};
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

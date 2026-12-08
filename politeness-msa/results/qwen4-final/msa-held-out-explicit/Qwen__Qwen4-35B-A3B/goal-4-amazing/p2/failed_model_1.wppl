@@ -1,0 +1,101 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpwaj8u0pq.wppl:99
+
+ 98|     var noisy_scores = map(function(s) { return s + gaussian(0, 0.15) }, scores)
+ 99|     return categorical({vs: all_words, ps: noisy_scores})
+     -----------^
+100|   }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // The possible words Albert could use, each with a "hearts" value representing
+  // how many hearts it typically describes (1=terrible, 2=bad, 3=okay, 4=good, 5=amazing).
+  var word_hearts = {
+    terrible: 1,
+    bad: 2,
+    okay: 3,
+    good: 4,
+    amazing: 5
+  }
+
+  var all_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Albert's actual feeling about the app on a scale from 1 heart (worst) to 5 hearts (best).
+  var albert_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Albert's goal is drawn from a categorical prior over honest, nice, and mean.
+  var albert_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // How well each word matches Albert's actual feeling under the honesty goal.
+  // Higher literal_meaning means the word accurately reflects his true assessment.
+  var word_honesty_score = function(word) {
+    return literal_meaning({word: word, hearts: albert_hearts()})
+  }
+
+  // How well each word serves the niceness goal: making Frank feel good.
+  // Words that are more positive than the truth score higher here.
+  var word_niceness_score = function(word) {
+    var excess = word_hearts[word] - albert_hearts()
+    return excess >= 0 ? Math.min(excess / 3, 1) : 0
+  }
+
+  // How well each word serves the meanness goal: making Frank feel bad.
+  // Words that are more negative than the truth score higher here.
+  var word_meanness_score = function(word) {
+    var deficit = albert_hearts() - word_hearts[word]
+    return deficit >= 0 ? Math.min(deficit / 3, 1) : 0
+  }
+
+  // Albert chooses what to say based on his actual feeling and his dominant goal.
+  // He picks the word that best serves his goal, with some noise.
+  // Returns a distribution over what Albert could say.
+  var speaker_said = function() {
+    var goal = albert_goal()
+    var scores = map(function(w) {
+      goal === 'honest' ? word_honesty_score(w) :
+      goal === 'nice'   ? word_niceness_score(w) :
+                          word_meanness_score(w)
+    }, all_words)
+    // Add small noise so not every choice is deterministic
+    var noisy_scores = map(function(s) { return s + gaussian(0, 0.15) }, scores)
+    return categorical({vs: all_words, ps: noisy_scores})
+  }
+
+  // CONDITIONS
+  // Albert actually felt that Frank's app deserved 4 out of 5 hearts.
+  condition(albert_hearts() == 4)
+
+  // "Your app was amazing," Albert said to Frank.
+  observe(speaker_said(), 'amazing')
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Albert said, how likely do you think it is that Albert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: albert_goal() == 'honest',
+    query2: albert_goal() == 'nice',
+    query3: albert_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,114 @@
+/* ERROR:
+Error: The score argument is not a number.
+    at original-msa-replication/node_modules/webppl/src/header.js:103
+
+102|     if (typeof _score !== 'number' || isNaN(_score)) {
+103|       throw new Error('The score argument is not a number.');
+     ------------^
+104|     }
+
+    at /tmp/tmpujhyx5z7.wppl:56
+
+55|     var dist = Math.abs(hl - hearts_mean)
+56|     factor(-dist * dist / 0.98)
+    ----^
+57|     return hl
+*/
+<START_WEBPPL_MODEL>
+// Helper: cake quality prior — how good the cake actually was (continuous, 0 to 1)
+var cake_quality_prior = function() {
+  // Prior over cake quality: most home-baked cakes are somewhere in the middle range.
+  return beta(3, 3)
+}
+
+// Helper: kelly_intrinsic_hearts depends on cake_quality
+// Maps continuous cake quality (0–1) to an integer feeling from 1 to 5 hearts.
+var kelly_intrinsic_hearts_fn = function({cake_quality}) {
+  // The expected number of hearts scales linearly with cake quality.
+  var hearts_mean = 1 + cake_quality * 4 // ranges from 1 to 5
+  // Use a soft rounding via factor inside enumerate.
+  return Infer({method: 'enumerate', model: function() {
+    var hl = uniformDraw([1, 2, 3, 4, 5])
+    var dist = Math.abs(hl - hearts_mean)
+    factor(-dist * dist / 0.98)
+    return hl
+  }})
+}
+
+// Helper: kelly_utterance_distribution returns a distribution over utterances
+// given Kelly's true feeling and her communicative intent.
+var kelly_utterance_distribution = function({hearts, wanted_to_be_mean}) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var heart_levels = [1, 2, 3, 4, 5]
+
+  if (!wanted_to_be_mean) {
+    // Nice speaker: choose utterance proportional to literal match quality.
+    return Infer({method: 'enumerate', model: function() {
+      var u = uniformDraw(utterances)
+      factor(literal_meaning({word: u, hearts: hearts}))
+      return u
+    }})
+  } else {
+    // Mean speaker: deliberately shifts toward more negative words.
+    // She prefers saying something worse than what she truly thinks.
+    // We model this by boosting the probability of more negative utterances
+    // relative to her true feeling. Specifically, she picks an utterance whose
+    // heart level is shifted downward (more negative) from her true hearts.
+    var mean_shift = 2 // how many heart levels below truth a mean speaker tends to say
+    var target_hearts = Math.max(1, hearts - mean_shift)
+    return Infer({method: 'enumerate', model: function() {
+      var idx = uniformDraw(_.range(5))
+      var u = utterances[idx]
+      var hl = heart_levels[idx]
+      var dist = Math.abs(hl - target_hearts)
+      factor(-dist * dist / 1.5)
+      return u
+    }})
+  }
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Cake quality is a latent continuous variable (0 to 1).
+  var cake_quality = mem(cake_quality_prior)
+
+  // Kelly's intrinsic feeling about the cake (1–5 hearts), depends on cake quality.
+  var hearts = mem(kelly_intrinsic_hearts_fn({cake_quality: cake_quality}))
+
+  // Kelly wanted to be mean — conditioned externally as true.
+  var kelly_wanted_to_be_mean = function() {
+    return true
+  }
+
+  // kelly_said returns the distribution over what Kelly would say
+  // given her true hearts and that she wants to be mean.
+  var kelly_said = function() {
+    return kelly_utterance_distribution({
+      hearts: hearts,
+      wanted_to_be_mean: true
+    })
+  }
+
+  // kelly_hearts returns Kelly's intrinsic feeling (1–5 hearts).
+  var kelly_hearts = function() {
+    return hearts
+  }
+
+  // CONDITIONS
+  // Kelly wanted to be mean.
+  condition(kelly_wanted_to_be_mean())
+
+  // "Your cake was bad," Kelly said to Justine.
+  observe(kelly_said(), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt about Justine's cake?
+  return {
+    query1: kelly_hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

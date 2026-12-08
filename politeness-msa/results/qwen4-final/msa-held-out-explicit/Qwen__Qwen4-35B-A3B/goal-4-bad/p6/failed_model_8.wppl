@@ -1,0 +1,96 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpgp36yfna.wppl:102
+
+101|     // "Your app was bad," Sean said to Chris.
+102|     observe(speaker_utterance({person: 'sean', hearts: 4}), "bad")
+     ----^
+103|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Sean's true feeling about the app, on a hearts scale from 1 (worst) to 5 (best).
+    var sean_hearts = mem(function(person) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.3, 0.25]})
+    })
+
+    // Sean's communicative goals: honest, nice, mean.
+    // Weights drawn via stick-breaking with Beta(2,2), giving a symmetric Dirichlet-like prior.
+    var goal_weights = mem(function() {
+      var w0 = beta(2, 2)
+      var w1_raw = beta(2, 2)
+      var w2_raw = beta(2, 2)
+      var w1 = w1_raw * (1 - w0)
+      var w2 = w2_raw * (1 - w0) * (1 - w1_raw)
+      return [w0, w1, w2]
+    })
+
+    // The five possible utterances Sean could use to describe the app.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Sean's true feeling (hearts) and goal weights, compute a score for each candidate utterance.
+    // The honest component rewards words whose literal meaning matches the true feeling.
+    // The nice component rewards words whose literal meaning exceeds the true feeling (making Chris feel better).
+    // The mean component rewards words whose literal meaning falls below the true feeling (making Chris feel worse).
+    var utterance_scores = function(hearts, weights) {
+      return map(function(utt) {
+        var lm = literal_meaning({word: utt, hearts: hearts})
+        var honest_component = Math.exp(-Math.pow(lm - hearts / 5, 2) * 8)
+        var nice_component = lm > hearts / 5 ? lm : 0
+        var mean_component = lm < hearts / 5 ? (1 - lm) : 0
+        return weights[0] * honest_component +
+               weights[1] * nice_component +
+               weights[2] * mean_component
+      }, utterances)
+    }
+
+    // Softmax helper: convert scores to probabilities via softmax with given temperature.
+    var softmax = function(scores, temperature) {
+      var scaled = map(function(s) { return s / temperature }, scores)
+      var maxScore = max(function(x) { return x }, scaled)
+      var exps = map(function(s) { return Math.exp(s - maxScore) }, scaled)
+      var sumExps = sum(exps)
+      return map(function(e) { return e / sumExps }, exps)
+    }
+
+    // Sean selects an utterance via a softmax over the scores computed above.
+    // Returns a distribution (required for observe()).
+    var speaker_utterance = mem(function(params) {
+      var person = params.person
+      var hearts = params.hearts
+      var weights = goal_weights()
+      var scores = utterance_scores(hearts, weights)
+      var temperature = 0.3
+      var probs = softmax(scores, temperature)
+      return categorical({vs: utterances, ps: probs})
+    })
+
+    // CONDITIONS
+    // Sean actually felt that Chris's app deserved 4 out of 5 hearts.
+    condition(sean_hearts('sean') == 4)
+    // "Your app was bad," Sean said to Chris.
+    observe(speaker_utterance({person: 'sean', hearts: 4}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var weights = goal_weights()
+    return {
+      query1: weights[0] >= weights[1] && weights[0] >= weights[2],
+      query2: weights[1] >= weights[0] && weights[1] >= weights[2],
+      query3: weights[2] >= weights[0] && weights[2] >= weights[1]
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

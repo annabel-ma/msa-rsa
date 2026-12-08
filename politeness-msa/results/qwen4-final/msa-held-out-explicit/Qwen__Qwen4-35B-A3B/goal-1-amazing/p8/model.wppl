@@ -1,0 +1,81 @@
+<START_WEBPPL_MODEL>
+// Helper: compute the utility of saying a particular word given hearts and goal weights
+var word_utility = function({word, hearts, honest_weight, nice_weight, mean_weight}) {
+    // How well this word describes the true feeling (0-1 scale)
+    var literal_fit = literal_meaning({word: word, hearts: hearts});
+
+    // Utility under each goal:
+    // Honesty: reward words that accurately reflect the true feeling
+    var honesty_utility = literal_fit;
+
+    // Niceness: reward positive-sounding words regardless of truth
+    var niceness_utility = literal_meaning({word: word, hearts: 5});
+
+    // Meanness: reward negative-sounding words regardless of truth
+    var meanness_utility = literal_meaning({word: 'terrible', hearts: hearts});
+
+    return honest_weight * honesty_utility +
+           nice_weight * niceness_utility +
+           mean_weight * meanness_utility;
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Grace actually felt that Heather's app deserved some number of hearts (1=worst to 5=best).
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // Each goal has an independently drawn weight representing how much it matters in this situation.
+    // Weights are on a continuous scale from 0 (goal not active) to 1 (goal fully active).
+    var honest_weight = mem(function() {
+        return beta(2, 2);
+    });
+    var nice_weight = mem(function() {
+        return beta(2, 2);
+    });
+    var mean_weight = mem(function() {
+        return beta(2, 2);
+    });
+
+    // Grace chooses among five possible utterances based on her true feeling and goal weights.
+    // The probability of each word is determined by a softmax over the weighted utilities.
+    var grace_said = function() {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+        var h_w = honest_weight();
+        var n_w = nice_weight();
+        var m_w = mean_weight();
+        var h = hearts();
+        var utilities = map(function(word) {
+            return word_utility({word: word, hearts: h, honest_weight: h_w, nice_weight: n_w, mean_weight: m_w});
+        }, words);
+        var max_util = Math.max.apply(null, utilities);
+        var exp_utilities = map(function(u) { return Math.exp(u - max_util); }, utilities);
+        var sum_exp = sum(exp_utilities);
+        var probs = map(function(eu) { return eu / sum_exp; }, exp_utilities);
+        return categorical({ps: probs, vs: words});
+    };
+
+    // CONDITIONS
+    // Grace actually felt that Heather's app deserved 1 out of 5 hearts.
+    condition(hearts() == 1);
+
+    // "Your app was amazing," Grace said to Heather.
+    condition(grace_said() == "amazing");
+
+    // QUERIES
+    // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honest_weight(),
+        query2: nice_weight(),
+        query3: mean_weight()
+    };
+};
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

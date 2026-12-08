@@ -1,0 +1,103 @@
+/* ERROR:
+dist { params: { a: 0, b: 2 } }
+*/
+<START_WEBPPL_MODEL>
+// Model of pragmatic communication about an app evaluation
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Patrick's actual feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: most people have moderate opinions; extreme feelings are less common.
+    var actual_feeling = mem(function({person}) {
+        return categorical({
+            ps: [0.1, 0.2, 0.4, 0.2, 0.1],
+            vs: [1, 2, 3, 4, 5]
+        })
+    })
+
+    // How much this person values being honest in this situation.
+    // Most people have moderate-to-high concern for honesty.
+    // Using uniform distribution instead of gamma to avoid distribution issues.
+    var honesty_weight = mem(function({person}) {
+        return uniform(0, 4)  // Mean ~2, range covers typical variation
+    })
+
+    // How much this person values making the listener feel good.
+    // Most people have some degree of desire to be nice.
+    var niceness_weight = mem(function({person}) {
+        return uniform(0, 2)  // Mean ~1, moderate variation
+    })
+
+    // How much this person values making the listener feel bad (being mean).
+    // Generally low or zero for most people in most situations.
+    var meanness_weight = mem(function({person}) {
+        return flip(0.1) ? uniform(0, 4) : 0  // Mostly zero, occasionally positive
+    })
+
+    // Whether a person wanted to be honest: their honesty weight is above a threshold.
+    var wanted_to_be_honest = function({person}) {
+        return honesty_weight({person: person}) > 1.0
+    }
+
+    // The words available and their corresponding "positivity" levels (for niceness goal).
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_positivity = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1.0}
+
+    // Utility of saying each word given the speaker's feeling and goals.
+    // Honesty: how well the word matches the actual feeling (via literal_meaning).
+    // Niceness: how positive the word sounds.
+    // Meanness: how negative the word sounds (inverted positivity).
+    var word_utility = function({person, word}) {
+        var feeling = actual_feeling({person: person})
+        var h_weight = honesty_weight({person: person})
+        var n_weight = niceness_weight({person: person})
+        var m_weight = meanness_weight({person: person})
+
+        // literal_meaning returns how well the word describes the feeling (0 to 1)
+        var honesty_score = literal_meaning({word: word, hearts: feeling})
+
+        // Niceness score: prefer more positive words
+        var niceness_score = word_positivity[word]
+
+        // Meanness score: prefer more negative words
+        var meanness_score = 1 - word_positivity[word]
+
+        return h_weight * honesty_score + n_weight * niceness_score + m_weight * meanness_score
+    }
+
+    // What the person actually said: choose the word with highest utility, with some noise.
+    var what_said = function({person, listener}) {
+        return Infer({method: 'enumerate', model: function() {
+            var utilities = map(function(word) {
+                return word_utility({person: person, word: word})
+            }, words)
+            // Use softmax-style choice with temperature to allow some noise
+            var max_util = max(function(w) { return w }, utilities)
+            var adjusted_utilities = map(function(u) {
+                return Math.exp((u - max_util) * 3)  // Temperature parameter of 3
+            }, utilities)
+            var chosen_word = categorical(adjusted_utilities, words)
+            factor(0)  // dummy to avoid empty factor warning
+            return chosen_word
+        }})
+    }
+
+    // CONDITIONS
+    // Patrick wanted to be honest.
+    condition(wanted_to_be_honest({person: 'patrick'}))
+    // "Your app was amazing," Patrick said to Nathan.
+    observe(what_said({person: 'patrick', listener: 'nathan'}), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Patrick actually felt about Nathan's app?
+    return {
+        query1: actual_feeling({person: 'patrick'})
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

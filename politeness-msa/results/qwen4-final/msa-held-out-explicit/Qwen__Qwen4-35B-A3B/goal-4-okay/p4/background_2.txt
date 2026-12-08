@@ -1,0 +1,149 @@
+# score: 4.0
+<START_SCRATCHPAD>
+Zack baked a cake and asked Steven for feedback. The underlying causal structure begins with the quality of the cake, which determines how much it deserves in terms of hearts on a scale from 1 (worst) to 5 (best). In this scenario, we condition on Steven's actual feeling being exactly 4 hearts.
+
+Steven then engages in an internal decision-making process to determine what to say. This process is influenced by three competing goals: honesty (telling the truth about the quality), niceness (making Zack feel good), and meanness (making Zack feel bad). Each person has different propensities for these goals; therefore, Steven's specific weighting or priority for each goal is drawn from a distribution representing general human variation.
+
+Once Steven's goals are established, he selects a word from the set {terrible, bad, okay, good, amazing}. The probability of selecting a specific word depends on two factors:
+1.  **The actual quality (hearts):** How well the word describes the reality (using `literal_meaning`).
+2.  **The speaker's goals:** How well the word aligns with the active goal (honesty, niceness, meanness).
+
+For example, if the goal is "nice," words describing higher heart counts than reality are preferred. If the goal is "mean," words describing lower heart counts are preferred. If the goal is "honest," words matching the literal meaning of the hearts are preferred.
+
+Finally, Zack (the listener) hears the word "okay". To answer the queries regarding Steven's goals, we must perform Bayesian inference. We treat the observed utterance ("okay") as evidence and update our beliefs about the latent variables (Steven's goals) that would make saying "okay" most likely, given the known context (4 hearts).
+
+<START_CONCEPT_TRACE>
+- stevens_hearts
+- stevens_goal
+- steven_said
+  - depends on: stevens_hearts, stevens_goal
+</END_CONCEPT_TRACE>
+</START_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+};
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper to calculate the utility of a word given the hearts and the goal.
+// 'word' is one of 'terrible', 'bad', 'okay', 'good', 'amazing'.
+// 'hearts' is 1, 2, 3, 4, 5.
+// 'goal' is 'honest', 'nice', 'mean'.
+var wordUtility = function(word, hearts, goal) {
+  // Base utility: How literally accurate is the word?
+  var literalScore = literal_meaning({word: word, hearts: hearts});
+  
+  // Goal modifiers
+  // We map words to their implied heart values roughly to calculate distance.
+  // terrible=1, bad=2, okay=3, good=4, amazing=5
+  var wordValues = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+  var impliedHearts = wordValues[word];
+  var diff = impliedHearts - hearts;
+  
+  if (goal === 'honest') {
+    // Honest people prefer high literal scores.
+    return literalScore;
+  } else if (goal === 'nice') {
+    // Nice people prefer making the hearer feel good.
+    // They boost the score if the word implies better quality than reality (diff > 0).
+    // They penalize if the word is too nice (unbelievable?) or too mean.
+    // Simple model: Utility is Literal Score + Bonus for Positivity.
+    var positivityBonus = Math.max(0, diff) * 0.5; 
+    return literalScore + positivityBonus;
+  } else if (goal === 'mean') {
+    // Mean people prefer making the hearer feel bad.
+    // They boost the score if the word implies worse quality than reality (diff < 0).
+    var negativityBonus = Math.max(0, -diff) * 0.5;
+    return literalScore + negativityBonus;
+  }
+  return literalScore;
+};
+
+var model = function() {
+  // 1. Condition on the ground truth provided in the prompt.
+  // Steven actually felt that Zack's cake deserved 4 out of 5 hearts.
+  var stevens_hearts = mem(function(name) {
+      return 4; 
+  });
+  condition(stevens_hearts('steven') == 4);
+
+  // 2. Determine Steven's Goals.
+  // People balance honest, nice, and mean goals. 
+  // We sample a categorical distribution where the probabilities might vary,
+  // or simply assume a uniform prior over the dominant goal for simplicity 
+  // if no specific info is given about Steven's personality.
+  var stevens_goal = mem(function(name) {
+      var goals = ['honest', 'nice', 'mean'];
+      // Assume equal likelihood of any single goal being dominant in this instance
+      return categorical([1/3, 1/3, 1/3], goals);
+  });
+
+  // 3. Steven speaks.
+  // He chooses a word based on his hearts and his goal.
+  // We use a softmax-like selection process via Infer.
+  var steven_said = mem(function(args) {
+      var currentGoal = stevens_goal(args.speaker);
+      var currentHearts = stevens_hearts(args.speaker);
+      
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+      
+      // Calculate utilities for all words
+      var utilities = map(function(w) {
+          return wordUtility(w, currentHearts, currentGoal);
+      }, words);
+      
+      // Convert utilities to probabilities (Softmax with temperature)
+      // Higher temperature = more random. Lower = strictly optimal.
+      var temp = 0.5; 
+      var expUtils = map(function(u) { return Math.exp(u / temp); }, utilities);
+      var sumExp = sum(expUtils);
+      var probs = map(function(e) { return e / sumExp; }, expUtils);
+      
+      return categorical(probs, words);
+  });
+
+  // 4. Observe the evidence.
+  // "Your cake was okay," Steven said to Zack.
+  observe(steven_said({speaker: 'steven', hearer: 'zack'}), 'okay');
+};
+
+Infer({method: 'rejection', model: model, trace: true});
+
+// QUERIES
+
+// Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest?
+var q1 = Infer({method: 'rejection', model: model}).event(function() {
+    return stevens_goal('steven') === 'honest';
+}).probability;
+
+// Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice?
+var q2 = Infer({method: 'rejection', model: model}).event(function() {
+    return stevens_goal('steven') === 'nice';
+}).probability;
+
+// Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean?
+var q3 = Infer({method: 'rejection', model: model}).event(function() {
+    return stevens_goal('steven') === 'mean';
+}).probability;
+
+console.log("Probability of Honest goal:", q1);
+console.log("Probability of Nice goal:", q2);
+console.log("Probability of Mean goal:", q3);
+```
+<END_SCRATCHPAD>

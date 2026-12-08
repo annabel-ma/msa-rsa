@@ -1,0 +1,149 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp7hm00_qa.wppl:156
+
+155|     // "Your app was amazing," Rebecca said to Cheryl.
+156|     observe(speaker_said(), "amazing")
+     ----^
+157|
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by Russell & Franke (2024), using literal_meaning for word-feeling alignment
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Rebecca actually felt that Cheryl's app deserved some number of hearts (1=worst to 5=best).
+    var rebecca_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The five possible utterances Rebecca could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Each goal has a weight drawn independently from a Beta distribution,
+    // representing how much that goal matters to Rebecca in this situation.
+    // Beta(2,2) is centered around 0.5 with moderate spread.
+    var honesty_weight = mem(function() {
+        return beta({a: 2, b: 2})
+    })
+
+    var niceness_weight = mem(function() {
+        return beta({a: 2, b: 2})
+    })
+
+    var meanness_weight = mem(function() {
+        return beta({a: 2, b: 2})
+    })
+
+    // How honest is saying a given word? Measured by how well the word literally
+    // describes Rebecca's true feeling (returns value between 0 and 1).
+    var word_honesty_score = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // How nice is saying a given word? Niceness comes from inflating the assessment
+    // beyond the true feeling. We measure this as how positive the word is relative
+    // to the truth: max(0, word_positivity - true_positivity).
+    var word_niceness_score = function(word, hearts) {
+        var word_positivity = literal_meaning({word: word, hearts: 5})
+        var true_positivity = literal_meaning({word: word, hearts: hearts})
+        return Math.max(0, word_positivity - true_positivity)
+    }
+
+    // How mean is saying a given word? Meanness comes from deflating the assessment
+    // below the true feeling. We measure this as how negative the word is relative
+    // to the truth: max(0, true_positivity - word_positivity).
+    var word_meanness_score = function(word, hearts) {
+        var word_positivity = literal_meaning({word: word, hearts: 5})
+        var true_positivity = literal_meaning({word: word, hearts: hearts})
+        return Math.max(0, true_positivity - word_positivity)
+    }
+
+    // Compute the utility of each word given hearts and goal weights.
+    var compute_word_utilities = function(hearts, wH, wN, wM) {
+        return map(function(word) {
+            return wH * word_honesty_score(word, hearts) +
+                   wN * word_niceness_score(word, hearts) +
+                   wM * word_meanness_score(word, hearts)
+        }, words)
+    }
+
+    // Convert utilities to probabilities via softmax (subtract max for numerical stability).
+    var softmax = function(utilities) {
+        var max_util = max(function(u) { return u }, utilities)
+        var exp_utils = map(function(u) { return Math.exp(u - max_util) }, utilities)
+        var total = sum(exp_utils)
+        return map(function(eu) { return eu / total }, exp_utils)
+    }
+
+    // Rebecca chooses the word whose weighted utility is highest among all candidate words.
+    // Returns a distribution over words based on softmax of utilities.
+    var speaker_said = mem(function() {
+        var hearts = rebecca_hearts()
+        var wH = honesty_weight()
+        var wN = niceness_weight()
+        var wM = meanness_weight()
+        var utilities = compute_word_utilities(hearts, wH, wN, wM)
+        var probs = softmax(utilities)
+        return categorical({vs: words, ps: probs})
+    })
+
+    // Whether each goal was dominant: the goal whose contribution to the chosen
+    // word's utility is the largest. This captures "Rebecca's goal was to be X."
+    var honest_goal_dominant = mem(function() {
+        var said = speaker_said().value()
+        var hearts = rebecca_hearts()
+        var h = honesty_weight() * word_honesty_score(said, hearts)
+        var n = niceness_weight() * word_niceness_score(said, hearts)
+        var m = meanness_weight() * word_meanness_score(said, hearts)
+        return h >= n && h >= m
+    })
+
+    var nice_goal_dominant = mem(function() {
+        var said = speaker_said().value()
+        var hearts = rebecca_hearts()
+        var h = honesty_weight() * word_honesty_score(said, hearts)
+        var n = niceness_weight() * word_niceness_score(said, hearts)
+        var m = meanness_weight() * word_meanness_score(said, hearts)
+        return n >= h && n >= m
+    })
+
+    var mean_goal_dominant = mem(function() {
+        var said = speaker_said().value()
+        var hearts = rebecca_hearts()
+        var h = honesty_weight() * word_honesty_score(said, hearts)
+        var n = niceness_weight() * word_niceness_score(said, hearts)
+        var m = meanness_weight() * word_meanness_score(said, hearts)
+        return m >= h && m >= n
+    })
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's app deserved 2 out of 5 hearts.
+    condition(rebecca_hearts() == 2)
+
+    // "Your app was amazing," Rebecca said to Cheryl.
+    observe(speaker_said(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honest_goal_dominant(),
+        query2: nice_goal_dominant(),
+        query3: mean_goal_dominant()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

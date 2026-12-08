@@ -1,0 +1,99 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 109: Unexpected token **
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:917:31)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseUpdateExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:1482:26)
+    at Parser.parseUnaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:1517:26) {
+  index: 3467,
+  lineNumber: 109,
+  description: 'Unexpected token **'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: how positive does each word make Bill feel? (0 to 1 scale)
+var niceness_rating = {
+  'terrible': 0.0,
+  'bad': 0.25,
+  'okay': 0.5,
+  'good': 0.75,
+  'amazing': 1.0
+}
+
+// Prior over Tom's actual feeling: uniform on 1 to 5 hearts
+var prior_hearts = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Goal weights vary by person and situation; drawn independently from Beta distributions
+var goal_weights = function() {
+  var honesty_weight = beta(3, 3)   // centered around 0.5
+  var niceness_weight = beta(3, 3)  // centered around 0.5
+  var meanness_weight = beta(3, 3)  // centered around 0.5
+  return {
+    honesty: honesty_weight,
+    niceness: niceness_weight,
+    meanness: meanness_weight
+  }
+}
+
+// Whether the person wanted to be mean (meanness weight exceeds threshold)
+var wanted_to_be_mean = function(goals) {
+  return goals.meanness > 0.6
+}
+
+// Pragmatic speaker: given true hearts and goal weights, chooses an utterance
+// via softmax over utilities combining honesty, niceness, and meanness goals.
+// Returns a distribution (required for observe).
+var speaker = cache(function({person, hearts, goals}) {
+  return Infer({method: 'enumerate', model: function() {
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utt = uniformDraw(utterances)
+    var honesty_util = literal_meaning({word: utt, hearts: hearts})
+    var niceness_util = niceness_rating[utt]
+    var meanness_util = 1 - niceness_rating[utt]
+    var utility = goals.honesty * honesty_util +
+                  goals.niceness * niceness_util +
+                  goals.meanness * meanness_util
+    factor(utility)
+    return utt
+  }})
+})
+
+var model = function() {
+  var hearts = prior_hearts()
+  var goals = goal_weights()
+
+  // CONDITIONS
+  // Tom wanted to be mean.
+  condition(wanted_to_be_mean(goals))
+  // "Your painting was okay," Tom said to Bill.
+  observe(speaker({person: 'tom', hearts: hearts, goals: goals}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Tom actually felt about Bill's painting?
+  return {
+    query1: hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key fixes:**
+
+1. **`speaker` now returns a distribution**: Wrapped the body in `Infer({method: 'enumerate', ...})` so that `observe()` receives a proper distribution object with a `.score()` method. Inside, we enumerate all 5 utterances uniformly and use `factor(utility)` to encode the softmax-style preference.
+
+2. **`wanted_to_be_mean` takes `goals` as argument**: Instead of calling `goal_weights()` internally (which would draw new independent weights unrelated to the ones in the model), it now receives the already-drawn `goals` object, ensuring the condition correctly constrains the same variable used by `speaker`.
+<END_WEBPPL_MODEL>

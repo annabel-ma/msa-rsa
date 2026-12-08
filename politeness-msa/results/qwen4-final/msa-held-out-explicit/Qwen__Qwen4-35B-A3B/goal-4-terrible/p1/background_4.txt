@@ -1,0 +1,164 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Frank performed a cello solo and asked Albert for feedback. We need to model how Albert's internal assessment of the performance translates into an utterance, considering his communicative goals.
+
+**Causal Structure:**
+
+1.  **Internal Assessment (Hearts):** The process begins with Albert's genuine evaluation of the solo. This is represented as a value on a scale from 1 heart (worst) to 5 hearts (best). In this specific instance, we are given that this value is 4.
+
+2.  **Communicative Goals:** Before speaking, Albert weighs three potential motivations: being honest (telling the truth), being nice (boosting the performer's feelings), or being mean (lowering the performer's feelings). These goals are drawn from a distribution where each goal has a base probability. Crucially, the strength of these goals can vary; we model this by drawing a "weight" for each goal from a normal distribution centered at 0. A higher weight indicates a stronger drive to satisfy that goal.
+
+3.  **Utterance Selection (The Word):** Albert chooses a word ("terrible", "bad", "okay", "good", "amazing") to describe the solo. This choice is not random but is a rational decision based on maximizing a utility function. The utility of saying a particular word is a combination of:
+    *   **Literal Meaning:** How well the word matches Albert's true feeling (hearts). This contributes to the utility if the "honest" goal is active.
+    *   **Nice Effect:** How much saying the word would make Frank feel good. Words like "amazing" have a high positive effect, while "terrible" has a negative effect. This contributes to the utility if the "nice" goal is active.
+    *   **Mean Effect:** How much saying the word would make Frank feel bad. This contributes to the utility if the "mean" goal is active.
+    
+    Albert selects the word that maximizes the weighted sum of these factors. If multiple words have the same utility, one is chosen randomly among them.
+
+4.  **Observation:** Finally, we observe the word Albert actually said ("terrible"). We use this observation to update our beliefs about the underlying causes: specifically, which goal was most dominant. Since we know the hearts were 4, hearing "terrible" (a word associated with low quality) strongly suggests that either the honesty goal was very weak, or the mean goal was very strong, or both.
+
+**Concept Dependencies:**
+
+*   **Base Rates:** The prior probabilities for having an honest, nice, or mean disposition in a given situation.
+*   **Goal Weights:** The specific intensity of each goal for Albert in this context.
+*   **Word Utilities:** The inherent properties of each word (how accurate it is regarding hearts, how nice/mean it sounds).
+*   **Selected Word:** The result of comparing the utilities of all possible words given the hearts and goal weights.
+
+<START_CONCEPT_TRACE>
+- base_goal_probabilities
+- goal_weights
+- word_properties (literal_meaning, niceness, meanness)
+- calculate_utility
+  - depends on: word_properties, goal_weights
+- albert_said_to_frank
+  - depends on: calculate_utility, hearts_felt
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper for sampling without replacement if needed, though simple categorical usually suffices here
+var sampleWithoutReplacement = function(items, probs) {
+  // Implementation omitted for brevity, assuming standard WebPPL primitives used instead
+  return undefined;
+}
+
+
+var model = function() {
+  
+  // 1. Define the Scale and Words
+  var heartsScale = [1, 2, 3, 4, 5];
+  var words = ["terrible", "bad", "okay", "good", "amazing"];
+  
+  // 2. Model Internal State (Hearts)
+  // Condition: Albert actually felt that Frank's solo deserved 4 out of 5 hearts.
+  var hearts_felt = mem(function(person) {
+     return 4; 
+  });
+  
+  // 3. Model Communicative Goals
+  // We assume a prior over which goal is primary, or perhaps they are competing continuous drives.
+  // Given the query asks for the likelihood of specific goals, we treat 'goal' as a latent variable 
+  // representing the dominant motivation.
+  var goalPrior = [0.4, 0.3, 0.3]; // Honest, Nice, Mean
+  var goals = ["honest", "nice", "mean"];
+  
+  var dominantGoal = mem(function() {
+    return categorical(goalPrior, goals);
+  });
+
+  // 4. Model Goal Strengths (Weights)
+  // Even if a goal isn't dominant, it might still have some influence. 
+  // However, to keep the model identifiable for the queries, we model the *intensity* of the chosen path.
+  // Alternatively, simpler approach for this specific prompt structure: 
+  // The choice of word is driven by the dominant goal.
+  
+  // Let's refine the speaker model: 
+  // The speaker picks a word. The probability of picking a word depends on the dominant goal.
+  
+  var wordUtility = function(word, hearts, goal) {
+    var literalMatch = literal_meaning({word: word, hearts: hearts});
+    
+    if (goal === "honest") {
+      // Utility is just how accurate the word is
+      return literalMatch;
+    } else if (goal === "nice") {
+      // Utility is how much this makes the person feel good.
+      // "Amazing" is best, "Terrible" is worst.
+      // We map words to a 'niceness' score: terrible(0), bad(0.25), okay(0.5), good(0.75), amazing(1.0)
+      var nicenessMap = {"terrible": 0, "bad": 0.25, "okay": 0.5, "good": 0.75, "amazing": 1.0};
+      return nicenessMap[word];
+    } else if (goal === "mean") {
+       // Utility is how much this makes the person feel bad.
+       // Inverse of niceness.
+       var meanMap = {"terrible": 1.0, "bad": 0.75, "okay": 0.5, "good": 0.25, "amazing": 0};
+       return meanMap[word];
+    }
+  };
+
+  // 5. Speaker Model
+  // Albert chooses the word that maximizes utility given his hearts and his goal.
+  // We add a small amount of noise (softmax) or strict argmax? 
+  // Pragmatic models often use softmax. Let's use a temperature parameter.
+  var temperature = 0.1; 
+  
+  var albert_said_to_frank = mem(function(person, listener) {
+    var myHearts = hearts_felt(person);
+    var myGoal = dominantGoal();
+    
+    // Calculate utilities for all words
+    var utilities = map(function(w) {
+      return wordUtility(w, myHearts, myGoal);
+    }, words);
+    
+    // Convert to probabilities via Softmax
+    // P(word) ∝ exp(utility / temperature)
+    var logProbs = map(function(u) {
+      return u / temperature;
+    }, utilities);
+    
+    // Normalize (Softmax implementation)
+    // Note: WebPPL doesn't have built-in softmax, using Infer or manual calculation.
+    // Manual calculation for robustness:
+    var maxLog = max(function(x){return x}, logProbs);
+    var expVals = map(function(lp) { return Math.exp(lp - maxLog); }, logProbs);
+    var sumExp = sum(expVals);
+    var probs = map(function(ev) { return ev / sumExp; }, expVals);
+    
+    return categorical(probs, words);
+  });
+
+  // CONDITIONS
+  // Albert actually felt that Frank's solo deserved 4 out of 5 hearts.
+  condition(hearts_felt('albert') == 4);
+  
+  // "Your solo was terrible," Albert said to Frank.
+  observe(albert_said_to_frank('albert', 'frank'), "terrible");
+
+  // QUERIES
+  // Return the dominant goal to answer the queries about likelihood
+  return dominantGoal();
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

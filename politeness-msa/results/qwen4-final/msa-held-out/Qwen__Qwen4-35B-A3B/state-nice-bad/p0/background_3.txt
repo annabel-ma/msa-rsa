@@ -1,0 +1,102 @@
+# score: 6.0
+<START_SCRATCHPAD>
+Kevin designed a mobile app and has no prior knowledge of people's opinions about it. Jake looked at the app and was asked by Kevin how it was. Jake's true feeling about the app is modeled as a number of hearts from 1 (worst) to 5 (best), drawn from some prior distribution reflecting general reactions to apps.
+
+Jake also has a desire to be nice, which is a binary trait: with some probability he wants to be nice, and with the complementary probability he does not. This desire influences what he says but not what he actually feels.
+
+When Jake speaks, his utterance depends on both his true feeling (jake_hearts) and whether he wanted to be nice. If he did not want to be nice, he reports honestly using the literal meaning function: each possible utterance (terrible, bad, okay, good, amazing) is chosen in proportion to how well that word describes his actual heart rating. If he did want to be nice, he inflates his report — choosing words that are more positive than his true feeling warrants, perhaps by shifting toward higher-rated words or adding noise biased upward. The exact mechanism is that a pragmatic/nice speaker selects an utterance whose "nice" version of the literal meaning is weighted more heavily for positive words.
+
+A listener (Kevin, or us) reasons backwards: given that Jake said "bad," we infer his true hearts by considering both possibilities — that Jake was honest (meaning his hearts were genuinely low) or that Jake was being nice (meaning his true hearts might have been even lower than "bad" suggests, since a nice person would soften their criticism). We marginalize over whether Jake wanted to be nice and over his actual hearts to form a posterior belief about jake_hearts.
+
+Key causal chain:
+1. Jake's true feeling (hearts) is drawn from a prior.
+2. Whether Jake wanted to be nice is drawn independently.
+3. Given hearts and niceness desire, Jake produces an utterance via a pragmatic speech model.
+4. We observe the utterance ("bad") and condition on Jake wanting to be nice.
+5. We query the posterior over Jake's true hearts.
+
+The concept trace captures these dependencies:
+- jake_hearts_prior: the base-rate distribution over 1-5 hearts
+- wanted_to_be_nice: binary variable for niceness desire
+- speaker: the utterance distribution given hearts and niceness, depending on literal_meaning and a niceness adjustment
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- jake_hearts_prior
+
+- wanted_to_be_nice
+
+- speaker
+  - depends on: jake_hearts_prior, wanted_to_be_nice, literal_meaning
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// Helper: prior over Jake's true feeling (1 to 5 hearts)
+var jake_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Helper: whether Jake wanted to be nice (binary)
+var wanted_to_be_nice_fn = function(name) {
+  // Base rate: ~60% chance someone wants to be nice when giving feedback
+  return flip(0.6);
+};
+
+// Speaker model: given hearts and whether they wanted to be nice, produce an utterance
+var speaker = function(hearts, nice) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heart_values = [1, 2, 3, 4, 5];
+
+  if (!nice) {
+    // Honest speaker: choose utterance proportional to literal meaning
+    var weights = map(function(h) {
+      return literal_meaning({word: 'app', hearts: h});
+    }, heart_values);
+    // Actually, we need to score each utterance against the true hearts
+    // For each candidate utterance, compute how well it matches the true feeling
+    var scores = mapIndexed(function(i, u) {
+      return literal_meaning({word: u, hearts: hearts});
+    }, utterances);
+    // Normalize to probabilities
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    return categorical(probs, utterances);
+  } else {
+    // Nice speaker: inflate the rating — shift toward more positive words
+    // Use a softened/blurred version of literal meaning biased toward positive
+    var scores = mapIndexed(function(i, u) {
+      var lm = literal_meaning({word: u, hearts: hearts});
+      // Niceness boost: add extra weight to more positive words
+      var positivity_bonus = i * 0.15; // bonus increases for more positive words
+      return lm + positivity_bonus;
+    }, utterances);
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    return categorical(probs, utterances);
+  }
+};
+
+var model = function() {
+  // CONDITIONS
+  // Jake wanted to be nice.
+  var jake_wanted_to_be_nice = mem(function() {
+    return wanted_to_be_nice_fn('jake');
+  });
+  condition(jake_wanted_to_be_nice());
+
+  // "Your app was bad," Jake said to Kevin.
+  var jake_hearts = mem(function() {
+    return jake_hearts_prior();
+  });
+  observe(speaker(jake_hearts, jake_wanted_to_be_nice()), "bad");
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt?
+  return jake_hearts;
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

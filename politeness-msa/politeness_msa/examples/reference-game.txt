@@ -1,0 +1,133 @@
+<START_SCENARIO>
+BACKGROUND
+There are three objects: a blue square, a blue circle, and a green square. A speaker wants to refer to one of them, and can use a single word: blue, green, square, or circle.
+
+CONDITIONS
+Someone used the word "blue" to refer to one of these objects.
+
+QUERIES
+Query 1: How likely do you think it is that they meant the blue square? (from 0 = impossible to 1 = certain)
+Query 2: How likely do you think it is that they meant the blue circle? (from 0 = impossible to 1 = certain)
+<END_SCENARIO>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// CONDITIONS
+Someone used the word "blue" to refer to one of these objects.
+  observe(speaker(obj), "blue")
+
+// QUERIES
+Query 1: How likely do you think it is that they meant the blue square? (from 0 = impossible to 1 = certain)
+  obj == "blue square"
+Query 2: How likely do you think it is that they meant the blue circle? (from 0 = impossible to 1 = certain)
+  obj == "blue circle"
+<END_LANGUAGE_TO_WEBPPL_CODE>
+
+<START_SCRATCHPAD>
+The set of states is the set of objects of reference, and each object is equally likely to be the one the speaker means before anything is said.
+
+The set of utterances is the four words. A word is literally true of an object if the object's description includes it, and every word has the same cost.
+
+A literal listener interprets an utterance by conditioning on it being true of the object.
+
+A pragmatic speaker chooses an utterance in proportion to how likely the literal listener would be to pick out the intended object, minus its cost, with speaker optimality alpha.
+
+A pragmatic listener infers which object the speaker meant by reasoning about which object would have led the speaker to choose what they said.
+
+<START_CONCEPT_TRACE>
+- objectPrior
+
+- meaning
+
+- literalListener
+  - depends on: objectPrior, meaning
+
+- speaker
+  - depends on: literalListener, cost
+
+- obj
+  - depends on: objectPrior
+<END_CONCEPT_TRACE>
+<END_SCRATCHPAD>
+
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, Chapter 1, https://www.problang.org/chapters/01-introduction.html
+// The code down to pragmaticListener is copied from that page without changes.
+
+// Frank and Goodman (2012) RSA model
+
+// set of states (here: objects of reference)
+// we represent objects as JavaScript objects to demarcate them from utterances
+// internally we treat objects as strings nonetheless
+var objects = [{color: "blue", shape: "square", string: "blue square"},
+               {color: "blue", shape: "circle", string: "blue circle"},
+               {color: "green", shape: "square", string: "green square"}]
+
+// prior over world states
+var objectPrior = function() {
+  var obj = uniformDraw(objects)
+  return obj.string 
+}
+
+// set of utterances
+var utterances = ["blue", "green", "square", "circle"]
+
+// utterance cost function
+var cost = function(utterance) {
+  return 0;
+};
+
+// meaning function to interpret the utterances
+var meaning = function(utterance, obj){
+  _.includes(obj, utterance)
+}
+
+// literal listener
+var literalListener = function(utterance){
+  Infer({model: function(){
+    var obj = objectPrior();
+    condition(meaning(utterance, obj))
+    return obj
+  }})
+}
+
+// set speaker optimality
+var alpha = 1
+
+// pragmatic speaker
+var speaker = function(obj){
+  Infer({model: function(){
+    var utterance = uniformDraw(utterances)
+    factor(alpha * (literalListener(utterance).score(obj) - cost(utterance)))
+    return utterance
+  }})
+}
+
+// pragmatic listener
+var pragmaticListener = function(utterance){
+  Infer({model: function(){
+    var obj = objectPrior()
+    observe(speaker(obj),utterance)
+    return obj
+  }})
+}
+
+// Added for this example: the pragmatic listener above, written out as the model to run, with the question asked.
+var model = function() {
+    var obj = objectPrior()
+
+    // CONDITIONS
+    // Someone used the word "blue" to refer to one of these objects.
+    observe(speaker(obj), "blue")
+
+    // QUERIES
+    // Query 1: How likely do you think it is that they meant the blue square? (from 0 = impossible to 1 = certain)
+    // Query 2: How likely do you think it is that they meant the blue circle? (from 0 = impossible to 1 = certain)
+    return {
+        query1: obj == "blue square",
+        query2: obj == "blue circle"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+<END_WEBPPL_MODEL>

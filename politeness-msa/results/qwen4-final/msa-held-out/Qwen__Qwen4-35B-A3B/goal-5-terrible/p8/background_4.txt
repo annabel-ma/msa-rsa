@@ -1,0 +1,149 @@
+# score: 9.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Kara) has read a poem written by the asker (Molly) and is asked for feedback. We need to model how Kara's internal feelings translate into an utterance, considering different communicative goals.
+
+Kara's true feeling about the poem is represented as a "heart" rating on a scale from 1 to 5. This is the ground truth of her opinion.
+
+When Kara speaks, she chooses from a set of possible utterances: "terrible", "bad", "okay", "good", or "amazing". The choice of word depends on two main factors:
+1. **Kara's Goal**: She might have different goals in mind when answering. Common goals in this context could be to be **honest** (reporting her true opinion), to be **nice** (sparing Molly's feelings or boosting her confidence), or to be **mean** (deliberately being harsh, perhaps out of spite).
+2. **The Literal Meaning**: Each word corresponds to a range of heart ratings. For example, "amazing" usually maps to 5 hearts, "good" to 4, "okay" to 3, etc. However, a speaker with a specific goal might deviate from this literal mapping.
+
+The causal structure works as follows:
+- First, Kara's true feeling (hearts) is established. In this specific case, it is conditioned to be 5.
+- Second, Kara selects a goal (Honest, Nice, Mean). The probability of each goal might depend on the social context or general dispositions, but for this model, we treat them as prior options.
+- Third, given her **Goal** and her **True Feeling**, Kara calculates the probability of saying each possible word.
+    - If her goal is **Honest**, she uses a function (like `literal_meaning`) to map her 5 hearts to the most likely word ("amazing"), with some noise allowed (she might say "good" instead of "amazing" occasionally).
+    - If her goal is **Nice**, she tries to pick a word that sounds positive regardless of her true feeling (e.g., if she feels 5 hearts, she definitely says "amazing"; if she felt 1 heart, she might say "okay"). Since she actually felt 5 hearts, a "Nice" goal would also result in "amazing".
+    - If her goal is **Mean**, she tries to pick a word that sounds negative. Even if she liked the poem (5 hearts), a mean goal might lead her to say "terrible" to hurt Molly's feelings. Alternatively, if she hated the poem, she would definitely say "terrible".
+
+Finally, the listener (Molly) observes the word Kara said ("terrible") and reasons backward to infer which goal was most likely responsible for that utterance, given the knowledge of what Kara actually felt (though Molly doesn't know the feelings, the model conditions on the fact that Kara *did* feel 5 hearts to calculate the likelihood of the goals).
+
+Wait, the query asks us to infer the goal based on the observation. The condition `karas_hearts() == 5` is given to us (the modelers), effectively telling us the ground truth state before the utterance generation. The observation is `observe(kara_said(), "terrible")`.
+
+We need to define how the probability of saying a word changes based on the goal.
+- **Honest**: High probability of matching the literal meaning of the hearts. `literal_meaning` helps here.
+- **Nice**: High probability of positive words ("good", "amazing"), low probability of negative words ("terrible", "bad").
+- **Mean**: High probability of negative words ("terrible", "bad"), low probability of positive words.
+
+<START_CONCEPT_TRACE>
+- karas_hearts
+- kara_goal
+- literal_meaning
+- kara_word_prob
+  - depends on: kara_goal, karas_hearts, literal_meaning
+- kara_said
+  - depends on: kara_word_prob, kara_goal, karas_hearts
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+// Helper to determine the probability of a specific word given a goal and heart rating
+var wordProbability = function(goal, hearts, word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  // Base probability derived from literal meaning (how well the word fits the hearts)
+  // literal_meaning returns 0-1. We can use it as a weight.
+  var baseProb = literal_meaning({word: word, hearts: hearts});
+  
+  if (goal === 'honest') {
+    // Honest speakers follow the literal meaning closely.
+    // We add a small epsilon to avoid zero probabilities if literal_meaning is exactly 0
+    return 0.1 + 0.9 * baseProb; 
+  } else if (goal === 'nice') {
+    // Nice speakers prefer positive words.
+    // 'good' and 'amazing' are positive. 'okay' is neutral. 'terrible'/'bad' are negative.
+    var isPositive = (word === 'good' || word === 'amazing');
+    var isNeutral = (word === 'okay');
+    
+    if (isPositive) {
+      // Strongly prefer positive words, especially if they match the hearts too
+      return 0.8 + 0.2 * baseProb;
+    } else if (isNeutral) {
+      return 0.2;
+    } else {
+      // Avoid negative words almost entirely
+      return 0.01;
+    }
+  } else if (goal === 'mean') {
+    // Mean speakers prefer negative words.
+    var isNegative = (word === 'terrible' || word === 'bad');
+    var isNeutral = (word === 'okay');
+    
+    if (isNegative) {
+       // Strongly prefer negative words.
+       // Even if hearts are high, a mean person might twist it, but they definitely target negative words.
+       return 0.8 + 0.2 * (1 - baseProb); 
+    } else if (isNeutral) {
+      return 0.2;
+    } else {
+      // Avoid positive words
+      return 0.01;
+    }
+  }
+};
+
+var model = function() {
+  // 1. Kara's true feeling (Conditioned to 5 hearts)
+  var hearts = mem(function() {
+     return uniformDraw([1, 2, 3, 4, 5]);
+  });
+  condition(hearts() === 5);
+  
+  // 2. Kara's goal
+  // Prior distribution over goals. Assuming equal likelihood initially or some baseline.
+  var goal = mem(function() {
+    return categorical([0.33, 0.33, 0.34], ['honest', 'nice', 'mean']);
+  });
+  
+  // 3. Kara's utterance
+  // We compute the distribution over words based on the goal and hearts
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var probs = map(function(w) {
+    return wordProbability(goal(), hearts(), w);
+  }, words);
+  
+  // Normalize probabilities (optional if using Infer, but good practice)
+  var total = sum(probs);
+  var normalizedProbs = map(function(p) { return p / total; }, probs);
+  
+  var said = categorical(normalizedProbs, words);
+  
+  return {
+    goal: goal(),
+    said: said
+  };
+};
+
+// CONDITIONS
+// Kara actually felt that Molly's poem deserved 5 out of 5 hearts.
+// "Your poem was terrible," Kara said to Molly.
+
+// QUERIES
+// Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest?
+// Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice?
+// Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean?
+
+var posterior = Infer({method: 'enumerate', model: model});
+
+// To answer the queries, we marginalize over the 'said' variable (which is fixed by observation)
+// and look at the distribution of 'goal'.
+
+// Note: In WebPPL, 'observe' inside the model or conditioning outside works. 
+// Here we condition on the output of the model.
+
+var conditionedPosterior = posterior.condition(function(sample) {
+   return sample.said === 'terrible';
+});
+
+var goalDistribution = marginalize(conditionedPosterior, function(s) { return s.goal; });
+
+// Display results
+var res = {
+  honest: goalDistribution('honest'),
+  nice: goalDistribution('nice'),
+  mean: goalDistribution('mean')
+};
+
+res;
+```
+<END_SCRATCHPAD>

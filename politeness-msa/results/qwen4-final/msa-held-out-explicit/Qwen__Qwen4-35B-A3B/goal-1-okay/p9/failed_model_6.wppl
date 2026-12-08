@@ -1,0 +1,101 @@
+/* ERROR:
+Error: Parameter "alpha" should be of type "vector (0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp017xix1l.wppl:64
+
+63|     var goal_weights = mem(function(person) {
+64|         return dirichlet([1, 1, 1])
+    ---------------^
+65|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Possible utterances Larry could use, ordered from worst to best feeling.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word describes a feeling of a given hearts rating (0 to 1 scale).
+    // Uses the pre-defined literal_meaning helper: returns P(word | hearts).
+    var get_word_probs_for_hearts = function(hearts_val) {
+        return map(function(w) {
+            return literal_meaning({word: w, hearts: hearts_val})
+        }, utterances)
+    }
+
+    // Larry's actual feeling about Matt's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each communicative goal matters to Larry in this situation.
+    // Drawn from a Dirichlet distribution over three goals: honest, nice, mean.
+    // Using alpha values > 0 for all components.
+    var goal_weights = mem(function(person) {
+        return dirichlet([1, 1, 1])
+    })
+
+    // Given a target hearts level and goal weights, compute the probability of each utterance.
+    // For each goal, the speaker picks the word that best matches the target feeling (weighted by
+    // how literally well it fits). Goals are mixed as a weighted average of their word distributions.
+    var utterance_probability = function(hearts_val, weights) {
+        var honest_probs = get_word_probs_for_hearts(hearts_val)
+        var nice_target = Math.min(hearts_val + 2, 5)
+        var nice_probs = get_word_probs_for_hearts(nice_target)
+        var mean_target = Math.max(hearts_val - 2, 1)
+        var mean_probs = get_word_probs_for_hearts(mean_target)
+        var total_weight = weights[0] + weights[1] + weights[2]
+        return mapIndexed(function(i, _) {
+            return (weights[0] * honest_probs[i] +
+                    weights[1] * nice_probs[i] +
+                    weights[2] * mean_probs[i]) / total_weight
+        }, utterances)
+    }
+
+    // Larry's utterance to Matt, chosen probabilistically based on his feelings and goals.
+    var larry_said = function() {
+        var h = hearts('larry')
+        var weights = goal_weights('larry')
+        var probs = utterance_probability(h, weights)
+        return categorical(probs, utterances)
+    }
+
+    // Larry's dominant goal: whichever goal has the highest weight.
+    var goal = function(person) {
+        var weights = goal_weights(person)
+        var max_weight = Math.max(weights[0], Math.max(weights[1], weights[2]))
+        return categorical([
+            weights[0] === max_weight ? 1 : 0,
+            weights[1] === max_weight ? 1 : 0,
+            weights[2] === max_weight ? 1 : 0
+        ], ['honest', 'nice', 'mean'])
+    }
+
+    // CONDITIONS
+    // Larry actually felt that Matt's solo deserved 1 out of 5 hearts.
+    condition(hearts('larry') == 1)
+
+    // "Your solo was okay," Larry said to Matt.
+    observe(larry_said(), 'okay')
+
+    // QUERIES
+    // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal('larry') == 'honest',
+        query2: goal('larry') == 'nice',
+        query3: goal('larry') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "REJS", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,257 @@
+# score: 7.0
+<START_SCRATCHPAD>
+
+The scenario involves a speaker (Kevin) who has read a poem and privately formed a feeling about it, then chose what to say to the poet (Jake). We need to model how Kevin's private assessment interacts with their communicative goal and their choice of words.
+
+**Causal structure:**
+
+1. **True quality of the poem**: The poem has an inherent quality level on a hearts scale from 1 (worst) to 5 (best). This is drawn from a uniform prior over {1, 2, 3, 4, 5}. Kevin's perception of the poem may differ slightly from its true quality due to noise in perception.
+
+2. **Kevin's felt hearts**: How Kevin actually feels about the poem. In this case, we are told it is exactly 2 hearts. This is conditioned upon directly. It represents Kevin's private, genuine assessment before any social filtering.
+
+3. **Kevin's goal**: Before speaking, Kevin forms a communicative goal. There are three possible goals: "honest" (wants to accurately convey their true opinion), "nice" (wants to soften or protect Jake's feelings), and "mean" (wants to be harsher than they truly feel). Each goal is equally likely a priori. The goal influences how Kevin maps their internal feeling to an utterance.
+
+4. **Word mapping via literal meaning**: The `literal_meaning` function maps each word to a hearts value representing how well it describes that feeling level. For instance, "amazing" maps highest, "terrible" maps lowest, and "bad" maps to a lower-middle range. Given Kevin's felt hearts and their goal, Kevin selects a word:
+   - If the goal is **honest**, Kevin picks the word whose hearts rating is closest to their actual feeling.
+   - If the goal is **nice**, Kevin tends to pick a word more positive than their actual feeling (to spare Jake's feelings).
+   - If the goal is **mean**, Kevin tends to pick a word more negative than their actual feeling (to hurt Jake's feelings).
+   
+   This is modeled as a distribution over words, where each word's probability depends on how well it matches the desired sentiment given the goal. For honest speakers, the match is to the true feeling. For nice speakers, the target is shifted upward (more generous). For mean speakers, the target is shifted downward (more harsh).
+
+5. **What Kevin said**: The observable output. We observe that Kevin said "bad." This is evidence that updates our beliefs about which goal Kevin had, since different goals would make saying "bad" more or less likely given the same underlying feeling of 2 hearts.
+
+**Key reasoning**: Since Kevin genuinely felt only 2 hearts (below average), saying "bad" is consistent with being honest (2 hearts ≈ bad territory). A "nice" speaker might have upgraded to "okay" or "good." A "mean" speaker might have downgraded to "terrible." So observing "bad" should increase the posterior probability of the honest goal relative to the other two.
+
+<START_CONCEPT_TRACE>
+- poem_quality
+- kevin_felt_hearts
+- goalPrior
+- wordList
+- wordHeartsMapping
+- desired_hearts
+  - depends on: kevin_felt_hearts, goalPrior
+- word_distribution
+  - depends on: desired_hearts, wordHeartsMapping
+- what_kevin_said
+  - depends on: word_distribution
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code based on this description and the translated conditions/queries.
+
+```webppl
+// Helper: get the hearts value for each word using literal_meaning
+var wordList = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+var wordHeartsMapping = map(function(word) {
+    return literal_meaning({word: word, hearts: 1})
+}, wordList)
+
+// Actually, literal_meaning returns how well a word describes a feeling at a given hearts level.
+// We need to build a full profile: for each word, how does it rate across all hearts levels?
+// Let's create a matrix: wordHeartsProfile[word][hearts] = how well the word describes that feeling
+
+var wordHeartsProfile = {}
+map(function(word) {
+    wordHeartsProfile[word] = map(function(h) {
+        return literal_meaning({word: word, hearts: h})
+    }, [1, 2, 3, 4, 5])
+}, wordList)
+
+// Function: given a felt hearts level and a goal, compute the distribution over words
+var wordDistribution = function(feltHearts, goal) {
+    // Determine the target hearts based on goal
+    var targetHearts = Infer({method: 'enumerate', model: function() {
+        if (goal === 'honest') {
+            return feltHearts
+        } else if (goal === 'nice') {
+            // Shift toward more positive: sample from feltHearts to 5
+            var shift = categorical([0.2, 0.3, 0.3, 0.2], [0, 1, 2, 3])
+            return Math.min(5, feltHearts + shift)
+        } else if (goal === 'mean') {
+            // Shift toward more negative: sample from 1 to feltHearts
+            var shift = categorical([0.2, 0.3, 0.3, 0.2], [0, 1, 2, 3])
+            return Math.max(1, feltHearts - shift)
+        }
+    }})
+    
+    // Now choose a word based on how well it matches the target hearts
+    // Use softmax-like weighting
+    var logProbs = map(function(word) {
+        var matchScore = wordHeartsProfile[word][targetHearts - 1]
+        // Add small noise so not every word gets zero probability
+        return Math.log(matchScore + 0.01)
+    }, wordList)
+    
+    // Normalize
+    var maxLog = max(function(x) {return x}, logProbs)
+    var weights = map(function(lp) { return Math.exp(lp - maxLog) }, logProbs)
+    var totalWeight = sum(weights)
+    var probs = map(function(w) { return w / totalWeight }, weights)
+    
+    return categorical(probs, wordList)
+}
+
+var model = function() {
+    // Poem quality (background, not directly used since we condition on Kevin's felt hearts)
+    var poemQuality = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+    
+    // Kevin's felt hearts - conditioned to be 2
+    var feltHearts = mem(function() {
+        return 2
+    })
+    condition(feltHearts === 2)
+    
+    // Kevin's goal
+    var goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+    })
+    
+    // What Kevin said
+    var dist = wordDistribution(feltHearts, goal)
+    observe(dist, 'bad')
+    
+    return {
+        goal: goal
+    }
+}
+
+var samples = Infer({method: 'enumerate', model: model})
+
+// Query 1: How likely is it that Kevin's goal was to be honest?
+samples.score({goal: 'honest'})
+var p_honest = Infer({method: 'enumerate', model: model}).score({goal: 'honest'})
+
+// Actually, let me use marginal probabilities properly.
+var posterior = Infer({method: 'enumerate', model: model})
+
+// Query 1
+var q1 = marginal(posterior, function(s) { return s.goal === 'honest' ? 1 : 0 })
+
+// Query 2
+var q2 = marginal(posterior, function(s) { return s.goal === 'nice' ? 1 : 0 })
+
+// Query 3
+var q3 = marginal(posterior, function(s) { return s.goal === 'mean' ? 1 : 0 })
+
+display(q1)
+display(q2)
+display(q3)
+```
+
+Wait, I realize there's an issue with my approach. Let me reconsider the `wordDistribution` function — it uses `Infer` inside it, which could cause issues when called within the main model during enumeration. Let me restructure to avoid nested inference.
+
+Also, I need to reconsider: `literal_meaning` takes `{word, hearts}` and returns a single number. So I can call it for each combination of word and hearts to build the profile. But the issue is that `literal_meaning` is already defined externally, so I just call it.
+
+Let me also reconsider the structure. The `wordDistribution` function shouldn't use `Infer` internally. Instead, I should enumerate over target hearts within the main model or handle it differently.
+
+Let me rewrite more carefully:
+
+```webpPL
+var wordList = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Build a profile: for each word, how well does it describe each hearts level?
+// wordHeartsProfile[w][h] = literal_meaning({word: w, hearts: h})
+// We'll compute these on the fly.
+
+var howWellDescribes = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+}
+
+// Given a target hearts level, compute distribution over words
+// Higher match = higher probability, with some floor for unlikely words
+var wordDistGivenTarget = function(targetH) {
+    var scores = map(function(w) {
+        return howWellDescribes(w, targetH) + 0.01
+    }, wordList)
+    var total = sum(scores)
+    var probs = map(function(s) { return s / total }, scores)
+    return categorical(probs, wordList)
+}
+
+// Given felt hearts and a goal, determine what Kevin says
+// We model the target hearts as a function of felt hearts and goal
+var whatKevinSays = function(feltHearts, goal) {
+    // Enumerate over possible target hearts based on goal
+    var possibleTargets = []
+    var targetProbs = []
+    
+    if (goal === 'honest') {
+        // Target is exactly the felt hearts
+        return wordDistGivenTarget(feltHearts)
+    } else if (goal === 'nice') {
+        // Target shifts upward: could stay same or go up
+        possibleTargets = [feltHearts, 
+                          Math.min(5, feltHearts + 1), 
+                          Math.min(5, feltHearts + 2)]
+        targetProbs = [0.2, 0.4, 0.4]
+    } else if (goal === 'mean') {
+        // Target shifts downward: could stay same or go down
+        possibleTargets = [feltHearts,
+                          Math.max(1, feltHearts - 1),
+                          Math.max(1, feltHearts - 2)]
+        targetProbs = [0.2, 0.4, 0.4]
+    }
+    
+    // Deduplicate targets (if shift goes beyond bounds)
+    // Build mixture distribution
+    var uniqueTargets = uniq(possibleTargets)
+    var uniqueProbs = mapIndexed(function(i, t) {
+        var idx = findIndex(function(u) { return u === t }, possibleTargets)
+        return sum(mapIndexed(function(j, p) { return j === idx ? p : 0 }, possibleTargets))
+    }, uniqueTargets)
+    
+    var probTotal = sum(uniqueProbs)
+    var normalizedProbs = map(function(p) { return p / probTotal }, uniqueProbs)
+    
+    // For each target, get word distribution, then mix
+    var wordDists = map(function(t) { return wordDistGivenTarget(t) }, uniqueTargets)
+    
+    // Mixture: sample target first, then word
+    // We can compute the marginal probability of each word
+    var wordMarginals = map(function(w) {
+        return sum(mapIndexed(function(i, wd) {
+            return normalizedProbs[i] * wd.score(w)
+        }, wordDists))
+    }, wordList)
+    
+    var margTotal = sum(wordMarginals)
+    var finalProbs = map(function(p) { return p / margTotal }, wordMarginals)
+    
+    return categorical(finalProbs, wordList)
+}
+
+var model = function() {
+    var feltHearts = mem(function() { return 2 })
+    condition(feltHearts === 2)
+    
+    var goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+    })
+    
+    observe(whatKevinSays(feltHearts, goal), 'bad')
+    
+    return { goal: goal }
+}
+
+var posterior = Infer({method: 'enumerate', model: model})
+
+var q1 = marginal(posterior, function(s) { return s.goal === 'honest' ? 1 : 0 })
+var q2 = marginal(posterior, function(s) { return s.goal === 'nice' ? 1 : 0 })
+var q3 = marginal(posterior, function(s) { return s.goal === 'mean' ? 1 : 0 })
+
+display(q1)
+display(q2)
+display(q3)
+```
+
+Hmm, but `uniq`, `findIndex`, etc. might not be available in WebPPL. Also, the `.score()` method on distributions might work differently. Let me simplify significantly.
+
+Actually, looking at the examples more carefully, I think the approach should be simpler. Let me reconsider.
+
+The key insight is: Kevin felt 2 hearts. He said "bad." We want to know his goal.
+
+For feltHearts = 2:
+- An honest speaker would most naturally say
+<END_SCRATCHPAD>

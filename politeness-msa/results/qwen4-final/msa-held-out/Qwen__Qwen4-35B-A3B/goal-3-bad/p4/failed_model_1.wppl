@@ -1,0 +1,91 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp7jkyutra.wppl:98
+
+97|     // "Your painting was bad," Wendy said to Emma.
+98|     observe(wendys_speech({speaker: 'wendy', listener: 'emma'}), "bad")
+    ----^
+99|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Wendy's actual feeling about the painting on a 1-5 heart scale (1=worst, 5=best).
+    var wendys_hearts = mem(function(speaker) {
+      return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+    })
+
+    // Wendy's communicative goal when responding to Emma's question.
+    var wendys_goal = mem(function(speaker) {
+      return categorical([0.4, 0.3, 0.3], ["honest", "nice", "mean"])
+    })
+
+    // Wendy's speech depends on both her true feeling and her communicative goal.
+    // When honest, she reports truthfully using literal_meaning as the base probability.
+    // When nice, she shifts toward more positive words.
+    // When mean, she shifts toward more negative words.
+    var wendys_speech = function({speaker, listener}) {
+      var hearts = wendys_hearts(speaker)
+      var goal = wendys_goal(speaker)
+      var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+      // Compute base probabilities from literal meaning of each word for the true feeling.
+      var base_probs = map(function(word) {
+        return Math.pow(literal_meaning({word: word, hearts: hearts}), 3) + 0.01
+      }, words)
+
+      // Normalize base probabilities so they sum to 1.
+      var total_base = sum(base_probs)
+      var normalized_base = map(function(p) { return p / total_base }, base_probs)
+
+      // Goal-dependent adjustment: shift probability mass toward more positive or negative words.
+      var adjusted_probs = mapIndexed(function(i, p) {
+        if (goal == "honest") {
+          // Honest: use base probabilities directly (report true feeling).
+          return p
+        } else if (goal == "nice") {
+          // Nice: boost probability of more positive words (indices 2, 3, 4).
+          var bonus = i >= 2 ? 3.0 : (i == 1 ? 0.5 : 0.1)
+          return p * bonus
+        } else {
+          // Mean: boost probability of more negative words (indices 0, 1, 2).
+          var bonus = i <= 2 ? 3.0 : (i == 3 ? 0.5 : 0.1)
+          return p * bonus
+        }
+      }, normalized_base)
+
+      // Normalize adjusted probabilities.
+      var total_adjusted = sum(adjusted_probs)
+      var final_probs = map(function(p) { return p / total_adjusted }, adjusted_probs)
+
+      return categorical(final_probs, words)
+    }
+
+    // CONDITIONS
+    // Wendy actually felt that Emma's painting deserved 3 out of 5 hearts.
+    condition(wendys_hearts('wendy') == 3)
+    // "Your painting was bad," Wendy said to Emma.
+    observe(wendys_speech({speaker: 'wendy', listener: 'emma'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: wendys_goal('wendy') == "honest",
+      query2: wendys_goal('wendy') == "nice",
+      query3: wendys_goal('wendy') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

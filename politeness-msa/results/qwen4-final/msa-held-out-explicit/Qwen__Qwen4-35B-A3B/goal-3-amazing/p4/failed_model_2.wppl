@@ -1,0 +1,68 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpxu0_y8ti.wppl:67
+
+66|     var weights = map(function(u) { return Math.exp(2 * (u - max_u)) }, utilities)
+67|     return categorical({vs: words, ps: weights})
+    -----------^
+68|   }})
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker model applied to politeness/honesty tradeoff.
+
+// Helper: compute the utility of saying a given word under a given goal
+var word_utility = function(word, hearts, goal) {
+  var implied_hearts = literal_meaning({word: word, hearts: hearts}) * 4 + 1 // Maps [0,1] -> [1,5] heart scale
+  return goal === 'honest' ? -Math.abs(implied_hearts - hearts) :
+         goal === 'nice'   ? implied_hearts :
+                             -implied_hearts
+}
+
+// Prior over goals: equal probability for honest, nice, mean
+var goalPrior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+var model = function() {
+  // Hearts is fixed by condition below, but we declare it here so the nested Infer can reference it.
+  var hearts = mem(function() { return 3 })
+
+  // Speaker model: given hearts and a goal, choose a word via softmax over utilities
+  var speaker_said = Infer({method: 'enumerate', model: function() {
+    var goal = mem(goalPrior)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utilities = map(function(w) { return word_utility(w, hearts, goal) }, words)
+    var max_u = max(function(w) { return word_utility(w, hearts, goal) }, words)
+    var weights = map(function(u) { return Math.exp(2 * (u - max_u)) }, utilities)
+    return categorical({vs: words, ps: weights})
+  }})
+
+  // CONDITIONS
+  // Victoria actually felt that Jasmine's poem deserved 3 out of 5 hearts.
+  condition(hearts == 3)
+  // "Your poem was amazing," Victoria said to Jasmine.
+  observe(speaker_said, "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = mem(goalPrior)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

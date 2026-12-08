@@ -1,0 +1,90 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpg6nn1hth.wppl:79
+
+78| 
+79|   return categorical({vs: utterances, ps: probs})
+    ---------^
+80| }
+*/
+<START_WEBPPL_MODEL>
+// Mika's true feeling about Hailey's poem: 1 heart (worst) to 5 hearts (best).
+var mika_hearts = function(poem) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Mika's communicative goal when speaking.
+var mika_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// The five possible utterances Mika could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given a true hearts value and a goal, choose what to say.
+// For each candidate utterance, compute how well it matches the true feeling
+// via literal_meaning, then adjust by the goal: honest speakers pick the best
+// match, nice speakers upgrade (prefer more positive words), mean speakers
+// downgrade. A small floor keeps every probability strictly positive.
+var say_given = function(hearts, goal) {
+  // How much each goal shifts the communicated quality of the poem (in hearts).
+  var shift = goal == 'honest' ? 0 :
+              goal == 'nice' ? 2 :
+                               -2
+
+  // The feeling Mika effectively communicates given her goal.
+  var effective_hearts = Math.min(Math.max(hearts + shift, 1), 5)
+
+  // How well each word describes that (effective) feeling, in [0, 1].
+  var scores = map(function(word) {
+    return literal_meaning({word: word, hearts: effective_hearts})
+  }, utterances)
+
+  // Add a small floor to keep every probability strictly positive, then
+  // normalize into a proper distribution over the utterances.
+  var floored = map(function(s) { return s + 0.01 }, scores)
+  var total = sum(floored)
+  var probs = map(function(s) { return s / total }, floored)
+
+  return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+  // Mika's true feeling and goal are drawn via mem so they stay consistent.
+  var hearts = mem(function() { return mika_hearts('haileys_poem') })
+  var goal = mem(function() { return mika_goal_prior() })
+
+  // Mika chooses what to say based on her feeling and goal.
+  var mika_said_to_hailey = function() {
+    return say_given(hearts, goal)
+  }
+
+  // CONDITIONS
+  // Mika actually felt that Hailey's poem deserved 5 out of 5 hearts.
+  condition(mika_hearts('haileys_poem') == 5)
+  // "Your poem was okay," Mika said to Hailey.
+  observe(mika_said_to_hailey(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,106 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpmv4xkcl_.wppl:113
+
+112|     // "Your app was good," Colin said to Greg.
+113|     observe(colin_said(), "good")
+     ----^
+114|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Colin actually felt that Greg's app deserved some number of hearts (1=worst to 5=best).
+    var colins_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal importance: how much each communicative goal matters to Colin in this situation.
+    // Drawn as a discrete Dirichlet distribution over three levels (low=0, medium=1, high=2)
+    // for each of the three goals. Higher level means the goal more strongly influences word choice.
+    var goal_weights = mem(function() {
+        var weight_combos = [
+            [0,0,0],[0,0,1],[0,0,2],[0,1,0],[0,1,1],[0,1,2],
+            [0,2,0],[0,2,1],[0,2,2],[1,0,0],[1,0,1],[1,0,2],
+            [1,1,0],[1,1,1],[1,1,2],[1,2,0],[1,2,1],[1,2,2],
+            [2,0,0],[2,0,1],[2,0,2],[2,1,0],[2,1,1],[2,1,2],
+            [2,2,0],[2,2,1],[2,2,2]
+        ]
+        var dirichlet_probs = map(function(w) {
+            var total = sum(w)
+            return Math.exp(3 * (w[0]*Math.log(1/3) + w[1]*Math.log(1/3) + w[2]*Math.log(1/3))) *
+                   Math.pow(3, -total)
+        }, weight_combos)
+        var idx = categorical({vs: _.range(weight_combos.length), ps: dirichlet_probs})
+        return {
+            honest: weight_combos[idx][0],
+            nice:   weight_combos[idx][1],
+            mean:   weight_combos[idx][2]
+        }
+    })
+
+    // Possible utterances Colin could use
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute utilities for each utterance given hearts and goal weights.
+    // literal_meaning returns how well a word describes a feeling of a given heart level (0 to 1).
+    // Honest: wants words that accurately reflect his feeling (high lm = accurate)
+    // Nice: wants words that make Greg feel good (positive spin, so high lm)
+    // Mean: wants words that make Greg feel bad (negative spin, so low lm)
+    var computeUtilities = function(hearts, weights) {
+        return map(function(utt) {
+            var lm = literal_meaning({word: utt, hearts: hearts})
+            return weights.honest * lm + weights.nice * lm - weights.mean * (1 - lm)
+        }, utterances)
+    }
+
+    // Softmax over utilities to get probability distribution over utterances.
+    var softmax = function(utilities) {
+        var maxU = max(function(u) { return u }, utilities)
+        var expUtilities = map(function(u) { return Math.exp(u - maxU) }, utilities)
+        var total = sum(expUtilities)
+        return map(function(eu) { return eu / total }, expUtilities)
+    }
+
+    // Colin's pragmatic word choice: softmax over combined goal utilities.
+    var colin_said = function() {
+        var hearts = colins_hearts()
+        var weights = goal_weights()
+        var utilities = computeUtilities(hearts, weights)
+        var probs = softmax(utilities)
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // Which goal dominates Colin's communication (highest weight wins).
+    var colin_goal = mem(function() {
+        var weights = goal_weights()
+        return argMax(function(goal) { return weights[goal] }, ['honest', 'nice', 'mean'])
+    })
+
+    // CONDITIONS
+    // Colin actually felt that Greg's app deserved 3 out of 5 hearts.
+    condition(colins_hearts() == 3)
+    // "Your app was good," Colin said to Greg.
+    observe(colin_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: colin_goal() == "honest",
+        query2: colin_goal() == "nice",
+        query3: colin_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

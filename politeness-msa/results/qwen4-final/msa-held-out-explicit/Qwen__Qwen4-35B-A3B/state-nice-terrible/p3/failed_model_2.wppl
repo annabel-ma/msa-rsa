@@ -1,0 +1,96 @@
+/* ERROR:
+Error: The score argument is not a number.
+    at original-msa-replication/node_modules/webppl/src/header.js:103
+
+102|     if (typeof _score !== 'number' || isNaN(_score)) {
+103|       throw new Error('The score argument is not a number.');
+     ------------^
+104|     }
+
+    at /tmp/tmpsxfon89d.wppl:78
+
+77| 
+78|     factor(combined_score * 5)
+    ----^
+79|     return utterance
+*/
+<START_WEBPPL_MODEL>
+// Helper: sample goal weights (honesty, niceness, meanness) from a Dirichlet-like distribution
+var sample_goal_weights = function() {
+  // Use gamma with proper shape and scale parameters
+  var honesty_weight = gamma({shape: 2, scale: 0.25})
+  var niceness_weight = gamma({shape: 2, scale: 0.25})
+  var meanness_weight = gamma({shape: 2, scale: 0.25})
+  return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+}
+
+// Whether a person has a strong niceness drive relative to other goals
+var wanted_to_be_nice = cache(function(person) {
+  var weights = sample_goal_weights()
+  return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+})
+
+// What word a person would say given their true feeling (hearts), goal weights, and whether they are nice
+var what_person_said = function({feeling, weights, is_nice}) {
+  return Infer({method: 'enumerate', model: function() {
+    var utterance = categorical([0.2, 0.2, 0.2, 0.2, 0.2], ['terrible', 'bad', 'okay', 'good', 'amazing'])
+    var hearts_for_utterance = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+    var utterance_hearts = hearts_for_utterance[utterance]
+
+    // How well the utterance matches the true feeling (honesty component)
+    var honesty_score = literal_meaning({word: utterance, hearts: feeling})
+
+    // Niceness: prefer positive words (make Grace feel good)
+    var niceness_score = (utterance_hearts - 1) / 4
+
+    // Meanness: prefer negative words (make Grace feel bad)
+    var meanness_score = 1 - (utterance_hearts - 1) / 4
+
+    // Combine goals with weights
+    var total_weight = weights.honesty + weights.niceness + weights.meanness
+    var combined_score = (weights.honesty * honesty_score + 
+                          weights.niceness * niceness_score + 
+                          weights.meanness * meanness_score) / total_weight
+
+    factor(combined_score * 5)
+    return utterance
+  }})
+}
+
+// Wrapper for observing what Heather said
+var what_heather_said = function(person) {
+  var feeling = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+  var weights = mem(function() {
+    return sample_goal_weights()
+  })
+  var is_nice = wanted_to_be_nice(person)
+  return what_person_said({feeling: feeling, weights: weights, is_nice: is_nice})
+}
+
+// Query: Heather's actual feeling about the dance
+var heather_felt_about_dance = function(person) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+}
+
+var model = function() {
+  // CONDITIONS
+  // Heather wanted to be nice.
+  condition(wanted_to_be_nice('heather'))
+  // "Your dance was terrible," Heather said to Grace.
+  observe(what_heather_said('heather'), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's dance?
+  return {
+    query1: heather_felt_about_dance('heather')
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

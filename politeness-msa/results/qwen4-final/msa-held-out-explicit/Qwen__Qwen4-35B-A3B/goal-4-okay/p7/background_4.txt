@@ -1,0 +1,111 @@
+# score: 6.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Diana) is giving feedback to someone (Ann) about their performance. The underlying model involves several key factors:
+
+1. **True feeling**: Diana has an actual opinion about the monologue, represented as a number of hearts from 1 (terrible) to 5 (amazing). This is conditioned to be 4 in this case.
+
+2. **Speaker goals**: Each person has different priorities for their communication goals. These goals include being honest (wanting to accurately convey their true feelings), being nice (wanting to make the listener feel good), and being mean (wanting to make the listener feel bad). The importance of each goal varies by person and situation.
+
+3. **Utterance selection**: Given their true feeling and their goals, the speaker chooses what word to say. The probability of saying each word depends on how well it matches their true feeling (honesty goal), how positive/negative the word is relative to the feeling (nice goal), and how negative the word is (mean goal). Words range from "terrible" to "amazing," with "okay" being neutral/middle.
+
+The causal structure is:
+- True feeling → influences utterance choice (through honesty goal)
+- Goals → determine how much the speaker weights honesty vs. niceness vs. meanness
+- True feeling + Goals → jointly determine the utterance
+
+A literal meaning function maps each heart level to how well each word describes that feeling. The speaker then combines these literal meanings with their goals to produce a distribution over utterances.
+
+When Ann asks "How was my monologue?", she doesn't know Diana's true feelings or goals - she only hears the utterance. To infer the goals, we need to reason backwards: given that Diana felt 4 hearts (quite positive) but said "okay" (neutral), which goals would explain this discrepancy? Saying "okay" when you felt 4 hearts suggests the speaker downgraded their assessment, which could indicate a desire to be nice (but still somewhat honest) or other motivations.
+
+Key relationships:
+- diana_hearts: the true feeling (conditioned to 4)
+- diana_goal: the primary goal (honest, nice, or mean)
+- diana_said: the utterance, which depends on hearts and goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- literal_meaning_fn
+- diana_hearts
+- diana_goal
+- diana_said
+  - depends on: diana_hearts, diana_goal, literal_meaning_fn
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: get the literal meaning of a word given hearts
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var literalMeaningFn = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts});
+};
+
+var model = function() {
+    // Diana's true feeling is conditioned to 4 hearts
+    var diana_hearts_val = mem(function() { return 4; });
+    
+    // Diana's goal: honest, nice, or mean (equal prior)
+    var diana_goal_val = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+    
+    // What Diana said depends on her hearts and goal
+    var diana_said_val = mem(function() {
+        var hearts = diana_hearts_val();
+        var goal = diana_goal_val();
+        
+        // Compute probabilities for each word based on the goal
+        var logProbs = map(function(word) {
+            var lm = literalMeaningFn(word, hearts);
+            if (goal === 'honest') {
+                // Honest: say what matches your feeling
+                return Math.max(lm, 0.01);
+            } else if (goal === 'nice') {
+                // Nice: lean toward more positive words than feeling warrants
+                // Weight by how positive the word is
+                var positivity = indexOf(words, word) / (words.length - 1);
+                return Math.max(0.5 * lm + 0.5 * positivity, 0.01);
+            } else {
+                // Mean: lean toward more negative words than feeling warrants
+                var negativity = 1 - indexOf(words, word) / (words.length - 1);
+                return Math.max(0.5 * lm + 0.5 * negativity, 0.01);
+            }
+        }, words);
+        
+        // Normalize to get probabilities
+        var maxLog = max(function(x) { return x; }, logProbs);
+        var probs = map(function(lp) { return Math.exp(lp - maxLog); }, logProbs);
+        var sumProbs = sum(probs);
+        var normProbs = map(function(p) { return p / sumProbs; }, probs);
+        
+        return categorical(normProbs, words);
+    });
+    
+    // CONDITIONS
+    // Diana actually felt that Ann's monologue deserved 4 out of 5 hearts.
+    condition(diana_hearts_val() == 4);
+    // "Your monologue was okay," Diana said to Ann.
+    observe(diana_said_val(), "okay");
+    
+    // QUERIES
+    var result = {
+        query1_honest: diana_goal_val() === 'honest',
+        query2_nice: diana_goal_val() === 'nice',
+        query3_mean: diana_goal_val() === 'mean'
+    };
+    
+    return result;
+};
+
+var posterior = Infer({method: 'rejection', samples: 10000, model: model});
+
+var q1 = mean(map(function(s) { return s.query1_honest ? 1 : 0; }, sample(posterior, 1000)));
+var q2 = mean(map(function(s) { return s.query2_nice ? 1 : 0; }, sample(posterior, 1000)));
+var q3 = mean(map(function(s) { return s.query3_mean ? 1 : 0; }, sample(posterior, 1000)));
+
+console.log("Query 1 - P(honest):", q1);
+console.log("Query 2 - P(nice):", q2);
+console.log("Query 3 - P(mean):", q3);
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,82 @@
+/* ERROR:
+dist { params: { mu: 4.6, sigma: 0.8 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Colin's baking skill: how good a baker he generally is (0-1 scale)
+  var colin_baking_skill = mem(function() {
+    return uniformDraw([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])
+  })
+
+  // Greg's true feeling about the cake in hearts (1=worst to 5=best).
+  // Depends on Colin's baking skill and random taste variability.
+  var greg_hearts = mem(function() {
+    var skill = colin_baking_skill()
+    // Map skill to a mean heart level: low skill -> ~1.5, high skill -> ~4.5
+    var mean_hearts = 1 + skill * 4
+    var raw = gaussian(mean_hearts, 0.8)
+    return Math.max(1, Math.min(5, Math.round(raw)))
+  })
+
+  // Greg's communicative goal: honest, nice, or mean
+  var greg_goal = mem(function() {
+    return categorical({ps: [0.6, 0.3, 0.1], vs: ['honest', 'nice', 'mean']})
+  })
+
+  // The set of words Greg could say
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given Greg's true hearts and his goal, what word does he say?
+  // Uses literal_meaning to determine how well each word matches a given heart level.
+  // Honest: picks the word that best matches his true feeling.
+  // Nice: shifts upward (picks a more positive word than warranted).
+  // Mean: shifts downward (picks a harsher word than warranted).
+  var greg_said_dist = Infer({method: 'enumerate', model: function() {
+    var hearts = greg_hearts()
+    var goal = greg_goal()
+
+    // Determine the target heart level Greg aims to communicate
+    var target_hearts = goal === 'nice' ? Math.min(5, hearts + 2) :
+                        goal === 'mean' ? Math.max(1, hearts - 2) :
+                        hearts
+
+    // Score each utterance by how well it describes the target feeling
+    var scores = map(function(word) {
+      return literal_meaning({word: word, hearts: target_hearts})
+    }, utterances)
+
+    // Convert to probabilities with some noise (add small uniform base rate)
+    var noisy_scores = map(function(s) {
+      return Math.pow(s + 0.05, 3)
+    }, scores)
+
+    var total = sum(noisy_scores)
+    var probs = map(function(s) { return s / total }, noisy_scores)
+
+    return categorical({ps: probs, vs: utterances})
+  }})
+
+  // CONDITIONS
+  // Greg actually felt that Colin's cake deserved 1 out of 5 hearts.
+  condition(greg_hearts() == 1)
+
+  // "Your cake was bad," Greg said to Colin.
+  observe(greg_said_dist(), 'bad')
+
+  // QUERIES
+  // Query 1: Based on what Greg said, how likely do you think it is that Greg's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Greg said, how likely do you think it is that Greg's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Greg said, how likely do you think it is that Greg's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: greg_goal() == 'honest',
+    query2: greg_goal() == 'nice',
+    query3: greg_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

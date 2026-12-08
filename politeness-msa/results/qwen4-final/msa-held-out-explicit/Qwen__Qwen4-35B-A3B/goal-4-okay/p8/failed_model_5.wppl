@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmph_f9k_yh.wppl:94
+
+93|     // "Your app was okay," Colin said to Greg.
+94|     observe(colins_speech(), "okay")
+    ----^
+95|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Available words for describing an experience (1 heart = worst, 5 hearts = best)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Colin actually felt that Greg's app deserved some number of hearts (1 to 5).
+    var colins_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Colin's primary communicative goal: be honest, be nice, or be mean.
+    var colins_goal = mem(function() {
+        return categorical({ps: [0.5, 0.3, 0.2], vs: ['honest', 'nice', 'mean']})
+    })
+
+    // Colin chooses a word based on his hearts and goal.
+    // If honest, he picks a word matching his true feeling.
+    // If nice, he inflates the perceived quality (picks a more positive word).
+    // If mean, he deflates the perceived quality (picks a more negative word).
+    var colins_speech = function() {
+        var hearts = colins_hearts()
+        var goal = colins_goal()
+
+        // Adjust hearts based on goal to shift word selection
+        var effective_hearts = goal == 'nice' ? Math.min(hearts + 1.5, 5) :
+                              goal == 'mean' ? Math.max(hearts - 1.5, 1) :
+                              hearts
+
+        // Add discrete noise so Colin doesn't always pick the single best word
+        var noisy_hearts = effective_hearts + uniformDraw([-1, 0, 1])
+        // Clamp to valid range [1, 5]
+        var clamped_hearts = Math.max(1, Math.min(5, noisy_hearts))
+
+        // Compute how well each word describes the effective feeling
+        var word_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: clamped_hearts})
+        }, words)
+
+        // Add a small floor so no probability is exactly zero (categorical requires positive ps)
+        var floored_scores = map(function(s) { return s + 0.01 }, word_scores)
+
+        // Normalize scores into a probability distribution over words
+        var total = sum(floored_scores)
+        var word_probs = map(function(s) { return s / total }, floored_scores)
+
+        // Return the chosen word
+        return categorical({ps: word_probs, vs: words})
+    }
+
+    // CONDITIONS
+    // Colin actually felt that Greg's app deserved 4 out of 5 hearts.
+    condition(colins_hearts() == 4)
+    // "Your app was okay," Colin said to Greg.
+    observe(colins_speech(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: colins_goal() == 'honest',
+        query2: colins_goal() == 'nice',
+        query3: colins_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

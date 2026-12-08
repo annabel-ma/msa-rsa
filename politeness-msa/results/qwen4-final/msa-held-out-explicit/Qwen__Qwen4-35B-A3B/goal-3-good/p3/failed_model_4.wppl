@@ -1,0 +1,82 @@
+/* ERROR:
+dist { params: { a: 0.01, b: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Model: Ann gives feedback on Diana's cookie, balancing honesty, niceness, and meanness.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible words Ann could use to describe the quality of something.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Hearts (actual feeling): how many hearts this person felt something deserved (1-5 scale).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each goal (honest, nice, mean) matters to this person in this situation.
+    // Drawn as three independent uniforms normalized to sum to 1, giving a valid probability vector.
+    var goal_weights = mem(function() {
+        var raw = mapN(function(x) { return uniform(0.01, 1.0) }, 3)
+        var total = sum(raw)
+        return map(function(w) { return w / total }, raw)
+    })
+
+    // Active goal: the dominant goal driving word choice, determined by which weight is highest.
+    var active_goal = mem(function() {
+        var weights = goal_weights()
+        var goals = ['honest', 'nice', 'mean']
+        return argMax(function(i) { return weights[i] }, goals)
+    })
+
+    // Word choice given hearts and active goal:
+    // - Honest: pick the word whose literal meaning best matches the true hearts.
+    // - Nice: inflate perceived hearts toward 4-5 (flatter the creator).
+    // - Mean: deflate perceived hearts toward 1-2 (insult the creator).
+    var word_from_hearts = function({hearts: h, goal}) {
+        var inflated_hearts = Math.min(h + 2, 5)
+        var deflated_hearts = Math.max(h - 2, 1)
+        var perceived_hearts = goal == 'honest' ? h :
+                               goal == 'nice' ? inflated_hearts :
+                                                deflated_hearts
+        var scores = map(function(word) {
+            return literal_meaning({word: word, hearts: perceived_hearts})
+        }, words)
+        return categorical({vs: words, ps: scores})
+    }
+
+    // Pragmatic speaker: Ann chooses a word weighted by her goal weights.
+    // She picks a goal proportional to its weight, then selects a word based on that goal's perceived hearts.
+    var speaker_said = function({speaker, hearts: h}) {
+        return Infer({method: 'enumerate', model: function() {
+            var weights = goal_weights()
+            var goals = ['honest', 'nice', 'mean']
+            var goal = categorical({vs: goals, ps: weights})
+            var word_dist = word_from_hearts({hearts: h, goal: goal})
+            var word = sample(word_dist)
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Ann actually felt that Diana's cookie deserved 3 out of 5 hearts.
+    condition(hearts('ann') == 3)
+    // "Your cookie was good," Ann said to Diana.
+    observe(speaker_said({speaker: 'ann', hearts: 3}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: active_goal() == 'honest',
+        query2: active_goal() == 'nice',
+        query3: active_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

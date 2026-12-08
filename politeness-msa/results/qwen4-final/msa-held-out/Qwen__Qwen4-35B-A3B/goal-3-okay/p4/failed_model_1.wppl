@@ -1,0 +1,100 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpsrii8qwc.wppl:105
+
+104|   // Chris actually felt that Sean's review deserved 3 out of 5 hearts.
+105|   condition(chris_hearts == 3)
+     --^
+106|   // "Your review was okay," Chris said to Sean.
+*/
+<START_WEBPPL_MODEL>
+// Chris's goal in communicating: honest, nice, or mean.
+var goals = ["honest", "nice", "mean"]
+
+// Prior over goals (uniform before evidence).
+var goalPrior = function() {
+  return uniformDraw(goals)
+}
+
+// Chris's actual feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// The set of words Chris could use.
+var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// How well each word describes a given number of hearts (0-1 scale), using literal_meaning.
+var wordFit = function(hearts, word) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Given Chris's true feeling and goal, compute the distribution over what Chris says.
+// Under "honest": Chris picks the word that best matches their true feeling, with some noise.
+// Under "nice": Chris shifts probability toward more positive words.
+// Under "mean": Chris shifts probability toward more negative words.
+var chrisSaysDistribution = function(hearts, goal) {
+  // Base fit: how literally appropriate each word is for the true feeling.
+  var baseFits = map(function(w) { return wordFit(hearts, w) }, utterances)
+
+  // Directional bias depending on goal.
+  // For "nice", add bonus to more positive words; for "mean", add bonus to more negative words.
+  // Word indices: terrible=0, bad=1, okay=2, good=3, amazing=4
+  var niceBias = [0, 0, 0, 0.15, 0.3]   // shift toward positive words
+  var meanBias = [0.3, 0.15, 0, 0, 0]    // shift toward negative words
+  var honestBias = [0, 0, 0, 0, 0]       // no directional shift
+
+  var bias = goal === "nice" ? niceBias : goal === "mean" ? meanBias : honestBias
+
+  // Combine base fit with bias. Use a temperature-like scaling so probabilities are reasonable.
+  // We exponentiate fits to get likelihoods, then multiply by goal-dependent weights.
+  var rawWeights = mapIndexed(function(i, fit) {
+    // Scale the fit into a multiplicative weight; add a small floor so nothing is exactly zero.
+    var fitWeight = Math.exp(fit * 5) + 0.01
+    // Add the bias as an additive boost.
+    return fitWeight + bias[i]
+  }, baseFits)
+
+  // Normalize to get a proper distribution.
+  var total = sum(rawWeights)
+  var ps = map(function(w) { return w / total }, rawWeights)
+
+  return categorical({vs: utterances, ps: ps})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Chris's goal is drawn first, before they choose what to say.
+  var chris_goal = mem(goalPrior())
+
+  // Chris's actual feeling about the review (1-5 hearts).
+  var chris_hearts = mem(heartsPrior())
+
+  // CONDITIONS
+  // Chris actually felt that Sean's review deserved 3 out of 5 hearts.
+  condition(chris_hearts == 3)
+  // "Your review was okay," Chris said to Sean.
+  observe(chrisSaysDistribution(chris_hearts, chris_goal), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: chris_goal == "honest",
+    query2: chris_goal == "nice",
+    query3: chris_goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,108 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Molly's true feeling about the cake on a scale of 1 heart (worst) to 5 hearts (best).
+var molly_hearts = mem(function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+});
+
+// Molly's dominant communicative goal. Each goal has equal prior probability.
+var molly_goal = mem(function() {
+  return categorical({ps: [1/3, 1/3, 1/3], vs: ['nice', 'honest', 'mean']});
+});
+
+// The word Molly says, chosen pragmatically based on her true feeling (hearts) and her goal.
+// She balances honesty (matching words to true feeling via literal_meaning) with niceness or meanness.
+var molly_said = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+  // How strongly each goal matters to Molly in this situation.
+  var honesty_weight = exponential(1);
+  var niceness_weight = goal === 'nice' ? exponential(0.5) : exponential(3);
+  var meanness_weight = goal === 'mean' ? exponential(0.5) : exponential(3);
+
+  // Use Infer with enumerate to sample from a softmax-like distribution over words.
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words);
+
+    // Honesty component: how literally accurate is this word for her true feeling? (0 to 1)
+    var accuracy = literal_meaning({word: word, hearts: hearts});
+
+    // Niceness component: does this word make Kara feel good?
+    // Positive words (good=4, amazing=5) make the recipient feel better; negative words make them feel worse.
+    var positivity = literal_meaning({word: word, hearts: 5});
+
+    // Meanness component: does this word make Kara feel bad?
+    var negativity = literal_meaning({word: word, hearts: 1});
+
+    // Combined utility: weighted sum of all three goals
+    var utility = honesty_weight * accuracy + niceness_weight * positivity + meanness_weight * negativity;
+
+    factor(utility);
+    return word;
+  }});
+};
+
+var model = function() {
+  // Draw latent variables
+  var hearts = molly_hearts();
+  var goal = molly_goal();
+
+  // CONDITIONS
+  // Molly wanted to be nice.
+  condition(goal === 'nice');
+  // "Your cake was good," Molly said to Kara.
+  observe(molly_said(hearts, goal), 'good');
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Molly actually felt about Kara's cake?
+  return {
+    query1: hearts
+  };
+};
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

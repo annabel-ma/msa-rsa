@@ -1,0 +1,106 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 120: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseExpressionStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2080:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2495:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4923,
+  lineNumber: 120,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Tom's utterance about Bill's cake, with goal-dependent communication
+
+var wordOptions = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Compute how well each word literally matches a given heart level.
+var literalMeanings = function(hearts) {
+    return map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+    }, wordOptions)
+}
+
+// Speaker: Tom chooses a word based on his goal and true feeling (hearts).
+// Returns a distribution over words.
+// - Honest: says the word proportional to how literally well each word matches
+// - Nice: shifts toward positive words regardless of true feeling
+// - Mean: shifts toward negative words regardless of true feeling
+var speaker = function(goal, hearts) {
+    return Infer({method: 'enumerate', model: function() {
+        var lm = literalMeanings(hearts)
+
+        if (goal === 'honest') {
+            // Proportional to how literally well each word matches
+            var probs = map(function(lmVal) { return lmVal + 0.01 }, lm)
+            var total = sum(probs)
+            var normalizedProbs = map(function(p) { return p / total }, probs)
+            return categorical({vs: wordOptions, ps: normalizedProbs})
+        } else if (goal === 'nice') {
+            // Shifts toward positive words: weight by position in list (later = more positive)
+            var positivityWeights = [0.05, 0.15, 0.3, 0.7, 0.95]
+            var combined = mapIndexed(function(i, lmVal) {
+                return Math.pow(lmVal + 0.01, 0.3) * positivityWeights[i]
+            }, lm)
+            var total = sum(combined)
+            var normalizedProbs = map(function(c) { return c / total }, combined)
+            return categorical({vs: wordOptions, ps: normalizedProbs})
+        } else {
+            // Mean: shifts toward negative words: weight by inverse position
+            var negativityWeights = [0.95, 0.7, 0.3, 0.15, 0.05]
+            var combined = mapIndexed(function(i, lmVal) {
+                return Math.pow(lmVal + 0.01, 0.3) * negativityWeights[i]
+            }, lm)
+            var total = sum(combined)
+            var normalizedProbs = map(function(c) { return c / total }, combined)
+            return categorical({vs: wordOptions, ps: normalizedProbs})
+        }
+    }})
+}
+
+var model = function() {
+    // Tom's true feeling about the cake: 1 heart (worst) to 5 hearts (best)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Tom's communicative goal: honest, nice, or mean (equally likely a priori)
+    var goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // CONDITIONS
+    // Tom actually felt that Bill's cake deserved 4 out of 5 hearts.
+    condition(hearts('hearts') == 4)
+
+    // "Your cake was terrible," Tom said to Bill.
+    observe(speaker(goal('goal'), hearts('hearts')), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Tom said, how likely do you think it is that Tom's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Tom said, how likely do you think it is that Tom's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Tom said, how likely do you think it is that Tom's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal('goal') == 'honest',
+        query2: goal('goal') == 'nice',
+        query3: goal('goal') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key fix:** The `speaker` function now wraps its logic in `Infer({method: 'enumerate', model: ...})`, which returns a proper distribution object. This allows `observe()` to call `.score("terrible")` on it successfully. The rest of the model structure remains the same — `hearts` is conditioned on being 4, `goal` is sampled uniformly from three options, and the speaker's word distribution depends on both the goal and the true heart rating via `literal_meaning`.
+<END_WEBPPL_MODEL>

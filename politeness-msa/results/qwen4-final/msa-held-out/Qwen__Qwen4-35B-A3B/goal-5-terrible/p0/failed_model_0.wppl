@@ -1,0 +1,84 @@
+/* ERROR:
+ReferenceError: hearts is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmptsd0f5do.wppl:105
+
+104| 
+105| var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+     ----------------------^
+106| var __msa_support = __msa_posterior.support();
+*/
+<START_WEBPPL_MODEL>
+// Prior over goals: most people tend toward being nice or honest when asked directly for feedback.
+var goalPrior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+}
+
+// Given a goal and true feeling (1-5 hearts), choose an utterance.
+// Uses literal_meaning to map words to feelings, with goal-dependent weighting and noise.
+var speaker_utterance = function(hearts_val, goal) {
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // How well each word literally describes a feeling of hearts_val hearts (returns 0-1).
+    var lm = map(function(u) { return literal_meaning({word: u, hearts: hearts_val}) }, utterances)
+
+    if (goal === 'honest') {
+        // Honest speaker says what matches their true feeling, with some noise.
+        var scores = map(function(x) { return x + 0.1 }, lm)
+    } else if (goal === 'nice') {
+        // Nice speaker tends to say positive things regardless of true feeling.
+        var scores = mapIndexed(function(i, x) {
+            return i >= 3 ? x + 0.5 : x * 0.1
+        }, lm)
+    } else {
+        // Mean speaker tends to say negative things regardless of true feeling.
+        var scores = mapIndexed(function(i, x) {
+            return i <= 1 ? x + 0.5 : x * 0.1
+        }, lm)
+    }
+
+    // Normalize to probabilities and sample.
+    var total = sum(scores)
+    var probs = map(function(x) { return Math.max(x / total, 0.01) }, scores)
+    var prob_sum = sum(probs)
+    var normalized_probs = map(function(x) { return x / prob_sum }, probs)
+    return categorical({ps: normalized_probs, vs: utterances})
+}
+
+var model = function() {
+    // Emma's true feeling about the song on a scale from 1 heart (worst) to 5 hearts (best).
+    var emma_hearts = mem(function(name) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Emma's communicative goal before speaking.
+    var goal = mem(function() {
+        return goalPrior()
+    })
+
+    // CONDITIONS
+    // Emma actually felt that Wendy's song deserved 5 out of 5 hearts.
+    condition(hearts('emma') == 5)
+    // "Your song was terrible," Emma said to Wendy.
+    observe(speaker_utterance(), 'terrible')
+
+    // QUERIES
+    // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

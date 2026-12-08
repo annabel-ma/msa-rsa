@@ -1,0 +1,81 @@
+/* ERROR:
+dist { params: { mu: 0, sigma: 0.15 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    
+    // Ann's actual feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Ann's communicative goal: how much she prioritizes being honest, nice, or mean.
+    // Each goal type has some prior probability reflecting that different people prioritize
+    // different communication goals in different situations.
+    var goal = mem(function(person) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+    })
+
+    // Given Ann's hearts and her goal, she chooses an utterance through a noisy pragmatic process.
+    // The literal meaning of each word describes how well it matches a given number of hearts.
+    // An honest speaker weights literal accuracy most heavily.
+    // A nice speaker shifts toward more positive words than their true feeling warrants.
+    // A mean speaker shifts toward more negative words than their true feeling warrants.
+    // Some noise is included since real communication is imperfect.
+    var ann_said = mem(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var h = hearts('ann')
+            var g = goal('ann')
+            var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            
+            // Compute a score for each utterance based on how well it fits the speaker's goal
+            var scores = map(function(utt) {
+                var lm = literal_meaning({word: utt, hearts: h})
+                
+                if (g === 'honest') {
+                    // Honest speakers primarily select the word whose literal meaning best matches hearts
+                    return lm + gaussian(0, 0.15)
+                } else if (g === 'nice') {
+                    // Nice speakers boost scores for positive words beyond what literal meaning suggests
+                    var positivity = _.indexOf(utterances, utt) / 4  // 0 for terrible, 1 for amazing
+                    return lm + 0.3 * positivity + gaussian(0, 0.15)
+                } else {
+                    // Mean speakers boost scores for negative words beyond what literal meaning suggests
+                    var negativity = 1 - _.indexOf(utterances, utt) / 4  // 1 for terrible, 0 for amazing
+                    return lm + 0.3 * negativity + gaussian(0, 0.15)
+                }
+            }, utterances)
+            
+            // Convert scores to probabilities via softmax
+            var maxScore = max(function(x) {return x}, scores)
+            var expScores = map(function(s) {return Math.exp(s - maxScore)}, scores)
+            var totalExp = sum(expScores)
+            var probs = map(function(e) {return e / totalExp}, expScores)
+            
+            var chosen = categorical({vs: utterances, ps: probs})
+            return chosen
+        }})
+    })
+
+    // CONDITIONS
+    // Ann actually felt that Diana's solo deserved 5 out of 5 hearts.
+    condition(hearts('ann') == 5)
+    // "Your solo was good," Ann said to Diana.
+    observe(ann_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal('ann') == 'honest',
+        query2: goal('ann') == 'nice',
+        query3: goal('ann') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

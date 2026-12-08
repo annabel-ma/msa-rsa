@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp4u1cjj85.wppl:99
+
+ 98|     // "Your presentation was good," Kelly said to Justine.
+ 99|     observe(kelly_said(), "good")
+     ----^
+100|
+*/
+<START_WEBPPL_MODEL>
+// Given a goal and true hearts, compute the probability of saying each word (index 0-4).
+// An honest speaker mostly says the true word with some noise.
+// A nice speaker biases toward more positive words.
+// A mean speaker biases toward more negative words.
+var utterance_probs = function(goal, hearts) {
+    var true_idx = hearts - 1 // 0-indexed position of the true feeling
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Build raw probabilities for each word index using mapIndexed
+    var raw_probs = mapIndexed(function(i, w) {
+        if (goal == 'honest') {
+            // Mostly says the true word, with some noise in either direction
+            var dist = Math.abs(i - true_idx)
+            return dist == 0 ? 0.7 : (dist == 1 ? 0.15 : 0.05)
+        } else if (goal == 'nice') {
+            // Biases toward more positive words (higher index)
+            var shift = i - true_idx // positive means saying something better than felt
+            return shift >= 0 ? 0.3 + 0.1 * shift : 0.05
+        } else { // mean
+            // Biases toward more negative words (lower index)
+            var shift = true_idx - i // positive means saying something worse than felt
+            return shift >= 0 ? 0.3 + 0.1 * shift : 0.05
+        }
+    }, words)
+
+    // Normalize to ensure valid probability distribution
+    var total = sum(raw_probs)
+    return map(function(p) { return p / total }, raw_probs)
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Kelly's true feeling about the presentation on a scale from 1 heart (worst) to 5 hearts (best).
+    var kelly_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kelly's communicative goal when answering Justine's question.
+    // Most people default to being somewhat honest or nice rather than mean.
+    var kelly_goal = mem(function() {
+        return categorical([0.5, 0.35, 0.15], ['honest', 'nice', 'mean'])
+    })
+
+    // What Kelly could say to Justine, given her true feeling and goal.
+    // Returns the DISTRIBUTION over possible words so that observe() works correctly.
+    var kelly_said = mem(function() {
+        var hearts = kelly_hearts('kelly')
+        var goal = kelly_goal()
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var probs = utterance_probs(goal, hearts)
+        return categorical(probs, words)
+    })
+
+    // CONDITIONS
+    // Kelly actually felt that Justine's presentation deserved 3 out of 5 hearts.
+    condition(kelly_hearts('kelly') == 3)
+
+    // "Your presentation was good," Kelly said to Justine.
+    observe(kelly_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = kelly_goal()
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

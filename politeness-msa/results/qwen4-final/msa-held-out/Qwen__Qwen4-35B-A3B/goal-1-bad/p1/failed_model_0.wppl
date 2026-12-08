@@ -1,0 +1,113 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpppmknckj.wppl:119
+
+118|   // "Your painting was bad," Grace said to Heather.
+119|   observe(grace_said_to_heather({painter: 'heather', listener: 'grace'}), "bad")
+     --^
+120|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Grace's true feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over 1–5.
+    var grace_hearts = mem(function({who}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Grace's communicative goal: "honest" (tell the truth), "nice" (protect feelings), or "mean" (hurt feelings).
+    // Prior is roughly equal across the three goals.
+    var grace_goal = mem(function({who}) {
+      return categorical({vs: ["honest", "nice", "mean"], ps: [0.4, 0.35, 0.25]})
+    })
+
+    // The set of possible utterances and their corresponding heart levels for literal_meaning lookup.
+    var words = ["terrible", "bad", "okay", "good", "amazing"]
+    var word_heart_levels = {"terrible": 1, "bad": 2, "okay": 3, "good": 4, "amazing": 5}
+
+    // Given Grace's true hearts and her communicative goal, returns a distribution over the five words.
+    // Uses literal_meaning to get how well each word matches the true feeling, then modulates by goal:
+    //   - honest: pick proportional to literal meaning match
+    //   - nice: shift toward positive words (blend literal match with a positive bias)
+    //   - mean: shift toward negative words (blend literal match with a negative bias)
+    var word_distribution = function({hearts, goal}) {
+      // Compute the literal meaning score for each word given the true hearts.
+      var literal_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+      }, words)
+
+      // Modulate scores based on goal.
+      var modulation_strength = 0.6  // How strongly the goal biases word choice (0=purely literal, 1=purely goal-driven).
+
+      if (goal === "honest") {
+        // Honest speakers mostly follow the literal meaning; small noise floor so every word has some chance.
+        var noisy_scores = map(function(s) { return Math.max(s, 0.01) }, literal_scores)
+        return categorical({vs: words, ps: noisy_scores})
+      } else if (goal === "nice") {
+        // Nice speakers blend literal meaning with a bias toward positive words.
+        // Positive bias: higher weight for good/amazing, lower for terrible/bad.
+        var nice_bias = map(function(word) {
+          var level = word_heart_levels[word]
+          // Bias toward higher-rated words: linear ramp from 0.1 (terrible) to 1.0 (amazing).
+          return 0.1 + 0.9 * ((level - 1) / 4)
+        }, words)
+        var blended_scores = mapIndexed(function(i, s) {
+          return (1 - modulation_strength) * s + modulation_strength * nice_bias[i]
+        }, literal_scores)
+        // Ensure no zero probabilities.
+        var safe_scores = map(function(s) { return Math.max(s, 0.001) }, blended_scores)
+        return categorical({vs: words, ps: safe_scores})
+      } else {
+        // Mean speakers blend literal meaning with a bias toward negative words.
+        // Negative bias: higher weight for terrible/bad, lower for good/amazing.
+        var mean_bias = map(function(word) {
+          var level = word_heart_levels[word]
+          // Bias toward lower-rated words: linear ramp from 1.0 (terrible) to 0.1 (amazing).
+          return 1.0 - 0.9 * ((level - 1) / 4)
+        }, words)
+        var blended_scores = mapIndexed(function(i, s) {
+          return (1 - modulation_strength) * s + modulation_strength * mean_bias[i]
+        }, literal_scores)
+        var safe_scores = map(function(s) { return Math.max(s, 0.001) }, blended_scores)
+        return categorical({vs: words, ps: safe_scores})
+      }
+    }
+
+    // Returns the distribution over what Grace says to Heather, determined by her sampled hearts and goal.
+    var grace_said_to_heather = function({painter, listener}) {
+      var hearts = grace_hearts({who: listener})
+      var goal = grace_goal({who: listener})
+      return word_distribution({hearts: hearts, goal: goal})
+    }
+
+  // CONDITIONS
+  // Grace actually felt that Heather's painting deserved 1 out of 5 hearts.
+  condition(grace_hearts('grace') == 1)
+  // "Your painting was bad," Grace said to Heather.
+  observe(grace_said_to_heather({painter: 'heather', listener: 'grace'}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = grace_goal({who: 'grace'})
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

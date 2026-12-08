@@ -1,0 +1,93 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 107: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4037,
+  lineNumber: 107,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Review quality is a latent variable representing how good Sarah's review was.
+    // We model it as uniformly distributed since we have no prior information about it.
+    var review_quality = mem(function() {
+        return uniform(0, 1);
+    });
+
+    // Lucy's true feeling about the review, on a scale from 1 heart (terrible) to 5 hearts (amazing).
+    // Depends on review quality: better reviews tend to earn more hearts.
+    // Individual variation is captured by adding noise around the expected hearts level.
+    var lucy_hearts = mem(function() {
+        var rq = review_quality();
+        // Expected hearts increases with review quality: from ~1.5 (poor review) to ~4.5 (great review)
+        var expected_hearts = 1 + 3 * rq;
+        // Add individual variation (different readers react differently to the same review)
+        var noisy_hearts = gaussian(expected_hearts, 0.7);
+        // Clamp to valid range [1, 5]
+        return Math.max(1, Math.min(5, noisy_hearts));
+    });
+
+    // Lucy's honesty disposition: how faithfully she expresses her true feelings.
+    // Higher values mean she picks words that more closely match her true hearts.
+    var lucy_honesty = mem(function() {
+        return beta({a: 5, b: 1}); // Prior centered around high honesty (~0.83)
+    });
+
+    // The set of words Lucy could use to describe the review.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+    // Helper to safely compute log of literal_meaning score, avoiding log(0), NaN, and undefined.
+    var safe_log_score = function(word, hearts) {
+        var raw = literal_meaning({word: word, hearts: hearts});
+        if (_.isNumber(raw) && !_.isNaN(raw) && raw > 0) {
+            return Math.log(raw);
+        } else {
+            return -20; // Very low log-probability for invalid or zero scores
+        }
+    };
+
+    // Lucy's utterance: she chooses a word based on her true hearts and honesty.
+    // For each candidate word, we compute how well it matches her true feeling
+    // using literal_meaning, then weight by her honesty level to pick the word.
+    var lucy_said = mem(function() {
+        var hearts = lucy_hearts();
+        var honesty = lucy_honesty();
+        var word = uniformDraw(words);
+        var score = safe_log_score(word, hearts);
+        factor(10 * honesty * score);
+        return word;
+    });
+
+    // CONDITIONS
+    // Lucy wanted to be honest.
+    condition(lucy_honesty() > 0.5);
+    // "Your review was amazing," Lucy said to Sarah.
+    observe(lucy_said(), "amazing");
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Lucy actually felt about Sarah's review?
+    return {
+        query1: lucy_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+The key fix is in `safe_log_score`: instead of just checking `_.isNaN`, I now explicitly verify that `raw` is a number (`_.isNumber(raw)`), not NaN, and positive before taking its log. If any of those checks fail (e.g., `literal_meaning` returned `undefined` or `null`), we fall back to `-20` — a very low but valid numeric log-score. This ensures `factor()` always receives a proper number argument.
+<END_WEBPPL_MODEL>

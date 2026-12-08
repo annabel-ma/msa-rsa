@@ -1,0 +1,90 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible words Zack could use to describe the dance.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Zack's actual feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: uniform over the five levels since we have no prior information about the performance quality.
+    var actual_feeling_hearts = mem(function(speaker) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+    })
+
+    // Goal weights determine how much each goal influences word choice.
+    // Honesty weight: most people generally want to be somewhat honest.
+    var honesty_weight = mem(function(speaker) {
+        return categorical({vs: [0.2, 0.5, 0.8], ps: [0.3, 0.4, 0.3]})
+    })
+
+    // Niceness weight: varies widely; some people are very nice, others not at all.
+    var niceness_weight = mem(function(speaker) {
+        return categorical({vs: [0.1, 0.4, 0.7], ps: [0.3, 0.4, 0.3]})
+    })
+
+    // Meanness weight: most people don't want to be mean, but some do.
+    var meanness_weight = mem(function(speaker) {
+        return categorical({vs: [0.05, 0.2, 0.6], ps: [0.5, 0.3, 0.2]})
+    })
+
+    // Whether a person wanted to be mean: operationalized as their meanness weight being
+    // relatively high compared to their other goals.
+    var wanted_to_be_mean = function(speaker) {
+        var mw = meanness_weight(speaker)
+        var nw = niceness_weight(speaker)
+        var hw = honesty_weight(speaker)
+        // Wanting to be mean means the meanness drive is strong relative to other goals.
+        return mw > nw && mw > hw && mw >= 0.5
+    }
+
+    // The "nice" target: what a nice speaker would want the listener to feel.
+    var nice_target_hearts = 5
+
+    // The "mean" target: what a mean speaker would want the listener to feel.
+    var mean_target_hearts = 1
+
+    // Pragmatic speaker model: Zack chooses a word by balancing three goals.
+    // - Honesty: choose a word whose literal meaning matches the actual feeling.
+    // - Niceness: choose a word that makes the person feel good (aim for high hearts).
+    // - Meanness: choose a word that makes the person feel bad (aim for low hearts).
+    var speaker_said = function({speaker, hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = categorical({vs: words, ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+
+            // Honesty component: how well this word literally describes the actual feeling.
+            var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+            // Niceness component: how much saying this word makes the listener feel good.
+            var niceness_score = literal_meaning({word: word, hearts: nice_target_hearts})
+
+            // Meanness component: how much saying this word makes the listener feel bad.
+            var meanness_score = literal_meaning({word: word, hearts: mean_target_hearts})
+
+            // Combined utility: weighted sum of the three goals.
+            var hw = honesty_weight(speaker)
+            var nw = niceness_weight(speaker)
+            var mw = meanness_weight(speaker)
+
+            var utility = hw * honesty_score + nw * niceness_score + mw * meanness_score
+
+            factor(utility)
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Zack wanted to be mean.
+    condition(wanted_to_be_mean('zack'))
+    // "Your dance was bad," Zack said to Steven.
+    observe(speaker_said({speaker: 'zack', hearts: 2}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Zack actually felt about Steven's dance?
+    return {
+        query1: actual_feeling_hearts('zack')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

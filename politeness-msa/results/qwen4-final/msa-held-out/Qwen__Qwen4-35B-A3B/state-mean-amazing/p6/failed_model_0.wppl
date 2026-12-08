@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: _result18.score is not a function
+    at /tmp/tmpwr1yav0e.wppl:75
+
+74|     var word = categorical({vs: words, ps: probs})
+75|     factor(literal_meaning({word: word, hearts: hearts}).score(hearts))
+    ---------------------------------------------------------^
+76|     return word
+*/
+<START_WEBPPL_MODEL>
+
+// Prior over Kelly's true hearts about the presentation (1=worst to 5=best), uniform before any evidence.
+var kelly_hearts_prior = function() {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+}
+
+// Prior over Kelly's social intention: mean or not mean, equally likely before conditioning.
+var kelly_intention_prior = function() {
+  return categorical({vs: ['mean', 'not_mean'], ps: [0.5, 0.5]})
+}
+
+// Probability of each word given Kelly's true hearts and her social intention.
+// Words are ordered: terrible(1), bad(2), okay(3), good(4), amazing(5).
+// A cooperative speaker maps honestly using literal_meaning.
+// A mean speaker inverts the mapping, giving high probability to opposite-valence words (sarcasm).
+var literal_word_prob = function(hearts, intention) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var heart_values = [1, 2, 3, 4, 5]
+  var probs = map(function(word) {
+    return intention == 'not_mean'
+      ? literal_meaning({word: word, hearts: hearts})
+      : literal_meaning({word: word, hearts: 6 - hearts})
+  }, words)
+  // Normalize to ensure valid probability distribution
+  var total = sum(probs)
+  return map(function(p) { return p / total }, probs)
+}
+
+// Distribution over what Kelly would say to Justine, given her true hearts and social intention.
+var kelly_said_to_justine = function(intention) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = kelly_hearts_prior()
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var probs = literal_word_prob(hearts, intention)
+    var word = categorical({vs: words, ps: probs})
+    factor(literal_meaning({word: word, hearts: hearts}).score(hearts))
+    return word
+  }})
+}
+
+// Whether Kelly wanted to be mean (used for conditioning).
+var wanted_to_be_mean = function(person) {
+  return person == 'kelly' && kelly_intention_prior() == 'mean'
+}
+
+// Kelly's actual hearts about the presentation, inferred by a pragmatic listener
+// who reasons about both Kelly's possible intentions and true feelings.
+var kellys_hearts_about_presentation = function() {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = kelly_hearts_prior()
+    var intention = kelly_intention_prior()
+    observe(kelly_said_to_justine(intention), 'amazing')
+    return hearts
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Kelly wanted to be mean.
+  condition(wanted_to_be_mean('kelly'))
+  // "Your presentation was amazing," Kelly said to Justine.
+  observe(kelly_said_to_justine('mean'), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt about Justine's presentation?
+  return {
+    query1: kellys_hearts_about_presentation()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

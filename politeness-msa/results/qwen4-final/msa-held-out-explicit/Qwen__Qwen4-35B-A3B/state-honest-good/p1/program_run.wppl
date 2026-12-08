@@ -1,0 +1,147 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model of Steven's communication about Zack's song
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Steven's actual feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var feelingPrior = function() {
+        categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    }
+
+    var actual_feeling = mem(function({person}) {
+        return feelingPrior()
+    })
+
+    // Goal weights for honesty, niceness, and meanness. Each drawn from a Gaussian centered at 0.5.
+    var goalWeightPrior = function() {
+        return {
+            honesty: gaussian(0.5, 0.25),
+            niceness: gaussian(0.5, 0.25),
+            meanness: gaussian(0.5, 0.25)
+        }
+    }
+
+    var goal_weights = mem(function({person}) {
+        return goalWeightPrior()
+    })
+
+    // The five possible utterances and their "valence" (how positive they are).
+    // Valence ranges from -2 (terrible) to +2 (amazing).
+    var utteranceValences = {
+        terrible: -2,
+        bad: -1,
+        okay: 0,
+        good: 1,
+        amazing: 2
+    }
+
+    var utteranceList = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute the probability distribution over each utterance given Steven's actual feeling and goal weights.
+    // Uses literal_meaning for the honesty component, and valence for niceness/meanness.
+    // Returns an Infer distribution so that .score() works on it.
+    var utterance_distribution = function({hearts, weights}) {
+        return Infer({method: 'enumerate', model: function() {
+            var utt = uniformDraw(utteranceList)
+            var valence = utteranceValences[utt]
+
+            // Honesty component: how well does this word match the true feeling?
+            // literal_meaning returns 0-1 for how well the word describes that feeling level.
+            var honestyScore = literal_meaning({word: utt, hearts: hearts})
+
+            // Niceness component: how much would saying this word make Zack feel good?
+            // Positive valence words increase niceness satisfaction.
+            var nicenessScore = Math.max(0, valence + 1) / 4  // maps [-1..2] -> [0..0.75]
+
+            // Meanness component: how much would saying this word make Zack feel bad?
+            // Negative valence words increase meanness satisfaction.
+            var meannessScore = Math.max(0, -(valence - 1)) / 4  // maps [-2..1] -> [0..0.75]
+
+            // Combined utility weighted by goal importance
+            var totalHonesty = weights.honesty
+            var totalNiceness = weights.niceness
+            var totalMeanness = weights.meanness
+            var totalWeight = totalHonesty + totalNiceness + totalMeanness
+
+            var utility = (totalHonesty * honestyScore + totalNiceness * nicenessScore + totalMeanness * meannessScore) / totalWeight
+
+            // Convert utility to log-probability via softmax with temperature
+            var temperature = 0.5
+            factor(utility / temperature)
+
+            return utt
+        }})
+    }
+
+    // What Steven actually said, drawn from the utterance distribution.
+    var what_said = function({person, hearts}) {
+        var weights = goal_weights({person: person})
+        return utterance_distribution({hearts: hearts, weights: weights})
+    }
+
+    // Whether Steven wanted to be honest: his honesty weight is high relative to others.
+    var wanted_to_be_honest = function(person) {
+        var weights = goal_weights({person: person})
+        return weights.honesty > weights.niceness && weights.honesty > weights.meanness
+    }
+
+    // CONDITIONS
+    // Steven wanted to be honest.
+    condition(wanted_to_be_honest('steven'))
+    // "Your song was good," Steven said to Zack.
+    observe(what_said({person: 'steven', hearts: actual_feeling({person: 'steven'})}), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's song?
+    return {
+        query1: actual_feeling({person: 'steven'})
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

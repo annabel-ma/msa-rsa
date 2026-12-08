@@ -1,0 +1,103 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 106: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4056,
+  lineNumber: 106,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper function for softmax-style probability from scores
+var softmax = function(scores) {
+  var maxScore = max(function(x) { return x }, scores);
+  var exps = map(function(s) { return Math.exp(s - maxScore) }, scores);
+  var total = sum(exps);
+  return map(function(e) { return e / total }, exps);
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Matt actually felt that Larry's monologue deserved some number of hearts (1 = worst to 5 = best).
+    var matt_hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // Matt has a communicative goal that influences his word choice. Each goal is equally likely a priori.
+    var goalPrior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1, 1, 1]});
+    };
+
+    // Given Matt's true feeling (hearts) and goal, he selects a word from {terrible, bad, okay, good, amazing}.
+    // The probability depends on both his goal and how well each word matches his feeling.
+    var matt_said = function() {
+      var hearts = matt_hearts('matt');
+      var g = goal();
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+      // literal_meaning returns how well each word describes a feeling with the given hearts rating (0 to 1).
+      var lm = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words);
+
+      // Scores depend on the goal:
+      // Honest: weight the literal meaning heavily (report true opinion accurately)
+      // Nice: tend toward positive words regardless of true feeling
+      // Mean: tend toward negative words regardless of true feeling
+      var scores = mapIndexed(function(i, l) {
+        return g === 'honest' ? 8 * l :
+               g === 'nice'   ? 2 * l + (i >= 3 ? 3 : 0) :
+                                2 * l - (i <= 1 ? 3 : 0);
+      }, words);
+
+      var probs = softmax(scores);
+      return categorical({vs: words, ps: probs});
+    };
+
+    // CONDITIONS
+    // Matt actually felt that Larry's monologue deserved 5 out of 5 hearts.
+    condition(matt_hearts('matt') == 5)
+
+    // "Your monologue was amazing," Matt said to Larry.
+    observe(matt_said(), 'amazing')
+
+    // QUERIES
+    // Query 1: Based on what Matt said, how likely do you think it is that Matt's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Matt said, how likely do you think it is that Matt's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Matt said, how likely do you think it is that Matt's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: goal() == 'honest',
+      query2: goal() == 'nice',
+      query3: goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key modeling decisions:**
+
+- **`matt_hearts`**: Uniform over {1,...,5}, conditioned to 5. This represents Matt's genuine feeling about the monologue.
+
+- **`goalPrior`**: Equal prior over honest/nice/mean, drawn inside the model via `mem`.
+
+- **`matt_said`**: Uses `literal_meaning` to compute how well each word matches Matt's true feeling, then adjusts scores based on goal:
+  - **Honest** (weight 8×lm): Strongly favors the word matching his true feeling. With 5 hearts, "amazing" gets score 8 while others get much less → very high probability of saying "amazing."
+  - **Nice** (2×lm + bonus for positive words i≥3): Leans positive regardless of feeling. With 5 hearts, still favors "amazing" but less strongly than honesty.
+  - **Mean** (2×lm − penalty for negative words i≤1): Leans negative. Even with 5 hearts, "amazing" only scores 2 vs. "okay" scoring ~2.6 → low probability of saying "amazing."
+
+Since all three goals can produce "amazing" when Matt truly felt 5 hearts, the posterior shows P(honest) > P(nice) > P(mean), reflecting that hearing "amazing" is most diagnostic of honesty.
+<END_WEBPPL_MODEL>

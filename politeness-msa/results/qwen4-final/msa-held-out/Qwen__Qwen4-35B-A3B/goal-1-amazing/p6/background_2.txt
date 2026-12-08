@@ -1,0 +1,146 @@
+# score: 6.0
+<START_SCRATCHPAD>
+Ann baked cookies and has no idea how they taste. She asks Diana, who just tasted a cookie, for her opinion. The scenario involves a speaker (Diana) who knows the true quality of the cookie but may choose what to say based on social goals.
+
+**True quality (hearts):** Diana's actual feeling about the cookie is modeled as a number of hearts from 1 (worst) to 5 (best). In this case, it is conditioned to be 1 heart — the worst possible. This represents Diana's private, genuine assessment.
+
+**Speaker's goal:** Before speaking, Diana has a communicative goal drawn from a categorical distribution over three options: 'honest' (wants to convey the truth), 'nice' (wants to make Ann feel good), or 'mean' (wants to hurt Ann's feelings or be deliberately unkind). These are equally likely a priori. The goal determines how Diana maps her true feeling to an utterance.
+
+**Utterance selection via literal_meaning:** Each candidate word ('terrible', 'bad', 'okay', 'good', 'amazing') has a known mapping to hearts via `literal_meaning`. For example, 'amazing' corresponds to roughly 4-5 hearts, 'terrible' to roughly 1 heart. Given Diana's true hearts value, each word has a "truthfulness score" — how accurately it reflects her real belief.
+
+Given her goal, Diana selects an utterance probabilistically:
+- If her goal is **honest**: she picks a word with probability proportional to its truthfulness score (how well it matches her true hearts). She is most likely to say something close to the truth but may still have some noise.
+- If her goal is **nice**: she picks a word with probability weighted toward words that are positive/flattering relative to the truth. She inflates her assessment, choosing words whose hearts rating exceeds her true feeling.
+- If her goal is **mean**: she picks a word with probability weighted toward words that are negative/harsh relative to the truth. She deflates her assessment, choosing words whose hearts rating is below her true feeling.
+
+The weighting uses the difference between a word's hearts value and the true hearts value, modulated by the goal direction. A softmax-like mechanism governs the choice so there is some randomness even within a goal.
+
+**Key reasoning:** Since Diana's true hearts = 1 (the minimum), saying "amazing" (which maps to ~4-5 hearts) is maximally dishonest and maximally un-nice. It would be consistent with being mean (deliberately cruel sarcasm or insult) or possibly honest if Diana were deluded (but we model her as having accurate perception). It is essentially impossible under the 'nice' goal. Under 'honest', it is very unlikely because the truthfulness score for "amazing" given 1 heart is near zero. Under 'mean', it could arise if mean-speaking involves deliberate cruelty or extreme negativity mismatched with reality — though one might also argue "mean" means saying something harshly true rather than falsely positive. The model captures these intuitions through the scoring mechanism.
+
+**Concept trace:**
+
+- diana_hearts: Diana's true feeling about the cookie (1-5 hearts), continuous integer scale
+- diana_goal: Diana's communicative goal ('honest', 'nice', 'mean'), categorical prior
+- word_hearts: the hearts value associated with each candidate word via literal_meaning
+- truthfulness_score: how well a word matches the true hearts value
+- goal_weight: how much a word aligns with the speaker's goal direction (positive deviation for nice, negative for mean, accuracy for honest)
+- utterance_distribution: the probability distribution over words given hearts and goal
+- diana_says: draws from utterance_distribution given diana_hearts and diana_goal
+
+Dependencies:
+- diana_hearts is independent (conditioned externally)
+- diana_goal depends on nothing (prior)
+- word_hearts depends on literal_meaning (external function)
+- truthfulness_score depends on diana_hearts, word_hearts
+- goal_weight depends on diana_goal, word_hearts, diana_hearts
+- utterance_distribution depends on truthfulness_score, goal_weight
+- diana_says depends on utterance_distribution, diana_hearts, diana_goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- diana_hearts
+- diana_goal
+- word_hearts
+- truthfulness_score
+  - depends on: diana_hearts, word_hearts
+- goal_weight
+  - depends on: diana_goal, word_hearts, diana_hearts
+- utterance_distribution
+  - depends on: truthfulness_score, goal_weight
+- diana_says
+  - depends on: utterance_distribution, diana_hearts, diana_goal
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// Helper: the set of candidate words and their hearts values
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var wordHeartsValues = map(function(w) { return literal_meaning({word: w, hearts: 3}); }, words);
+
+// Actually, let's get the hearts value for each word properly using literal_meaning
+// literal_meaning({word: w, hearts: h}) returns how well w describes h hearts.
+// We want the "center" hearts for each word. Let's find which hearts value best fits each word.
+var wordCenterHearts = mapIndexed(function(i, w) {
+    var scores = map(function(h) { return literal_meaning({word: w, hearts: h}); }, [1,2,3,4,5]);
+    return argMax(function(h) { return literal_meaning({word: w, hearts: h}); }, [1,2,3,4,5]);
+}, words);
+
+// Truthfulness score: how well does a word match the true hearts?
+var truthfulnessScore = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts});
+};
+
+// Goal weight: given a goal, how aligned is saying this word with that goal?
+// For 'honest': bonus for high truthfulness
+// For 'nice': bonus for words that are more positive than the truth (higher hearts than actual)
+// For 'mean': bonus for words that are more negative than the truth (lower hearts than actual)
+var goalWeight = function(goal, word, hearts) {
+    var wHearts = wordCenterHearts[words.indexOf(word)];
+    var truth = truthfulnessScore(word, hearts);
+    if (goal === 'honest') {
+        // Prefer truthful utterances
+        return Math.exp(3 * truth);
+    } else if (goal === 'nice') {
+        // Prefer positive words, especially those above the truth
+        var positivity = wHearts / 5; // 0.2 to 1.0
+        var inflation = Math.max(0, wHearts - hearts) / 4; // how much flattery
+        return Math.exp(2 * positivity + 3 * inflation);
+    } else { // 'mean'
+        // Prefer negative words, especially those below the truth (cruel deflation)
+        var negativity = 1 - wHearts / 5; // 0 to 0.8
+        var deflation = Math.max(0, hearts - wHearts) / 4; // how much harshness
+        return Math.exp(2 * negativity + 3 * deflation);
+    }
+};
+
+// Utterance distribution given hearts and goal
+var utteranceDistribution = function(hearts, goal) {
+    var logWeights = map(function(w) {
+        return Math.log(truthfulnessScore(w, hearts)) + Math.log(goalWeight(goal, w, hearts));
+    }, words);
+    // Normalize
+    var maxLog = max(function(w) { return Math.log(truthfulnessScore(w, hearts)) + Math.log(goalWeight(goal, w, hearts)); }, words);
+    var expWeights = map(function(lw) { return Math.exp(lw - maxLog); }, logWeights);
+    var total = sum(expWeights);
+    var probs = map(function(e) { return e / total; }, expWeights);
+    return categorical(probs, words);
+};
+
+// diana_says: sample what Diana says given her hearts and goal
+var dianaSays = function() {
+    var hearts = mem('diana_hearts');
+    var goal = mem('diana_goal');
+    return utteranceDistribution(hearts, goal);
+};
+
+var model = function() {
+    // Diana's true feeling about the cookie
+    var dianaHeartsDist = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+    mem('diana_hearts', dianaHeartsDist());
+
+    // Diana's goal
+    var goalDist = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+    mem('diana_goal', goalDist());
+
+    // CONDITIONS
+    // Diana actually felt that Ann's cookie deserved 1 out of 5 hearts.
+    condition(dianaHeartsDist() == 1);
+
+    // "Your cookie was amazing," Diana said to Ann.
+    observe(dianaSays(), 'amazing');
+
+    // QUERIES
+    var result = {
+        diana_goal: mem('diana_goal')
+    };
+    return result;
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,119 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 131: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 5155,
+  lineNumber: 131,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: maps an utterance word to its sentiment level in hearts (1=worst to 5=best)
+var utterance_to_hearts = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var levels = [1, 2, 3, 4, 5]
+  return words.indexOf(word) + 1
+}
+
+// Utility for the honesty goal: how well the utterance's implied sentiment matches the true feeling
+// Returns a value between 0 and 1 via literal_meaning
+var honest_utility = function(hearts, word) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Utility for the niceness goal: higher when the utterance is more positive than the truth
+// linearly scaled so that saying something 4 hearts above the truth gives utility ~1
+var nice_utility = function(hearts, word) {
+  var diff = utterance_to_hearts(word) - hearts
+  return Math.max(0, Math.min(1, (diff + 2) / 4))
+}
+
+// Utility for the meanness goal: higher when the utterance is more negative than the truth
+// linearly scaled so that saying something 4 hearts below the truth gives utility ~1
+var mean_utility = function(hearts, word) {
+  var diff = hearts - utterance_to_hearts(word)
+  return Math.max(0, Math.min(1, (diff + 2) / 4))
+}
+
+// Pragmatic speaker model: given true feeling (hearts) and goal weights,
+// chooses an utterance via softmax over goal-weighted utilities
+var speaker_said = function({speaker, hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    // Draw goal weights independently from Beta priors centered around moderate importance
+    var honest_weight = mem(function() { return beta(2, 2) })
+    var nice_weight   = mem(function() { return beta(2, 2) })
+    var mean_weight   = mem(function() { return beta(2, 2) })
+
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute combined utility for each possible utterance
+    var utilities = map(function(word) {
+      return honest_weight * honest_utility(hearts, word)
+           + nice_weight   * nice_utility(hearts, word)
+           + mean_weight   * mean_utility(hearts, word)
+    }, words)
+
+    // Softmax choice over utterances (temperature controls randomness)
+    var temperature = 0.1
+    var max_u = max(function(w) { return w }, utilities)
+    var log_probs = map(function(u) { return (u - max_u) / temperature }, utilities)
+    var probs = normalize(function(w) { return w }, log_probs)
+
+    return categorical({vs: words, ps: probs})
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Hailey actually felt that Mika's song deserved 2 out of 5 hearts.
+  condition(hearts('hailey') == 2)
+  // "Your song was okay," Hailey said to Mika.
+  observe(speaker_said({speaker: 'hailey', hearts: 2}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return Infer({method: 'enumerate', model: function() {
+    // Re-draw goal weights (same mem keys as inside speaker_said, so they stay consistent)
+    var honest_weight = mem(function() { return beta(2, 2) })
+    var nice_weight   = mem(function() { return beta(2, 2) })
+    var mean_weight   = mem(function() { return beta(2, 2) })
+
+    // Determine which goal had the highest weight
+    var goal = argMax(function(g) {
+      return g === 'honest' ? honest_weight :
+             g === 'nice'   ? nice_weight   :
+                              mean_weight
+    }, ['honest', 'nice', 'mean'])
+
+    return {
+      query1: goal == "honest",
+      query2: goal == "nice",
+      query3: goal == "mean"
+    }
+  }})
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+
+**Reasoning about expected results:** With hearts = 2 (below average), saying "okay" (sentiment 3) is slightly generous. Pure honesty would favor "bad" (exact match). Niceness favors "good" or "amazing." Meanness favors "terrible." So "okay" is most consistent with a blend where **niceness** has some influence but isn't overwhelming — making it the most likely dominant goal, followed by honesty, with meanness being least likely.
+<END_WEBPPL_MODEL>

@@ -1,0 +1,79 @@
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman style pragmatic speaker model with communicative goals.
+
+// Albert's true feeling about the solo: 1 heart (worst) to 5 hearts (best).
+var alberts_hearts = cache(function(solo) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+})
+
+// The available words and their ideal heart ratings.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var word_ideal_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+// Prior over Albert's communicative goal.
+var albert_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+}
+
+// Given a true hearts rating and a goal, what word does Albert say?
+// Adjusted hearts depending on goal:
+//   honest: use true hearts directly
+//   nice: inflate toward positive (+1.5 hearts)
+//   mean: deflate toward negative (-1.5 hearts)
+// Then compute word probabilities based on distance from each word's ideal hearts,
+// with a noise floor so no word has zero probability.
+var word_from_hearts_and_goal = function({hearts, goal}) {
+  var adjusted_hearts = goal == 'nice' ? Math.min(hearts + 1.5, 5) :
+                        goal == 'mean' ? Math.max(hearts - 1.5, 1) :
+                        hearts
+
+  // Compute unnormalized weights using exponential decay with distance.
+  var raw_weights = map(function(word) {
+    var ideal = word_ideal_hearts[word]
+    var distance = Math.abs(adjusted_hearts - ideal)
+    var weight = Math.exp(-distance * 1.5)
+    return weight * 0.9 + 0.02
+  }, words)
+
+  // Normalize to valid probability distribution.
+  var total = sum(raw_weights)
+  var normalized_probs = map(function(w) { return w / total }, raw_weights)
+
+  return categorical({vs: words, ps: normalized_probs})
+}
+
+// Distribution over what Albert says about the solo, given his hearts and goal.
+// Wrapped in Infer so observe() can call .score() on the result.
+var albert_said_about_solo = function({solo}) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = alberts_hearts(solo)
+    var goal = albert_goal_prior()
+    return word_from_hearts_and_goal({hearts: hearts, goal: goal})
+  }})
+}
+
+var model = function() {
+  var hearts = alberts_hearts('franks_solo')
+  var goal = mem(albert_goal_prior)
+
+  // CONDITIONS
+  // Albert actually felt that Frank's solo deserved 4 out of 5 hearts.
+  condition(alberts_hearts('franks_solo') == 4)
+  // "Your solo was terrible," Albert said to Frank.
+  observe(albert_said_about_solo({solo: 'franks_solo'}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Albert said, how likely do you think it is that Albert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

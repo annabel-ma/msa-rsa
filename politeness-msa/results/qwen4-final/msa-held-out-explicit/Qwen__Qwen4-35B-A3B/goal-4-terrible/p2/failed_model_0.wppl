@@ -1,0 +1,90 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp6lkg357c.wppl:90
+
+89| 
+90|         return categorical({vs: utterances, ps: probs})
+    ---------------^
+91|     }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Patrick actually felt that Nathan's poem deserved 4 out of 5 hearts.
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each goal matters to Patrick in this situation (0-5 scale)
+    var honest_weight = mem(function() {
+        return uniformDraw([0, 1, 2, 3, 4, 5])
+    })
+
+    var nice_weight = mem(function() {
+        return uniformDraw([0, 1, 2, 3, 4, 5])
+    })
+
+    var mean_weight = mem(function() {
+        return uniformDraw([0, 1, 2, 3, 4, 5])
+    })
+
+    // Sentiment of each possible utterance on a 0-1 scale
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var sentiments = [0, 0.25, 0.5, 0.75, 1]
+
+    // Speaker model: distribution over what Patrick could say given his feeling and goals
+    var speaker_said = function() {
+        var h = hearts('patrick')
+        var hw = honest_weight()
+        var nw = nice_weight()
+        var mw = mean_weight()
+        var total_weight = hw + nw + mw + 0.001
+
+        // Score each utterance as a weighted combination of three goals
+        var scores = map(function(utt, i) {
+            // Honest: how well the word describes the true feeling
+            var honest_score = literal_meaning({word: utt, hearts: h})
+            // Nice: prefer positive words regardless of true feeling
+            var nice_score = sentiments[i]
+            // Mean: prefer negative words regardless of true feeling
+            var mean_score = 1 - sentiments[i]
+            // Weighted combination
+            return (hw * honest_score + nw * nice_score + mw * mean_score) / total_weight
+        }, utterances)
+
+        // Convert scores to probabilities via softmax with temperature
+        var max_score = max(function(x) {return x}, scores)
+        var exp_scores = map(function(s) {return Math.exp(5 * (s - max_score))}, scores)
+        var sum_exp = sum(exp_scores)
+        var probs = map(function(e) {return e / sum_exp}, exp_scores)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Patrick actually felt that Nathan's poem deserved 4 out of 5 hearts.
+    condition(hearts('patrick') == 4)
+    // "Your poem was terrible," Patrick said to Nathan.
+    observe(speaker_said(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honest_weight() >= nice_weight() && honest_weight() >= mean_weight(),
+        query2: nice_weight() >= honest_weight() && nice_weight() >= mean_weight(),
+        query3: mean_weight() >= honest_weight() && mean_weight() >= nice_weight()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

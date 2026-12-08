@@ -1,0 +1,74 @@
+/* ERROR:
+dist { params: { mu: 0, sigma: 0.05 } }
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act framework applied to politeness and honesty in communication.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each word describes a given feeling level (0-1 scale), using the provided helper function.
+var wordFit = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Steven's actual feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+var hearts = mem(function(speaker) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Steven's communicative goal: be honest (match words to feelings), be nice (make the person feel good), or be mean (make the person feel bad).
+var goalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given Steven's goal, how well does each candidate word serve that goal?
+// For honesty: choose the word that best matches the true feeling.
+// For niceness: choose the word that makes the author feel as good as possible.
+// For meanness: choose the word that makes the author feel as bad as possible.
+var goalWordScore = function(goal, word, hearts) {
+  var fit = map(function(w) {return wordFit(w, hearts)}, words)
+  var bestFit = max(function(w) {return wordFit(w, hearts)}, words)
+  var worstFit = min(function(w) {return wordFit(w, hearts)}, words)
+  var thisFit = wordFit(word, hearts)
+  // Add small noise so ties are not perfectly deterministic.
+  var noise = gaussian(0, 0.05)
+  return goal == 'honest' ? thisFit + noise :
+         goal == 'nice'   ? bestFit - thisFit + noise :
+                            thisFit - worstFit + noise
+}
+
+// Steven chooses an utterance by weighing how well each word serves his active goal.
+var speaker_said = cache(function(args) {
+  var speaker_hearts = args.hearts
+  return Infer({method: 'enumerate', model: function() {
+    var goal = goalPrior()
+    var scores = map(function(w) {return goalWordScore(goal, w, speaker_hearts)}, words)
+    factor(categorical({vs: words, ps: scores}))
+    return words[argMax(function(w) {return goalWordScore(goal, w, speaker_hearts)}, words)]
+  }})
+})
+
+var model = function() {
+  var goal = goalPrior()
+
+  // CONDITIONS
+  // Steven actually felt that Zack's poem deserved 2 out of 5 hearts.
+  condition(hearts('steven') == 2)
+  // "Your poem was terrible," Steven said to Zack.
+  observe(speaker_said({speaker: 'steven', hearts: 2}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

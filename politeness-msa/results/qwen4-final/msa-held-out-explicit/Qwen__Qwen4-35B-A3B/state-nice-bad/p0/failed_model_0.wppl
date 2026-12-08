@@ -1,0 +1,109 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmplvlyamle.wppl:120
+
+119|     // "Your app was bad," Jake said to Kevin.
+120|     observe(said({speaker: 'jake', word: 'bad'}), 'bad')
+     ----^
+121|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Jake's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    var trueFeeling = mem(function({person}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Jake's communicative goal weights: how much he wants to be honest, nice, or mean.
+    // Each weight is drawn independently from a Beta-like distribution over [0, 1].
+    var goalWeights = mem(function({person}) {
+      var honesty_weight = beta(2, 2)   // centered around 0.5
+      var niceness_weight = beta(2, 2)  // centered around 0.5
+      var meanness_weight = beta(2, 2)  // centered around 0.5
+      return {
+        honesty: honesty_weight,
+        niceness: niceness_weight,
+        meanness: meanness_weight
+      }
+    })
+
+    // The available words and their corresponding heart levels.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // How positive a word is on a scale from 0 (most negative) to 1 (most positive).
+    // This represents how good/nice the message makes the recipient feel.
+    var word_positivity = {'terrible': 0.0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1.0}
+
+    // Jake chooses what word to say based on his true feeling and goal weights.
+    // The probability of each word is proportional to an exponential weighting combining:
+    //   - Honesty: how well the word matches his true feeling (via literal_meaning)
+    //   - Niceness: how positive the word is (making Kevin feel good)
+    //   - Meanness: how negative the word is (making Kevin feel bad)
+    var said = mem(function({speaker, word}) {
+      var hearts = trueFeeling({person: speaker})
+      var goals = goalWeights({person: speaker})
+
+      // Compute utility for each possible word
+      var utilities = map(function(w) {
+        // Honesty component: how well this word describes the true feeling
+        var honesty_utility = literal_meaning({word: w, hearts: hearts})
+
+        // Niceness component: how positive this word is (higher = nicer)
+        var niceness_utility = word_positivity[w]
+
+        // Meanness component: how negative this word is (higher = meaner)
+        var meanness_utility = 1 - word_positivity[w]
+
+        // Combined utility weighted by goal strengths
+        return goals.honesty * honesty_utility +
+               goals.niceness * niceness_utility +
+               goals.meanness * meanness_utility
+      }, words)
+
+      // Convert utilities to probabilities via softmax
+      var max_util = max(function(x) {return x}, utilities)
+      var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+      var sum_exp = sum(exp_utilities)
+      var probs = map(function(eu) { return eu / sum_exp }, exp_utilities)
+
+      return categorical({vs: words, ps: probs})
+    })
+
+    // Query helper: Jake's actual felt hearts about the app.
+    var felt_hearts = function({person}) {
+      return trueFeeling({person: person})
+    }
+
+    // Query helper: whether Jake wanted to be nice (niceness weight is high).
+    var wanted_to_be_nice = function(person) {
+      var goals = goalWeights({person: person})
+      return goals.niceness > 0.5
+    }
+
+    // CONDITIONS
+    // Jake wanted to be nice.
+    condition(wanted_to_be_nice('jake'))
+    // "Your app was bad," Jake said to Kevin.
+    observe(said({speaker: 'jake', word: 'bad'}), 'bad')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's app?
+    return {
+      query1: felt_hearts({person: 'jake'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

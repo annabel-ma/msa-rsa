@@ -1,0 +1,122 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model of Larry's communication to Matt about the cake
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Larry's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+    var larry_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Larry's communicative goal: honest, nice, or mean.
+    // Prior slightly favors honesty since Matt directly asked for his opinion.
+    var larry_goal = mem(function() {
+        return categorical(
+            [0.45, 0.35, 0.20],
+            ["honest", "nice", "mean"]
+        )
+    })
+
+    // The set of words Larry could use to describe the cake.
+    var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Adjust the reported feeling based on Larry's goal.
+    // - Honest: report true feeling (no shift).
+    // - Nice: inflate the feeling by shifting upward (be more positive than he feels).
+    // - Mean: deflate the feeling by shifting downward (be more negative than he feels).
+    var adjust_for_goal = function(hearts, goal) {
+        if (goal == "honest") {
+            return hearts
+        } else if (goal == "nice") {
+            // Inflate: shift up by 2 hearts (capped at 5)
+            return Math.min(hearts + 2, 5)
+        } else {
+            // Mean: deflate: shift down by 2 hearts (floored at 1)
+            return Math.max(hearts - 2, 1)
+        }
+    }
+
+    // Given a feeling (in hearts), pick the word whose literal meaning best matches.
+    // Returns a distribution over words, concentrating probability on the best-matching word.
+    var pick_word_from_hearts = function(hearts) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            factor(literal_meaning({word: word, hearts: hearts}))
+            return word
+        }})
+    }
+
+    // Determine what Larry said given his true hearts and goal.
+    var larry_said = function() {
+        var hearts = larry_hearts()
+        var goal = larry_goal()
+        var adjusted_hearts = adjust_for_goal(hearts, goal)
+        return pick_word_from_hearts(adjusted_hearts)
+    }
+
+    // CONDITIONS
+    // Larry actually felt that Matt's cake deserved 1 out of 5 hearts.
+    condition(larry_hearts() == 1)
+
+    // "Your cake was okay," Larry said to Matt.
+    observe(larry_said(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: larry_goal() == "honest",
+        query2: larry_goal() == "nice",
+        query3: larry_goal() == "mean"
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

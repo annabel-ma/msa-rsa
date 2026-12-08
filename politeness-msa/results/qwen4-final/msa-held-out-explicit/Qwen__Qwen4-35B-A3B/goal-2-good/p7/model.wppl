@@ -1,0 +1,87 @@
+<START_WEBPPL_MODEL>
+// Helper: literal_meaning({word: 'good', hearts: 4}) returns how well a word describes a feeling, between 0 and 1.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Victoria's actual feeling about the dance is on a scale from 1 heart (worst) to 5 hearts (best).
+    var actual_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Each goal orientation varies in strength from person to person and situation to situation.
+    // We model each as a continuous value between 0 and 1 representing how much that goal matters.
+    var honesty = mem(function() {
+        return beta(2, 2)  // Prior centered around 0.5, reflecting moderate importance
+    })
+
+    var niceness = mem(function() {
+        return beta(2, 2)
+    })
+
+    var meanness = mem(function() {
+        return beta(2, 2)
+    })
+
+    // The set of possible utterances Victoria could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The speaker function: given actual hearts and goal strengths, produces a distribution over utterances.
+    // For each utterance, we compute a utility based on how well it serves each goal:
+    // - Honesty: pick the word whose literal meaning best matches her true feeling.
+    // - Niceness: pick a word more positive than her true feeling (make them feel good).
+    // - Meanness: pick a word more negative than her true feeling (make them feel bad).
+    var speaker = function(hearts, honesty, niceness, meanness) {
+        return Infer({method: 'enumerate', model: function() {
+            var utterance = uniformDraw(utterances)
+
+            // How well does this word match the truth? (honesty goal)
+            var honest_utility = literal_meaning({word: utterance, hearts: hearts})
+
+            // How nice is this word? (niceness goal) - higher for more positive words
+            // Map utterances to a positivity score: terrible=1, bad=2, okay=3, good=4, amazing=5
+            var utterance_positivity = {
+                'terrible': 1,
+                'bad': 2,
+                'okay': 3,
+                'good': 4,
+                'amazing': 5
+            }
+            var nice_utility = utterance_positivity[utterance] / 5.0
+
+            // How mean is this word? (meanness goal) - higher for more negative words
+            var mean_utility = (6 - utterance_positivity[utterance]) / 5.0
+
+            // Combined utility weighted by goal strengths
+            var total_utility = honesty * honest_utility + 
+                               niceness * nice_utility + 
+                               meanness * mean_utility
+
+            factor(total_utility)
+            return utterance
+        }})
+    }
+
+    // CONDITIONS
+    // Victoria actually felt that Jasmine's dance deserved 2 out of 5 hearts.
+    condition(actual_hearts() === 2);
+
+    // "Your dance was good," Victoria said to Jasmine.
+    observe(speaker(actual_hearts(), honesty(), niceness(), meanness()), "good");
+
+    // QUERIES
+    // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honesty(),
+        query2: niceness(),
+        query3: meanness()
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

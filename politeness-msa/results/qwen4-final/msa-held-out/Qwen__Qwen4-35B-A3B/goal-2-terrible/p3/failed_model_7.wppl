@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpnx_qhzle.wppl:100
+
+ 99|     // "Your recital performance was terrible," Kelly said to Justine.
+100|     observe(kelly_said('kelly'), 'terrible')
+     ----^
+101|
+*/
+<START_WEBPPL_MODEL>
+// Model: Kelly's communicative goal inference after Justine asks about her recital.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible words Kelly could use to describe the performance.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Kelly's true felt evaluation of the recital on a 1-to-5 heart scale (1 = worst, 5 = best).
+    // Prior is uniform over the five levels; here it will be conditioned to 2.
+    var kelly_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kelly's communicative goal when responding to Justine's question.
+    // 'honest' = convey her true feeling accurately,
+    // 'nice'   = soften or sugarcoat the impression,
+    // 'mean'   = deliberately exaggerate negativity.
+    var kelly_goal = mem(function(person) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+    })
+
+    // Given Kelly's true hearts and her goal, she picks a word.
+    // The effective hearts level shifts depending on the goal:
+    //   honest -> no shift (effective = actual hearts)
+    //   nice   -> shift upward by +1.5 hearts (sugarcoat)
+    //   mean   -> shift downward by -1.5 hearts (exaggerate negativity)
+    // The word is then chosen with probability proportional to how well
+    // each word literally describes that effective feeling.
+    var kelly_said = mem(function(person) {
+        var hearts = kelly_hearts(person)
+        var goal = kelly_goal(person)
+
+        // Effective hearts level after goal-driven distortion.
+        var effective_hearts = goal == 'nice' ? Math.min(hearts + 1.5, 5) :
+                              goal == 'mean' ? Math.max(hearts - 1.5, 1) :
+                                               hearts
+
+        // Compute how well each word matches the effective feeling.
+        // literal_meaning returns a value between 0 and 1.
+        var word_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: effective_hearts})
+        }, words)
+
+        // Normalize scores into probabilities manually, adding a small epsilon
+        // to avoid division by zero.
+        var total_score = sum(word_scores) + 0.0001
+        var word_probs = map(function(score) {
+            return score / total_score
+        }, word_scores)
+
+        return categorical({vs: words, ps: word_probs})
+    })
+
+    // CONDITIONS
+    // Kelly actually felt that Justine's recital performance deserved 2 out of 5 hearts.
+    condition(kelly_hearts('kelly') == 2)
+
+    // "Your recital performance was terrible," Kelly said to Justine.
+    observe(kelly_said('kelly'), 'terrible')
+
+    // QUERIES
+    // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kelly_goal('kelly') == 'honest',
+        query2: kelly_goal('kelly') == 'nice',
+        query3: kelly_goal('kelly') == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,80 @@
+/* ERROR:
+ReferenceError: indexOf is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmpoodzyxj3.wppl:101
+
+100| 
+101| var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+     ----------------------^
+102| var __msa_support = __msa_posterior.support();
+*/
+<START_WEBPPL_MODEL>
+// Helper: map a goal to a "target hearts" shift from the true feeling.
+// honest = no shift, nice = shift toward positive, mean = shift toward negative.
+var goal_shift = function(goal) {
+  return goal === 'honest' ? 0 :
+         goal === 'nice'   ? 2 :
+         goal === 'mean'   ? -2 : 0
+}
+
+// The set of possible utterances Larry could say.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given Larry's true feeling (hearts) and his communicative goal, compute the probability distribution over what he says.
+// We use literal_meaning to get how well each word matches the "target" feeling (true hearts shifted by goal),
+// then normalize into probabilities.
+var utterance_probs = function(hearts, goal) {
+  var target_hearts = Math.max(1, Math.min(5, hearts + goal_shift(goal)))
+  // Use literal_meaning to score each utterance against the target feeling.
+  var scores = map(function(utt) {
+    return literal_meaning({word: utt, hearts: target_hearts})
+  }, utterances)
+  // Add a small floor so no option has zero probability.
+  var floored_scores = map(function(s) { return s + 0.01 }, scores)
+  var total = sum(floored_scores)
+  var ps = map(function(s) { return s / total }, floored_scores)
+  return ps
+}
+
+var model = function() {
+  // Larry's actual feeling about the dance (1-5 hearts scale).
+  var larry_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Larry's communicative goal prior: nice is most common, honest is also common, mean is least common.
+  var larry_goal = mem(function() {
+    return categorical({ps: [0.4, 0.45, 0.15], vs: ['honest', 'nice', 'mean']})
+  })
+
+  // What Larry actually said, determined by his feeling and goal.
+  // Instead of observe(categorical(...), ...), we draw the utterance and factor in its log-probability.
+  var said = categorical({ps: utterance_probs(larry_hearts(), larry_goal()), vs: utterances})
+  factor(Math.log(utterance_probs(larry_hearts(), larry_goal())[indexOf(utterances, said)]))
+
+  // CONDITIONS
+  // Larry actually felt that Matt's dance deserved 3 out of 5 hearts.
+  condition(larry_hearts() == 3)
+
+  // QUERIES
+  // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: larry_goal() == 'honest',
+    query2: larry_goal() == 'nice',
+    query3: larry_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

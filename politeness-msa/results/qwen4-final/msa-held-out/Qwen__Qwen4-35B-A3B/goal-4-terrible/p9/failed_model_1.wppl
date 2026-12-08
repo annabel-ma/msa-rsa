@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmphx_h4ave.wppl:93
+
+92|   // "Your review was terrible," Nathan said to Patrick.
+93|   observe(utterance_distribution(nathan_hearts(), nathan_goal()), "terrible")
+    --^
+94|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Nathan's actual feeling about the review (1 heart = worst, 5 hearts = best)
+  var nathan_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Nathan's communicative goal: honest, nice, or mean
+  var nathan_goal_prior = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+  })
+
+  var nathan_goal = mem(function() {
+    return nathan_goal_prior()
+  })
+
+  // The set of possible utterances and their ideal heart levels
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utterance_ideal_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // Given Nathan's goal and hearts, compute a distribution over what he could say.
+  // Under honesty, selection closely tracks literal meaning.
+  // Under niceness, shifts toward more positive words.
+  // Under meanness, shifts toward more negative words.
+  var utterance_distribution = function(hearts, goal) {
+    var raw_scores = map(function(utt) {
+      var lm = literal_meaning({word: utt, hearts: hearts})
+      if (goal === 'honest') {
+        // Closely track literal meaning; add small baseline to avoid zeros
+        return Math.pow(lm, 3) + 0.01
+      } else if (goal === 'nice') {
+        // Shift toward positive words: boost utterances with higher ideal hearts
+        var shift = Math.max(0, utterance_ideal_hearts[utt] - hearts) / 4
+        return Math.pow(lm, 1) * (1 + 2 * shift) + 0.01
+      } else {
+        // Mean: shift toward negative words: boost utterances with lower ideal hearts
+        var shift = Math.max(0, hearts - utterance_ideal_hearts[utt]) / 4
+        return Math.pow(lm, 1) * (1 + 2 * shift) + 0.01
+      }
+    }, utterances)
+
+    // Normalize to get probabilities
+    var total = sum(raw_scores)
+    var probs = map(function(s) { return s / total }, raw_scores)
+
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // CONDITIONS
+  // Nathan actually felt that Patrick's review deserved 4 out of 5 hearts.
+  condition(nathan_hearts() == 4)
+  // "Your review was terrible," Nathan said to Patrick.
+  observe(utterance_distribution(nathan_hearts(), nathan_goal()), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: nathan_goal() == 'honest',
+    query2: nathan_goal() == 'nice',
+    query3: nathan_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

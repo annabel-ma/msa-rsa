@@ -1,0 +1,139 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Diana designed a mobile app and wants to know what people think about it. She asks Ann, who has just looked at the app, how it was.
+
+How good Diana's app actually is is an objective quality drawn from some distribution over quality levels (e.g., 0 to 1). Ann's actual feeling about the app depends on this quality — better apps lead to better feelings. Ann's feeling is represented as hearts on a scale from 1 (worst) to 5 (best), which is a noisy function of the app's true quality.
+
+When someone tells another person what they thought of their work, they balance different communicative goals: honesty (saying what you truly think), niceness (making the person feel good), and meanness (making the person feel bad). Each of these goals has a weight that varies from person to person and situation to situation. In this case, we are told Ann wanted to be honest, meaning her honesty goal is high relative to other goals.
+
+Given Ann's actual feeling (in hearts) and her goal weights, she chooses one of five possible utterances: "terrible," "bad," "okay," "good," or "amazing." The probability of choosing each utterance depends on how well that word matches her true feeling (via literal_meaning) weighted against her social goals. For instance, if she feels 3 hearts ("okay") and values honesty highly, she is most likely to say "okay." If she also valued being nice, she might upgrade to "good."
+
+The listener (Diana) hears the utterance and must infer Ann's true feeling by reasoning backward: given what Ann said and what we know about Ann's goals (honesty was important), what feeling would most likely have led her to say that?
+
+Key causal chain: app_quality → ann_feeling_hearts → what_said (modulated by goal weights including honesty).
+
+CONDITIONS: Ann wanted to be honest (her honesty weight is high). Ann said "okay" (observe the utterance).
+
+QUERIES: Infer ann_feeling_hearts given the observation and the honesty condition.
+
+<START_CONCEPT_TRACE>
+- app_quality
+- ann_feeling_hearts
+  - depends on: app_quality
+- honesty_weight
+- niceness_weight
+- meanness_weight
+- wanted_honest
+  - depends on: honesty_weight
+- what_said
+  - depends on: ann_feeling_hearts, honesty_weight, niceness_weight, meanness_weight
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+// Model: Pragmatic speaker Ann telling Diana about her app
+
+var cache = _.memoize;
+
+// Helper: map from hearts to utterance labels
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartValues = [1, 2, 3, 4, 5];
+
+// App quality: continuous, drawn from a Beta-like distribution
+var appQuality = function() {
+  return sample('Beta', {a: 2, b: 2}); // centered around 0.5, range [0,1]
+};
+
+// Ann's feeling in hearts (1-5) depends on app quality with noise
+var annFeelingHearts = function(quality) {
+  // Map quality [0,1] to expected hearts [1,5], then add noise
+  var expectedHearts = 1 + quality * 4;
+  var noise = sample('Normal', {mu: 0, sigma: 0.5});
+  var raw = expectedHearts + noise;
+  // Clamp to [1, 5]
+  return Math.max(1, Math.min(5, raw));
+};
+
+// Discretize feeling to nearest heart level for pragmatic reasoning
+var discretizeHearts = function(h) {
+  if (h < 1.5) return 1;
+  if (h < 2.5) return 2;
+  if (h < 3.5) return 3;
+  if (h < 4.5) return 4;
+  return 5;
+};
+
+// Goal weights: honesty, niceness, meanness (Dirichlet-distributed)
+var honestyWeight = function() {
+  return sample('Gamma', {a: 1, b: 1});
+};
+
+var nicenessWeight = function() {
+  return sample('Gamma', {a: 1, b: 1});
+};
+
+var meannessWeight = function() {
+  return sample('Gamma', {a: 1, b: 1});
+};
+
+// Condition: Ann wanted to be honest (high honesty weight)
+var wantedHonest = function(name) {
+  return name === 'ann';
+};
+
+// What Ann says given her feeling and goal weights
+// Uses literal_meaning to get how well each utterance describes her feeling,
+// then modulates by goals
+var whatSaid = function(speaker_name, listener_name) {
+  var q = mem(appQuality);
+  var h = mem(annFeelingHearts(q));
+  var hDisc = discretizeHearts(h);
+  
+  var hw = mem(honestyWeight());
+  var nw = mem(nicenessWeight());
+  var mw = mem(meannessWeight());
+  
+  // Compute utility for each utterance
+  var utilities = mapIndexed(function(i, u) {
+    var lm = literal_meaning({word: u, hearts: hDisc});
+    // Honesty: align with true feeling
+    var honestyUtility = lm;
+    // Niceness: prefer positive words (higher index = nicer)
+    var nicenessUtility = i / 4.0; // 0 for terrible, 1 for amazing
+    // Meanness: prefer negative words
+    meannessUtility = 1.0 - i / 4.0;
+    
+    return hw * honestyUtility + nw * nicenessUtility + mw * meannessUtility;
+  }, utterances);
+  
+  // Normalize to probabilities via softmax
+  var maxU = max(function(x){return x}, utilities);
+  var expUtilities = map(function(u) { return Math.exp(u - maxU); }, utilities);
+  var sumExp = sum(expUtilities);
+  var probs = map(function(e) { return e / sumExp; }, expUtilities);
+  
+  return categorical(probs, utterances);
+};
+
+// Main model
+var model = function() {
+  var q = mem(appQuality);
+  var h = mem(annFeelingHearts(q));
+  var hw = mem(honestyWeight());
+  var nw = mem(nicenessWeight());
+  var mw = mem(meannessWeight());
+  
+  // Condition: Ann wanted to be honest (honesty weight is dominant)
+  condition(hw > nw && hw > mw);
+  
+  // Observe: Ann said "okay"
+  observe(whatSaid('ann', 'diana'), 'okay');
+  
+  // Return Ann's feeling in hearts
+  return {ann_feeling_hearts: h};
+};
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt?
+Infer({method: 'rejection', model: model, samples: 5000});
+```
+<END_SCRATCHPAD>

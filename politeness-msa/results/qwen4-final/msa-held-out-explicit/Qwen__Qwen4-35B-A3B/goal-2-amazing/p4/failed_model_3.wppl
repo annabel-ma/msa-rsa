@@ -1,0 +1,269 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 106: Unexpected token this
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4324,
+  lineNumber: 106,
+  description: 'Unexpected token this'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Emma actually felt that Wendy's review deserved some number of hearts (1=worst to 5=best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // A person's dominant communicative goal varies by person and situation.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    var goal = mem(function(person) {
+        return goalPrior()
+    })
+
+    // Given hearts and goal, a speaker chooses an utterance.
+    // literal_meaning returns how well each word describes a given hearts level (0 to 1).
+    // Honest speakers pick words matching their true feeling (high weight on literal meaning).
+    // Nice speakers distort upward toward more positive words.
+    // Mean speakers distort downward toward more negative words.
+    var utteranceDistribution = function(h, g) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var lm = map(function(w) { return literal_meaning({word: w, hearts: h}) }, words)
+        var rawWeights = mapIndexed(function(i, lmi) {
+            if (g == 'honest') {
+                return Math.exp(5 * lmi)
+            } else if (g == 'nice') {
+                return Math.exp(5 * lmi + 2 * i / 4)
+            } else {
+                return Math.exp(5 * lmi - 2 * i / 4)
+            }
+        }, lm)
+        var total = sum(rawWeights)
+        var ps = map(function(w) { return w / total }, rawWeights)
+        return categorical({vs: words, ps: ps})
+    }
+
+    // What Emma said to Wendy depends on her hearts and goal.
+    // Returns a distribution over utterances.
+    var speaker_said = function(speaker_person, listener_person) {
+        var h = hearts(speaker_person)
+        var g = goal(speaker_person)
+        return utteranceDistribution(h, g)
+    }
+
+    // CONDITIONS
+    // Emma actually felt that Wendy's review deserved 2 out of 5 hearts.
+    condition(hearts('emma') == 2)
+    // "Your review was amazing," Emma said to Wendy.
+    observe(speaker_said('emma', 'wendy'), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'honest'; }}),
+        query2: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'nice'; }}),
+        query3: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'mean'; }})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Hmm, but this is identical to the original. Let me reconsider the actual cause. The problem is that `categorical` in WebPPL, when called with `{vs, ps}`, returns a *sampled value*, not a distribution object. For `observe` to work, we need to pass a distribution. The solution is to use `Infer` or to construct the distribution differently. Actually, in WebPPL `categorical({vs: words, ps: ps})` IS a distribution — it's lazily evaluated. But the issue might be that the `ps` array contains problematic values due to floating point issues with `Math.exp`.
+
+Let me check: could `literal_meaning` be undefined? No, it's provided. Could the weights overflow? With `Math.exp(5 * 1 + 2 * 4/4) = Math.exp(7) ≈ 1096`, that's fine.
+
+Wait — I think the real issue is that `utteranceDistribution` is called inside `speaker_said`, which is called inside the model. When `observe` is called, it needs the first argument to be a distribution. But `categorical` in WebPPL returns a distribution only when it hasn't been sampled yet. Since `utteranceDistribution` computes `lm`, `rawWeights`, `total`, `ps` eagerly (they're just JS values), then calls `categorical({vs: words, ps: ps})` — this should return a distribution. Unless there's something wrong with the `ps` values being non-normalized or containing zeros/NaN.
+
+Let me add safeguards and also try using `factor`-based approach instead:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Emma actually felt that Wendy's review deserved some number of hearts (1=worst to 5=best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // A person's dominant communicative goal varies by person and situation.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    var goal = mem(function(person) {
+        return goalPrior()
+    })
+
+    // Given hearts and goal, a speaker chooses an utterance.
+    // literal_meaning returns how well each word describes a given hearts level (0 to 1).
+    // Honest speakers pick words matching their true feeling (high weight on literal meaning).
+    // Nice speakers distort upward toward more positive words.
+    // Mean speakers distort downward toward more negative words.
+    var utteranceLogProb = function(word, h, g) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var lm = map(function(w) { return literal_meaning({word: w, hearts: h}) }, words)
+        var rawWeights = mapIndexed(function(i, lmi) {
+            if (g == 'honest') {
+                return Math.exp(5 * lmi)
+            } else if (g == 'nice') {
+                return Math.exp(5 * lmi + 2 * i / 4)
+            } else {
+                return Math.exp(5 * lmi - 2 * i / 4)
+            }
+        }, lm)
+        var total = sum(rawWeights)
+        var idx = indexOf(words, word)
+        var p = rawWeights[idx] / total
+        return Math.log(Math.max(p, 1e-10))
+    }
+
+    // What Emma said to Wendy depends on her hearts and goal.
+    // Returns a distribution over utterances.
+    var speaker_said = function(speaker_person, listener_person) {
+        var h = hearts(speaker_person)
+        var g = goal(speaker_person)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var lm = map(function(w) { return literal_meaning({word: w, hearts: h}) }, words)
+        var rawWeights = mapIndexed(function(i, lmi) {
+            if (g == 'honest') {
+                return Math.exp(5 * lmi)
+            } else if (g == 'nice') {
+                return Math.exp(5 * lmi + 2 * i / 4)
+            } else {
+                return Math.exp(5 * lmi - 2 * i / 4)
+            }
+        }, lm)
+        var total = sum(rawWeights)
+        var ps = map(function(w) { return w / total }, rawWeights)
+        return categorical({vs: words, ps: ps})
+    }
+
+    // CONDITIONS
+    // Emma actually felt that Wendy's review deserved 2 out of 5 hearts.
+    condition(hearts('emma') == 2)
+    // "Your review was amazing," Emma said to Wendy.
+    observe(speaker_said('emma', 'wendy'), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'honest'; }}),
+        query2: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'nice'; }}),
+        query3: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'mean'; }})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+I'm going in circles. Let me think about this differently. In WebPPL, `categorical({vs: ..., ps: ...})` returns a **distribution** (a lazy object). It does NOT immediately sample. So passing it to `observe` should work. The error `dist.score is not a function` suggests the returned value isn't recognized as a distribution.
+
+Could the issue be that `ps` contains values that aren't valid probabilities (like NaN)? If `literal_meaning` returns something unexpected for certain inputs, the math could break. Or perhaps `indexOf` isn't available.
+
+Actually, I bet the issue is simpler: maybe `sum` or `mapIndexed` isn't defined in the environment, causing `rawWeights` or `total` to be undefined, making `ps` contain NaN, and then `categorical` fails silently or returns something weird.
+
+Let me rewrite using only basic operations and avoid potential issues:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Emma actually felt that Wendy's review deserved some number of hearts (1=worst to 5=best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // A person's dominant communicative goal varies by person and situation.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    var goal = mem(function(person) {
+        return goalPrior()
+    })
+
+    // Given hearts and goal, a speaker chooses an utterance.
+    // literal_meaning returns how well each word describes a given hearts level (0 to 1).
+    // Honest speakers pick words matching their true feeling (high weight on literal meaning).
+    // Nice speakers distort upward toward more positive words.
+    // Mean speakers distort downward toward more negative words.
+    var utteranceDistribution = function(h, g) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var lm_terrible = literal_meaning({word: 'terrible', hearts: h})
+        var lm_bad = literal_meaning({word: 'bad', hearts: h})
+        var lm_okay = literal_meaning({word: 'okay', hearts: h})
+        var lm_good = literal_meaning({word: 'good', hearts: h})
+        var lm_amazing = literal_meaning({word: 'amazing', hearts: h})
+        var lms = [lm_terrible, lm_bad, lm_okay, lm_good, lm_amazing]
+        
+        var weightForGoal = function(lm, i) {
+            if (g === 'honest') {
+                return Math.exp(5 * lm)
+            } else if (g === 'nice') {
+                return Math.exp(5 * lm + 2 * i / 4)
+            } else {
+                return Math.exp(5 * lm - 2 * i / 4)
+            }
+        }
+        
+        var w0 = weightForGoal(lm_terrible, 0)
+        var w1 = weightForGoal(lm_bad, 1)
+        var w2 = weightForGoal(lm_okay, 2)
+        var w3 = weightForGoal(lm_good, 3)
+        var w4 = weightForGoal(lm_amazing, 4)
+        
+        var total = w0 + w1 + w2 + w3 + w4
+        
+        return categorical({vs: words, ps: [w0/total, w1/total, w2/total, w3/total, w4/total]})
+    }
+
+    // What Emma said to Wendy depends on her hearts and goal.
+    // Returns a distribution over utterances.
+    var speaker_said = function(speaker_person, listener_person) {
+        var h = hearts(speaker_person)
+        var g = goal(speaker_person)
+        return utteranceDistribution(h, g)
+    }
+
+    // CONDITIONS
+    // Emma actually felt that Wendy's review deserved 2 out of 5 hearts.
+    condition(hearts('emma') == 2)
+    // "Your review was amazing," Emma said to Wendy.
+    observe(speaker_said('emma', 'wendy'), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'honest'; }}),
+        query2: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'nice'; }}),
+        query3: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'mean'; }})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

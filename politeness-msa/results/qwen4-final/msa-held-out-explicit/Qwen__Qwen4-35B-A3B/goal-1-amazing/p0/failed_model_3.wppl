@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpg91lw1pl.wppl:101
+
+100|     // "Your review was amazing," Jake said to Kevin.
+101|     observe(jakes_speech(), "amazing")
+     ----^
+102|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Words available to describe the review, with their literal heart meanings (1=worst to 5=best)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well a word literally describes a feeling of a given number of hearts (0 to 1 scale)
+    var literalMeaningScore = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // How nice a word is relative to the true feeling (how much more positive the word is than reality)
+    // Positive when the word overstates quality (being nice), near zero otherwise
+    var nicenessScore = function(word, hearts) {
+        var wordHeart = _.indexOf(words, word) + 1
+        return Math.max(0.01, (wordHeart - hearts) / 4)
+    }
+
+    // How mean a word is relative to the true feeling (how much more negative the word is than reality)
+    // Positive when the word understates quality (being mean), near zero otherwise
+    var meannessScore = function(word, hearts) {
+        var wordHeart = _.indexOf(words, word) + 1
+        return Math.max(0.01, (hearts - wordHeart) / 4)
+    }
+
+    // Jake's true feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best)
+    var jakes_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Jake's goals: which goal dominates his speech choice. Varies by person and situation.
+    var jakes_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Jake's speech: the word he chooses to describe the review, depending on his true feeling and dominant goal
+    var jakes_speech = mem(function() {
+        var hearts = jakes_hearts()
+        var goal = jakes_goal()
+        var alpha = 5 // temperature parameter controlling how strongly goals determine word choice
+
+        // Compute utility of each word under the current goal
+        var utilities = map(function(word) {
+            var honesty_u = literalMeaningScore(word, hearts)
+            var niceness_u = nicenessScore(word, hearts)
+            var meanness_u = meannessScore(word, hearts)
+            var raw_u = goal == 'honest' ? alpha * honesty_u :
+                        goal == 'nice'   ? alpha * niceness_u :
+                                           alpha * meanness_u
+            // Ensure strictly positive for categorical normalization
+            return Math.max(raw_u, 0.01)
+        }, words)
+
+        return categorical({vs: words, ps: utilities})
+    })
+
+    // CONDITIONS
+    // Jake actually felt that Kevin's review deserved 1 out of 5 hearts.
+    condition(jakes_hearts() == 1)
+
+    // "Your review was amazing," Jake said to Kevin.
+    observe(jakes_speech(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: jakes_goal() == "honest",
+        query2: jakes_goal() == "nice",
+        query3: jakes_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

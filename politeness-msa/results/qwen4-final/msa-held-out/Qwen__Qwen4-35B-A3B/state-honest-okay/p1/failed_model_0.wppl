@@ -1,0 +1,104 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmphaw10az4.wppl:106
+
+105|       var normalized_probs = map(function(p) { return p / total }, probs)
+106|       return categorical(labels, normalized_probs)
+     -------------^
+107|     }
+*/
+<START_WEBPPL_MODEL>
+// Helper: song_quality determines the base hearts level
+var song_quality = function() {
+  // Song quality on a scale from 1 to 5 hearts (uniform prior over quality)
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Helper: Sarah's personal sensitivity/taste as a listener
+var sarah_sensitivity = function() {
+  // How much Sarah's personal taste shifts her evaluation (-1, 0, or +1 heart)
+  return uniformDraw([-1, 0, 1])
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  
+  // The quality of Lucy's song, drawn from a uniform distribution over heart levels.
+  var sq = song_quality()
+
+  // Sarah's personal sensitivity/taste as a listener, which can shift her perception up or down.
+  var ss = sarah_sensitivity()
+
+  // Sarah's actual feeling about the song, in hearts (1-5), combining song quality and her sensitivity.
+  var hearts = mem(function(athlete) {
+    if (athlete === 'sarah') {
+      return Math.max(1, Math.min(5, sq + ss))
+    } else {
+      return undefined
+    }
+  })
+
+  // Whether Sarah wants to be honest in her report.
+  var honest = function(person) {
+    if (person === 'sarah') {
+      return flip(0.7) // Most people have a tendency toward honesty
+    }
+    return undefined
+  }
+
+  // What Sarah said to Lucy, based on her true feeling and honesty disposition.
+  // An honest speaker uses literal_meaning to pick the label that best matches her feeling, with noise.
+  // A dishonest speaker may shift their report away from the truth.
+  var said = function(speaker_name, listener_name) {
+    var labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var true_hearts = hearts(speaker_name)
+    var is_honest = honest(speaker_name)
+
+    if (is_honest) {
+      // Honest speaker: choose label proportional to how well it describes her true feeling.
+      // Use literal_meaning to get the match probability for each label at her heart level.
+      var probs = map(function(label) {
+        return literal_meaning({word: label, hearts: true_hearts})
+      }, labels)
+      // Normalize probabilities
+      var total = sum(probs)
+      var normalized_probs = map(function(p) { return p / total }, probs)
+      return categorical(labels, normalized_probs)
+    } else {
+      // Dishonest speaker: may shift report in either direction.
+      // Model as choosing a label with some probability of being shifted.
+      var shifted_hearts = Math.max(1, Math.min(5, true_hearts + uniformDraw([-2, -1, 0, 1, 2])))
+      var probs = map(function(label) {
+        return literal_meaning({word: label, hearts: shifted_hearts})
+      }, labels)
+      var total = sum(probs)
+      var normalized_probs = map(function(p) { return p / total }, probs)
+      return categorical(labels, normalized_probs)
+    }
+  }
+
+  // CONDITIONS
+  // Sarah wanted to be honest.
+  condition(honest('sarah'))
+
+  // "Your song was okay," Sarah said to Lucy.
+  observe(said('sarah', 'lucy'), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's song?
+  return {
+    query1: hearts('sarah')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

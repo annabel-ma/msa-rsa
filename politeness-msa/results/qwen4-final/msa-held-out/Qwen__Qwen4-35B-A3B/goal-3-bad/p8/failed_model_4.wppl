@@ -1,0 +1,94 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp5pyd68uy.wppl:78
+
+77| 
+78|   return categorical({vs: words, ps: normalizedProbs})
+    ---------^
+79| }
+*/
+<START_WEBPPL_MODEL>
+// Helper: how well each word describes a given heart level (0-1 scale)
+var literalMeanings = {
+  terrible: function(hearts) { return literal_meaning({word: 'terrible', hearts: hearts}) },
+  bad:      function(hearts) { return literal_meaning({word: 'bad', hearts: hearts}) },
+  okay:     function(hearts) { return literal_meaning({word: 'okay', hearts: hearts}) },
+  good:     function(hearts) { return literal_meaning({word: 'good', hearts: hearts}) },
+  amazing:  function(hearts) { return literal_meaning({word: 'amazing', hearts: hearts}) }
+}
+
+// Given Kevin's true feeling (hearts) and goal, choose what word Kevin says.
+// Honest: pick word matching true feeling. Nice: upgrade toward positive. Mean: downgrade toward negative.
+var kevin_said_given = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Compute probability scores for each word under each goal
+  var probs = mapIndexed(function(i, word) {
+    var lm = literalMeanings[word](hearts)
+    if (goal === 'honest') {
+      // Say the word that best matches true feeling
+      return Math.pow(lm + 0.05, 3)
+    } else if (goal === 'nice') {
+      // Bias toward more positive words (higher index on hearts scale)
+      var targetHearts = Math.min(5, hearts + 1)
+      var lmTarget = literalMeanings[word](targetHearts)
+      return Math.pow(lm * 0.4 + lmTarget * 0.6 + 0.05, 3)
+    } else {
+      // mean: bias toward more negative words (lower index on hearts scale)
+      var targetHearts = Math.max(1, hearts - 1)
+      var lmTarget = literalMeanings[word](targetHearts)
+      return Math.pow(lm * 0.4 + lmTarget * 0.6 + 0.05, 3)
+    }
+  }, words)
+
+  // Normalize probabilities so they sum to 1
+  var total = sum(probs)
+  var normalizedProbs = map(function(p) { return p / total }, probs)
+
+  return categorical({vs: words, ps: normalizedProbs})
+}
+
+var model = function() {
+  // Kevin's actual feeling about the presentation (1 heart = worst, 5 hearts = best)
+  var kevin_hearts = mem(function(target) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Kevin's communicative goal before speaking
+  var kevin_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // What Kevin actually said, determined by his feeling and goal
+  var kevin_said = mem(function() {
+    return kevin_said_given(kevin_hearts('presentation'), kevin_goal())
+  })
+
+  // CONDITIONS
+  // Kevin actually felt that Jake's presentation deserved 3 out of 5 hearts.
+  condition(kevin_hearts('presentation') == 3)
+  // "Your presentation was bad," Kevin said to Jake.
+  observe(kevin_said(), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: kevin_goal() == 'honest',
+    query2: kevin_goal() == 'nice',
+    query3: kevin_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

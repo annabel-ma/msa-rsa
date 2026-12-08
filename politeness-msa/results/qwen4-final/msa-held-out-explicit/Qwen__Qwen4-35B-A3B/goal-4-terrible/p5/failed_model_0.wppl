@@ -1,0 +1,135 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 140: Did you mean var best_val = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Mika's utterance about Hailey's movie, reasoning about goals (honest/nice/mean)
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances and their valence (how positive/negative they are).
+    // Valence ranges from -1 (very negative) to +1 (very positive).
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var valences = [-1.0, -0.5, 0.0, 0.5, 1.0]
+
+    // Mika's true feeling about the movie, on a scale of 1 heart (worst) to 5 hearts (best).
+    // We condition this at 4 hearts per the scenario.
+    var mika_hearts = mem(function() {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Goal weights for Mika: how much she values being honest, nice, or mean.
+    // These are person- and situation-specific latent variables drawn independently.
+    // Higher weight means that goal more strongly influences word choice.
+    var goal_weights = mem(function() {
+        return {
+            honest: Math.max(gaussian(0.5, 0.3), 0),
+            nice: Math.max(gaussian(0.5, 0.3), 0),
+            mean: Math.max(gaussian(0.5, 0.3), 0)
+        }
+    })
+
+    // Compute the probability of each utterance given Mika's true feeling and goal weights.
+    // The honesty component uses literal_meaning to determine how well each word describes
+    // Mika's actual feeling (on a 0-1 scale).
+    // The niceness component favors positive words (high valence).
+    // The meanness component favors negative words (low valence).
+    // A softmax over the weighted combination determines the final distribution.
+    var utterance_probabilities = function(hearts, weights) {
+        // For each utterance, compute a utility score combining all three goals.
+        var utilities = mapIndexed(function(i, utt) {
+            // Honesty: how accurately does this word describe the true feeling?
+            // literal_meaning returns a value between 0 and 1.
+            var honesty_score = literal_meaning({word: utt, hearts: hearts})
+
+            // Niceness: how much does saying this word make the listener feel good?
+            // Positive valence words are "nice"; we shift valence from [-1,1] to [0,1].
+            var niceness_score = (valences[i] + 1) / 2
+
+            // Meanness: how much does saying this word make the listener feel bad?
+            // Negative valence words are "mean"; we shift valence from [-1,1] to [1,0].
+            var meanness_score = 1 - (valences[i] + 1) / 2
+
+            // Combined utility is a weighted sum of the three goal scores.
+            return weights.honest * honesty_score +
+                   weights.nice * niceness_score +
+                   weights.mean * meanness_score
+        }, utterances)
+
+        // Convert utilities to probabilities via softmax with temperature parameter.
+        var temperature = 0.3
+        var max_utility = max(function(x) {return x}, utilities)
+        var exp_utilities = map(function(u) {return Math.exp((u - max_utility) / temperature)}, utilities)
+        var total = sum(exp_utilities)
+        return map(function(e) {return e / total}, exp_utilities)
+    }
+
+    // Mika chooses what to say based on her true feeling and goal weights.
+    var mika_said = mem(function() {
+        var hearts = mika_hearts()
+        var weights = goal_weights()
+        var probs = utterance_probabilities(hearts, weights)
+        return categorical({ps: probs, vs: utterances})
+    })
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's movie deserved 4 out of 5 hearts.
+    condition(mika_hearts() == 4)
+
+    // "Your movie was terrible," Mika said to Hailey.
+    observe(mika_said(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    //
+    // To answer these queries, we compare each goal weight to the others.
+    // The dominant goal is the one with the highest weight.
+    var dominant_goal = mem(function() {
+        var weights = goal_weights()
+        var goals = ['honest', 'nice', 'mean']
+        var w_vals = [weights.honest, weights.nice, weights.mean]
+        return argMax(function(g) {return g}, goals)
+    })
+
+    // Actually, let's define which goal is dominant properly using the weights.
+    var mika_goal = mem(function() {
+        var weights = goal_weights()
+        var goals = ['honest', 'nice', 'mean']
+        var w_vals = [weights.honest, weights.nice, weights.mean]
+        var best_idx = 0
+        var best_val = weights.honest
+        if (weights.nice > best_val) { best_idx = 1; best_val = weights.nice }
+        if (weights.mean > best_val) { best_idx = 2; best_val = weights.mean }
+        return goals[best_idx]
+    })
+
+    return {
+        query1: mika_goal() == "honest",
+        query2: mika_goal() == "nice",
+        query3: mika_goal() == "mean"
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

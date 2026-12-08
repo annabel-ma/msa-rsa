@@ -1,0 +1,108 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Larry actually felt that Matt's movie deserved some number of hearts (1-5 scale).
+    var larry_hearts = mem(function({speaker}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Larry has a goal when speaking: honest (convey true opinion), nice (make listener feel good), or mean (be deliberately harsh).
+    // Most people default toward being nice when asked directly by a filmmaker about their own movie.
+    var larry_goal_prior = function({speaker}) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.3, 0.5, 0.2]})
+    }
+
+    var larry_goal = mem(function({speaker}) {
+      return larry_goal_prior({speaker: speaker})
+    })
+
+    // Given Larry's true hearts and his goal, Larry chooses an utterance from {terrible, bad, okay, good, amazing}.
+    // The literal_meaning helper maps each word to how well it describes a given heart level (0-1 scale).
+    // Each goal modulates which hearts level Larry acts as if he holds when choosing words.
+    var larry_said_to_matt = function({speaker, listener}) {
+      var hearts = larry_hearts({speaker: speaker})
+      var goal = larry_goal({speaker: speaker})
+
+      // Under each goal, Larry behaves as if his perceived quality differs from his true hearts:
+      // - Honest: conveys true feeling (perceived = actual hearts)
+      // - Nice: inflates perception toward positive (shift up by 2, capped at 5)
+      // - Mean: deflates perception toward negative (shift down by 2, floored at 1)
+      var perceived_hearts_raw = goal == 'honest' ? hearts :
+                                 goal == 'nice' ? hearts + 2 :
+                                                 hearts - 2
+      var perceived_hearts = Math.min(Math.max(perceived_hearts_raw, 1), 5)
+
+      // Choose among the five possible utterances with probability proportional to
+      // how well each word matches the perceived hearts level.
+      return Infer({method: 'enumerate', model: function() {
+        var utterance = categorical({vs: ['terrible', 'bad', 'okay', 'good', 'amazing'],
+                                     ps: [1, 1, 1, 1, 1]})
+        factor(literal_meaning({word: utterance, hearts: perceived_hearts}))
+        return utterance
+      }})
+    }
+
+    // CONDITIONS
+    // Larry actually felt that Matt's movie deserved 2 out of 5 hearts.
+    condition(larry_hearts({speaker: 'larry'}) == 2)
+    // "Your movie was amazing," Larry said to Matt.
+    observe(larry_said_to_matt({speaker: 'larry', listener: 'matt'}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: larry_goal({speaker: 'larry'}) == "honest",
+        query2: larry_goal({speaker: 'larry'}) == "nice",
+        query3: larry_goal({speaker: 'larry'}) == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

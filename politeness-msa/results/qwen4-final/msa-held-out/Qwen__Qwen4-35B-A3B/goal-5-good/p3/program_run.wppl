@@ -1,0 +1,124 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: map a word to its typical hearts range center (1-5 scale)
+var word_hearts_center = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var centers = [1, 2, 3, 4, 5]
+  return _.includes(words, word) ? centers[_.indexOf(words, word)] : 3
+}
+
+// Given a true hearts rating and a target word, compute probability of saying that word
+// based on how well the word matches the rating via literal_meaning
+var word_prob_given_hearts = function(hearts, word) {
+  var match = literal_meaning({word: word, hearts: hearts})
+  // Convert match quality to probability with noise floor so all words have some chance
+  return 0.05 + 0.9 * match
+}
+
+// Given Ann's hearts rating and her goal, return a distribution over utterances
+var ann_said = mem(function(hearts_fn, goal_fn) {
+  return Infer({method: 'enumerate', model: function() {
+    var h = hearts_fn('ann')
+    var g = goal_fn()
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    if (g === 'honest') {
+      // Honest speaker picks the word best matching their true feeling
+      var probs = map(function(w) { return word_prob_given_hearts(h, w) }, words)
+      var total = sum(probs)
+      categorical({ps: map(function(p) { return p / total }, probs), vs: words})
+    } else if (g === 'nice') {
+      // Nice speaker inflates: shifts toward more positive words
+      var probs = mapIndexed(function(i, w) {
+        var base = word_prob_given_hearts(h, w)
+        var inflation = Math.exp(0.8 * (i - (h - 1)))
+        return base * inflation
+      }, words)
+      var total = sum(probs)
+      categorical({ps: map(function(p) { return p / total }, probs), vs: words})
+    } else {
+      // Mean speaker deflates: shifts toward more negative words
+      var probs = mapIndexed(function(i, w) {
+        var base = word_prob_given_hearts(h, w)
+        var deflation = Math.exp(0.8 * ((h - 1) - i))
+        return base * deflation
+      }, words)
+      var total = sum(probs)
+      categorical({ps: map(function(p) { return p / total }, probs), vs: words})
+    }
+  }})
+})
+
+var model = function() {
+  // Ann's true internal evaluation of Diana's solo (scale: 1 heart = worst, 5 hearts = best)
+  var hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Prior over Ann's communicative goal
+  var goalPrior = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+  })
+
+  // CONDITIONS
+  // Ann actually felt that Diana's solo deserved 5 out of 5 hearts.
+  condition(hearts('ann') == 5)
+  // "Your solo was good," Ann said to Diana.
+  observe(ann_said(hearts, goalPrior), "good")
+
+  // QUERIES
+  // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goalPrior() == 'honest',
+    query2: goalPrior() == 'nice',
+    query3: goalPrior() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

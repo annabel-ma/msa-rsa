@@ -1,0 +1,107 @@
+# score: 8.0
+<START_SCRATCHPAD>
+
+In this scenario, Albert baked a cookie and asked Frank for his opinion. We need to model how Frank's true feeling relates to what he said, taking into account his honesty.
+
+**Frank's true feeling:**
+Frank has a genuine internal reaction to the cookie, measured on a scale from 1 heart (terrible) to 5 hearts (amazing). This is drawn from some prior distribution over these five levels. The prior should reflect a reasonable distribution of opinions about someone's homemade cookie — perhaps centered around "okay" or "good" with some spread, since most people's honest reactions cluster in the middle range.
+
+**Honesty:**
+Frank may or may not want to be honest. Honesty is a binary trait that determines whether Frank reports his true feeling or distorts it. In general, most people have some tendency toward honesty but may also engage in politeness. Here we condition on Frank wanting to be honest.
+
+**What Frank says:**
+Given Frank's true feeling (in hearts) and whether he is being honest, Frank chooses a word from {terrible, bad, okay, good, amazing} to describe the cookie. 
+
+- If Frank is being honest, he selects a word using the `literal_meaning` function, which maps each word to a probability distribution over the five heart levels. Specifically, `literal_meaning({word: w, hearts: h})` gives how well word w describes a feeling of h hearts. Frank's utterance distribution when honest is proportional to `literal_meaning({word: w, hearts: frank_hearts})` across all possible words w.
+
+- If Frank were NOT being honest, he might shift his response upward (to be polite) or downward, choosing a word that doesn't accurately reflect his true feeling. But since we condition on honesty, this branch is less relevant.
+
+**The reasoning problem:**
+We observe that Frank said "good." Given that Frank is honest, we need to infer his true feeling. The inference works by Bayesian reasoning: we consider each possible heart level (1–5), compute the probability that an honest Frank would say "good" given that heart level (using `literal_meaning`), and update our prior over heart levels accordingly. Heart levels for which "good" is a more natural description become more likely.
+
+**Key dependencies:**
+- Frank's true feeling (hearts) is drawn from a prior.
+- Frank's honesty is a separate variable (conditioned to be true here).
+- Frank's utterance depends on both his true feeling and his honesty status. When honest, the utterance distribution is determined by `literal_meaning`.
+
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- frank_feeling_hearts
+  - prior over 1–5 hearts
+
+- frank_was_honest
+  - independent binary variable
+
+- say_about_cookie
+  - depends on: frank_feeling_hearts, frank_was_honest, literal_meaning
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper: prior over Frank's true feeling
+var heartPrior = function() {
+  // Most honest opinions cluster in the middle; use a mild bell-shaped prior
+  var probs = [0.1, 0.2, 0.35, 0.25, 0.1]; // terrible, bad, okay, good, amazing
+  return categorical(probs, [1, 2, 3, 4, 5]);
+};
+
+// Helper: whether Frank wants to be honest
+var honestyPrior = function() {
+  return flip(0.7); // generally tends toward honesty
+};
+
+// Helper: what Frank says given his feeling and honesty
+var sayAboutCookieDistribution = function(params) {
+  var speaker = params.speaker;
+  var subject = params.subject;
+  var hearts = mem(frank_feeling_hearts(speaker));
+  var honest = mem(frank_was_honest(speaker));
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+  if (honest) {
+    // Honest speaker: probability of each word proportional to literal_meaning
+    var scores = map(function(w) {
+      return literal_meaning({word: w, hearts: hearts});
+    }, words);
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    return categorical(probs, words);
+  } else {
+    // Dishonest speaker: shifts one word up (politeness bias)
+    var shiftedHearts = Math.min(5, hearts + 1);
+    var scores = map(function(w) {
+      return literal_meaning({word: w, hearts: shiftedHearts});
+    }, words);
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    return categorical(probs, words);
+  }
+};
+
+var say_about_cookie = cache(sayAboutCookieDistribution);
+
+// Frank's true feeling (mem so it stays consistent)
+var frank_feeling_hearts = function(speaker) {
+  return mem(heartPrior());
+};
+
+// Frank's honesty
+var frank_was_honest = function(speaker) {
+  return mem(honestyPrior());
+};
+
+var model = function() {
+  // CONDITIONS
+  // Frank wanted to be honest.
+  condition(frank_was_honest('frank'));
+  // "Your cookie was good," Frank said to Albert.
+  observe(say_about_cookie({speaker: 'frank', subject: 'albert'}), 'good');
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Frank actually felt?
+  return frank_feeling_hearts('frank');
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

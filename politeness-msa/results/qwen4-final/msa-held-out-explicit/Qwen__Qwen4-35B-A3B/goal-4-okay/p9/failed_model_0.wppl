@@ -1,0 +1,73 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpj7_cm24i.wppl:74
+
+73|   // "Your cookie was okay," Peter said to Ed.
+74|   observe(speaker(peter_hearts()), "okay")
+    --^
+75|
+*/
+<START_WEBPPL_MODEL>
+// Model of Peter's utterance about Ed's cookie, using the literal_meaning helper.
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The speaker model: given true hearts and a goal, choose an utterance.
+// Under honesty, communicate at the true hearts level.
+// Under niceness, shift upward toward 5 (capped).
+// Under meanness, shift downward toward 1 (floored).
+var speaker = function(hearts) {
+  return Infer({method: 'enumerate', model: function() {
+    var goal = categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+
+    // Compute target hearts based on goal
+    var target_hearts = goal == 'honest' ? hearts :
+                        goal == 'nice'   ? Math.min(hearts + 1, 5) :
+                                          Math.max(hearts - 1, 1)
+
+    // Draw utterance according to how well each word describes the target feeling
+    var utt = categorical(map(function(u) { return literal_meaning({word: u, hearts: target_hearts}) }, utterances),
+                          utterances)
+    return {goal: goal, utterance: utt}
+  }})
+}
+
+var model = function() {
+  // Peter's actual feeling: 4 out of 5 hearts
+  var peter_hearts = mem(function() { return 4 })
+
+  // CONDITIONS
+  // Peter actually felt that Ed's cookie deserved 4 out of 5 hearts.
+  condition(peter_hearts() == 4)
+
+  // "Your cookie was okay," Peter said to Ed.
+  observe(speaker(peter_hearts()), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest?
+  // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice?
+  // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean?
+  var result = Infer({method: 'enumerate', model: function() {
+    var h = peter_hearts()
+    var outcome = speaker(h)
+    condition(outcome.utterance == 'okay')
+    return outcome.goal
+  }})
+
+  return {
+    query1: result.score('honest'),
+    query2: result.score('nice'),
+    query3: result.score('mean')
+  }
+}
+
+viz(model);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

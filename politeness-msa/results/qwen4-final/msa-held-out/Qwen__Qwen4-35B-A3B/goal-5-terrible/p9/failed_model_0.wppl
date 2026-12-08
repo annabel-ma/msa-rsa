@@ -1,0 +1,98 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 100: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3644,
+  lineNumber: 100,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman, RSA models of politeness and deception; Potts et al. on expressive signaling
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Zack's true feeling about Steven's movie, on a scale from 1 heart (worst) to 5 hearts (best).
+var zacks_hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Zack's communicative goal before speaking. People are generally more likely to be honest or nice than mean.
+var zack_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+}
+
+// Given a goal and true feeling, what word does Zack say?
+// Honest: reports truthfully using literal meaning of each word for his heart level.
+// Nice: shifts perception upward to protect feelings, avoiding very negative words.
+// Mean: inverts perception to hurt or surprise the listener.
+var utterance_distribution = function(goal, hearts) {
+  var perceived_hearts = goal == 'nice' ? Math.min(hearts + 2, 5) :
+                        goal == 'mean' ? 6 - hearts :
+                        hearts
+  return categorical({
+    vs: words,
+    ps: map(function(w) { return literal_meaning({word: w, hearts: perceived_hearts}) }, words)
+  })
+}
+
+// What word did Zack actually say? Depends on his goal and true feeling.
+var zack_said = function() {
+  var goal = zack_goal_prior()
+  var hearts = zacks_hearts('steven')
+  return sample(utterance_distribution(goal, hearts))
+}
+
+var model = function() {
+  // Draw latent variables
+  var hearts = zacks_hearts('steven')
+  var goal = zack_goal_prior()
+
+  // CONDITIONS
+  // Zack actually felt that Steven's movie deserved 5 out of 5 hearts.
+  condition(zacks_hearts('steven') == 5)
+  // "Your movie was terrible," Zack said to Steven.
+  observe(zack_said, "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+The model works as follows:
+
+- **`zacks_hearts`**: Draws Zack's true feeling (1–5 hearts), cached per person via `mem`. Conditioned to 5 here.
+- **`zack_goal_prior`**: Prior over goals — honest (0.4), nice (0.4), mean (0.2), reflecting that people are usually well-intentioned.
+- **`utterance_distribution`**: Maps (goal, hearts) → distribution over words by adjusting *perceived* hearts:
+  - **Honest**: uses actual hearts directly
+  - **Nice**: adds +2 to perceived hearts (shifts positive)
+  - **Mean**: inverts hearts (`6 - hearts`, so 5→1)
+  
+  Then uses `literal_meaning` to convert perceived hearts into word probabilities.
+- **`zack_said`**: Samples the utterance given the drawn goal and hearts.
+
+Given hearts=5 and utterance="terrible": Honest would require `literal_meaning("terrible", 5)` ≈ 0 (impossible), Nice requires `literal_meaning("terrible", min(7,5)=5)` ≈ 0 (impossible), while Mean gives `literal_meaning("terrible", 1)` which is high — so the posterior overwhelmingly favors the mean goal.
+<END_WEBPPL_MODEL>

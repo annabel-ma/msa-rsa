@@ -1,0 +1,113 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // Kara's true feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Uniform prior since we have no information about the actual quality of the presentation.
+  var felt_hearts = mem(function(speaker) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether the speaker wanted to be mean (i.e., wanted to say something harsher than they truly felt).
+  var wanted_to_be_mean = mem(function(speaker) {
+    return flip(0.5)
+  })
+
+  // The set of possible utterances and their corresponding heart values.
+  var utterance_options = [
+    {word: 'terrible', hearts: 1},
+    {word: 'bad',      hearts: 2},
+    {word: 'okay',     hearts: 3},
+    {word: 'good',     hearts: 4},
+    {word: 'amazing',  hearts: 5}
+  ]
+
+  // How the speaker chooses what to say given their true feeling and whether they want to be mean.
+  // A kind speaker picks an utterance proportional to how well it matches their true feeling.
+  // A mean speaker inverts that preference, favouring words that understate the quality.
+  var said = function({speaker}) {
+    return Infer({method: 'enumerate', model: function() {
+      var hearts = felt_hearts(speaker)
+      var is_mean = wanted_to_be_mean(speaker)
+
+      // How well each candidate word describes the speaker's true feeling (0 to 1).
+      var accuracies = map(function(opt) {
+        return literal_meaning(opt)
+      }, utterance_options)
+
+      // Kind speaker: weight proportional to accuracy.
+      // Mean speaker: weight inversely proportional to accuracy (add small epsilon to avoid zero).
+      var weights = is_mean
+        ? map(function(a) { return 1 - a + 0.05 }, accuracies)
+        : map(function(a) { return a + 0.05 }, accuracies)
+
+      // Normalise into a probability distribution.
+      var total = sum(weights)
+      var ps = map(function(w) { return w / total }, weights)
+
+      // Return the chosen utterance word.
+      return categorical({vs: map(function(opt) { return opt.word }, utterance_options), ps: ps})
+    }})
+  }
+
+  // CONDITIONS
+  // Kara wanted to be mean.
+  condition(wanted_to_be_mean('kara'))
+  // "Your presentation was good," Kara said to Molly.
+  observe(said({speaker: 'kara'}), 'good')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's presentation?
+  return {
+    query1: felt_hearts('kara')
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,77 @@
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act framework applied to social communication goals.
+
+var model = function() {
+    // Mika's true feeling about the dance on a 1-to-5 heart scale (1=worst, 5=best).
+    var mika_hearts = mem(function(speaker) {
+      return categorical({ps: [0.1, 0.15, 0.2, 0.3, 0.25], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Mika's communicative goal prior: roughly equal probability for each goal.
+    var mika_goal_prior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    // Mika's actual communicative goal.
+    var mika_goal = function() {
+      return mika_goal_prior()
+    }
+
+    // Given Mika's hearts and goal, what word does she say?
+    // Uses literal_meaning to map words to how well they describe a given heart level.
+    var mika_said = function({speaker, listener}) {
+      var hearts = mika_hearts(speaker)
+      var goal = mika_goal()
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // Compute match scores between each word and Mika's true feeling.
+      var matches = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+      }, words)
+
+      // Goal-dependent bias: honest follows true feeling, nice prefers positive words, mean prefers negative words.
+      var biases = mapIndexed(function(i, word) {
+        if (goal == 'honest') {
+          return 1.0
+        } else if (goal == 'nice') {
+          return i >= 3 ? 2.0 : 0.3   // good(3), amazing(4) boosted; terrible(0), bad(1) suppressed
+        } else {
+          return i <= 1 ? 2.0 : 0.3   // terrible(0), bad(1) boosted; good(3), amazing(4) suppressed
+        }
+      }, words)
+
+      // Combined log-probability: match quality times goal-based bias.
+      var log_probs = mapIndexed(function(i, match) {
+        return Math.log(Math.max(matches[i] * biases[i], 0.001))
+      }, words)
+
+      // Return as a distribution so observe() can call .score() on it.
+      return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(words)
+        factor(log_probs[words.indexOf(word)])
+        return word
+      }})
+    }
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's dance deserved 4 out of 5 hearts.
+    condition(mika_hearts('mika') == 4)
+
+    // "Your dance was bad," Mika said to Hailey.
+    observe(mika_said({speaker: 'mika', listener: 'hailey'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: mika_goal() == "honest",
+      query2: mika_goal() == "nice",
+      query3: mika_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

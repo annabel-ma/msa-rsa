@@ -1,0 +1,89 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmps11r9v3s.wppl:95
+
+94|     // "Your song was okay," Cheryl said to Rebecca.
+95|     observe(said_by_cheryl({person: 'cheryl'}), "okay")
+    ----^
+96|
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank et al. RSA models of politeness and indirect speech acts
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances about a song
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The set of communicative goals
+    var goals = ['honest', 'nice', 'mean']
+
+    // Cheryl's true feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var cheryl_hearts = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Cheryl's communicative goal: honest (report truthfully), nice (be encouraging), or mean (be harsh). Each equally likely a priori.
+    var cheryl_goal = mem(function({person}) {
+        return categorical({vs: goals, ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Given Cheryl's true hearts and goal, compute the hearts value she targets when choosing a word.
+    // Honest: reports true feeling unchanged. Nice: inflates by ~1.5 hearts to be encouraging. Mean: deflates by ~1.5 hearts to be harsh.
+    var goal_adjusted_hearts = function({hearts, goal}) {
+        return goal == 'honest' ? hearts :
+               goal == 'nice' ? Math.min(hearts + 1.5, 5) :
+               Math.max(hearts - 1.5, 1)
+    }
+
+    // Distribution over what Cheryl could say, given her true feeling and goal.
+    // She picks the word whose literal meaning best matches her goal-adjusted hearts, with some noise.
+    var said_by_cheryl = function({person}) {
+        var hearts = cheryl_hearts({person: person})
+        var goal = cheryl_goal({person: person})
+        var adjusted = goal_adjusted_hearts({hearts: hearts, goal: goal})
+        var match_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: adjusted})
+        }, words)
+        // Convert match scores to probabilities with temperature for noise
+        var temp = 0.15
+        var log_probs = map(function(s) { return s / temp }, match_scores)
+        var max_log = max(function(x) { return x }, log_probs)
+        var probs = map(function(lp) { return Math.exp(lp - max_log) }, log_probs)
+        // Add a floor to ensure all probabilities are strictly positive for categorical
+        var floored = map(function(p) { return p + 0.01 }, probs)
+        var total = sum(floored)
+        var normalized = map(function(p) { return p / total }, floored)
+        return categorical({vs: words, ps: normalized})
+    }
+
+    // CONDITIONS
+    // Cheryl actually felt that Rebecca's song deserved 3 out of 5 hearts.
+    condition(cheryl_hearts({person: 'cheryl'}) == 3)
+    // "Your song was okay," Cheryl said to Rebecca.
+    observe(said_by_cheryl({person: 'cheryl'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = cheryl_goal({person: 'cheryl'})
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

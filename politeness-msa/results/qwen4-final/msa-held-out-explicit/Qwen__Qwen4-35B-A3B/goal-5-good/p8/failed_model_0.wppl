@@ -1,0 +1,135 @@
+/* ERROR:
+dist { params: { shape: 1, scale: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Helper: which goal is dominant given the goal weights
+var argMaxGoal = function(weights) {
+  var goals = ['honest', 'nice', 'mean']
+  return goals[argMax(function(g) { return weights[g] }, goals)]
+}
+
+// Utility of an utterance for the honesty goal: how well the word describes the true feeling (0 to 1)
+var utility_honest = function({hearts, word}) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Utility of an utterance for the niceness goal: prefer words that make Kelly feel better than deserved.
+// If the true feeling is already high, even the best word can't do much more; if low, a positive word helps a lot.
+var utility_nice = function({hearts, word}) {
+  // Map each word to its heart value
+  var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  var word_val = word_hearts[word]
+  // Niceness utility: how much above the true feeling this word lifts Kelly's perception, normalized.
+  // If the word exceeds the true feeling, it's nice; the bigger the gap, the nicer.
+  // But we also consider how well the word describes the feeling overall (so "amazing" for 1 heart is very nice but maybe not credible).
+  var lift = Math.max(0, word_val - hearts) / 4  // normalize to 0-1 range
+  // Also factor in that a positive-sounding word is generally nice
+  var positivity = (word_val - 1) / 4  // 0 for terrible, 1 for amazing
+  return 0.6 * lift + 0.4 * positivity
+}
+
+// Utility of an utterance for the meanness goal: prefer words that make Kelly feel worse than deserved.
+var utility_mean = function({hearts, word}) {
+  var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  var word_val = word_hearts[word]
+  // Meanness utility: how much below the true feeling this word drags Kelly's perception down.
+  var drop = Math.max(0, hearts - word_val) / 4  // normalize to 0-1 range
+  // Also factor in that a negative-sounding word is generally mean
+  var negativity = (5 - word_val) / 4  // 1 for terrible, 0 for amazing
+  return 0.6 * drop + 0.4 * negativity
+}
+
+// Pragmatic speaker model: Justine chooses an utterance based on her true feeling and goal weights.
+var speaker_utterance = cache(function({hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    // Draw goal weights from a Dirichlet-like prior (using uniform over simplex approximated by gamma draws)
+    var w_honest = gamma(1, 1)
+    var w_nice = gamma(1, 1)
+    var w_mean = gamma(1, 1)
+    var total_w = w_honest + w_nice + w_mean
+    var p_honest = w_honest / total_w
+    var p_nice = w_nice / total_w
+    var p_mean = w_mean / total_w
+
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word = categorical({
+      vs: words,
+      ps: map(function(w) {
+        var u_h = utility_honest({hearts: hearts, word: w})
+        var u_n = utility_nice({hearts: hearts, word: w})
+        var u_m = utility_mean({hearts: hearts, word: w})
+        // Combined utility is weighted sum of goal utilities
+        var combined = p_honest * u_h + p_nice * u_n + p_mean * u_m
+        // Convert to probability via softmax-like approach
+        return Math.exp(combined * 5)
+      }, words)
+    })
+
+    return {word: word, goal: argMaxGoal({honest: p_honest, nice: p_nice, mean: p_mean}),
+            p_honest: p_honest, p_nice: p_nice, p_mean: p_mean}
+  }})
+})
+
+var model = function() {
+  // Justine's true feeling about the review (1-5 hearts)
+  var hearts_justine_felt = mem(function({person}) {
+    // Prior: uniform over 1-5 hearts
+    uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // CONDITIONS
+  // Justine actually felt that Kelly's review deserved 5 out of 5 hearts.
+  condition(hearts_justine_felt({person: 'justine'}) == 5)
+
+  // "Your review was good," Justine said to Kelly.
+  observe(speaker_utterance({hearts: 5}), "good")
+
+  // Now we need to infer the goal. We re-run inference with the same structure.
+  // Since speaker_utterance already conditions internally, we need to extract the goal from the posterior.
+  // Let's restructure: draw everything here and use factor for the observation.
+
+  // Actually, let's redo this properly. The speaker_utterance function returns a distribution.
+  // We need to observe what she said and then query the goal.
+  // Let's inline the speaker model here so we can access all latents.
+
+  // Re-draw goal weights (these are part of the outer model now)
+  var w_honest = gamma(1, 1)
+  var w_nice = gamma(1, 1)
+  var w_mean = gamma(1, 1)
+  var total_w = w_honest + w_nice + w_mean
+  var p_honest = w_honest / total_w
+  var p_nice = w_nice / total_w
+  var p_mean = w_mean / total_w
+
+  var goal = argMaxGoal({honest: p_honest, nice: p_nice, mean: p_mean})
+
+  // Compute the probability of saying "good" given hearts=5 and these goal weights
+  var hearts = 5
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var word_probs = map(function(w) {
+    var u_h = utility_honest({hearts: hearts, word: w})
+    var u_n = utility_nice({hearts: hearts, word: w})
+    var u_m = utility_mean({hearts: hearts, word: w})
+    var combined = p_honest * u_h + p_nice * u_n + p_mean * u_m
+    return Math.exp(combined * 5)
+  }, words)
+  var prob_good = word_probs[3] / sum(word_probs)
+
+  // Observe that Justine said "good"
+  factor(Math.log(prob_good))
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

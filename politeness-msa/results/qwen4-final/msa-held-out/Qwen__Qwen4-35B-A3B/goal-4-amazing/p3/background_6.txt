@@ -1,0 +1,152 @@
+# score: 9.0
+<START_SCRATCHPAD>
+Emma baked cookies and has no idea how they taste. She asks Wendy, who just tasted one, for her opinion. The scenario involves a speaker (Wendy) who holds an internal feeling about the quality of the cookie and must choose what to say to the asker (Emma).
+
+The core causal structure begins with the actual quality of the cookie, which is represented as a "hearts" value on a scale from 1 to 5. This represents Wendy's private, genuine assessment of the taste. 
+
+Before speaking, Wendy forms a communicative goal. Her goal determines how she translates her internal feeling into speech. We can model three primary goals: being honest, being nice, or being mean. 
+- If her goal is to be honest, she aims to accurately report her true feeling.
+- If her goal is to be nice, she aims to make Emma feel good, perhaps by exaggerating the quality if her true feelings were negative, or confirming them if positive.
+- If her goal is to be mean, she might understate the quality to hurt Emma's feelings, even if the cookie was good.
+
+Wendy chooses her utterance based on this goal and her internal state. The available utterances map to descriptive words: 'terrible', 'bad', 'okay', 'good', and 'amazing'. These words correspond to the heart scale. For example, 'amazing' typically maps to 5 hearts, while 'terrible' maps to 1 heart. However, the mapping depends on the goal. A "nice" speaker might use a word that corresponds to a higher number of hearts than they actually felt to please the listener. An "honest" speaker uses the word that best matches their actual feeling. A "mean" speaker might use a word corresponding to fewer hearts than they actually experienced.
+
+Finally, we observe Wendy's speech. We need to infer which goal she likely had, given that she said "amazing" despite knowing (in the condition) that the cookie deserved only 4 hearts. The inference relies on understanding that saying "amazing" (5 hearts equivalent) when the reality is 4 hearts suggests a motivation other than strict literal honesty, possibly niceness.
+
+<START_CONCEPT_TRACE>
+- wendys_hearts
+- wendys_goal
+- meaning_of_words
+- wendys_speech
+  - depends on: wendys_hearts, wendys_goal, meaning_of_words
+</END_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var wendys_hearts = function(args) {
+  // Wendy's actual feeling about the cookie, from 1 to 5 hearts.
+  // In the model, this will be conditioned to 4.
+  return args.hearts;
+};
+
+var wendys_goal = function(args) {
+  // Wendy's communicative goal: 'honest', 'nice', or 'mean'.
+  return args.goal;
+};
+
+var meaning_of_words = function(word) {
+  // Maps a spoken word to its typical heart rating (1-5).
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var ratings = [1, 2, 3, 4, 5];
+  var index = words.indexOf(word);
+  return ratings[index];
+};
+
+var wendys_speech = function(args) {
+  // Returns a distribution over what Wendy says, given her hearts and goal.
+  var hearts = args.hearts;
+  var goal = args.goal;
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  // Determine the target heart rating she wants to convey based on goal
+  var target_hearts;
+  if (goal === 'honest') {
+    target_hearts = hearts; // Report truthfully
+  } else if (goal === 'nice') {
+    // Exaggerate slightly to be nice, or maintain if already high
+    target_hearts = Math.min(5, hearts + 1);
+  } else if (goal === 'mean') {
+    // Understate to be mean
+    target_hearts = Math.max(1, hearts - 1);
+  }
+  
+  // Map target hearts back to words with some noise/uncertainty
+  // The speaker tries to hit the target word but might slip
+  var probs = map(function(w) {
+    var w_rating = meaning_of_words(w);
+    var distance = Math.abs(w_rating - target_hearts);
+    // Higher probability for closer words
+    return distance === 0 ? 0.8 : (distance === 1 ? 0.1 : 0.05);
+  }, words);
+  
+  // Normalize probabilities
+  var sum_probs = sum(probs);
+  var normalized_probs = map(function(p) { return p / sum_probs; }, probs);
+  
+  return categorical(normalized_probs, words);
+};
+
+var model = function() {
+  // 1. Sample Wendy's goal
+  var goal = mem(function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+  });
+  
+  // 2. Determine actual hearts (Conditioned in main block)
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+  
+  // 3. Generate speech based on goal and hearts
+  var speech_dist = wendys_speech({hearts: hearts, goal: goal});
+  
+  return {
+    goal: goal,
+    hearts: hearts,
+    speech: sample(speech_dist)
+  };
+};
+
+// CONDITIONS
+// Wendy actually felt that Emma's cookie deserved 4 out of 5 hearts.
+condition(wendys_hearts({hearts: 4}) == 4);
+
+// "Your cookie was amazing," Wendy said to Emma.
+// Note: The prompt parse uses observe(wendys_speech(...), "amazing").
+// We must replicate the logic where the observation updates the belief about the goal.
+observe(wendys_speech({hearts: 4, goal: Infer({method:'enumerate', model: function(){ return mem('wendys_goal') }})}), "amazing");
+
+
+// Actually, simpler approach matching the parse structure directly:
+var wendys_goal_fn = function(person) {
+   // This function is used in the query context to retrieve the inferred variable
+   return Infer({method: 'enumerate', model: function() {
+      var g = mem('goal_var');
+      return g;
+   }}).goal; 
+};
+
+// Let's rewrite the model execution to match the specific queries requested.
+
+var main_model = function() {
+  var goal = mem('goal_var'); // 'honest', 'nice', 'mean'
+  var hearts = 4; // Fixed by condition
+  
+  // Condition: Wendy felt 4 hearts.
+  // (Implicitly handled by passing 4 to the speech function)
+  
+  // Observation: She said "amazing"
+  observe(wendys_speech({hearts: hearts, goal: goal}), "amazing");
+  
+  return {
+    goal: goal
+  };
+};
+
+// Run inference
+var posterior = Infer({method: 'enumerate', model: main_model});
+
+// QUERIES
+// Query 1: Likelihood goal was honest
+var prob_honest = posterior.event(function(x){return x.goal === 'honest'}).probability();
+print("Probability Honest:", prob_honest);
+
+// Query 2: Likelihood goal was nice
+var prob_nice = posterior.event(function(x){return x.goal === 'nice'}).probability();
+print("Probability Nice:", prob_nice);
+
+// Query 3: Likelihood goal was mean
+var prob_mean = posterior.event(function(x){return x.goal === 'mean'}).probability();
+print("Probability Mean:", prob_mean);
+```
+<END_SCRATCHPAD>

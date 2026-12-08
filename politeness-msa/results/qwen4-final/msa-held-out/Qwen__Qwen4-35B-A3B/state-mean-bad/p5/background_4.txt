@@ -1,0 +1,116 @@
+# score: 8.0
+<START_SCRATCHPAD>
+
+Tom designed a mobile app but has no idea how people feel about it. Bill looked at the app and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is drawn from some prior distribution over these five levels.
+
+Bill also has a dispositional tendency toward meanness: with some probability he wants to be mean in this interaction. This desire to be mean is independent of his actual feeling about the app.
+
+When Tom asks Bill "How was my app?", Bill must choose one of five words to describe the app: terrible, bad, okay, good, or amazing. Each word corresponds to a literal meaning on the hearts scale — terrible maps to about 1 heart, bad to about 2 hearts, okay to about 3 hearts, good to about 4 hearts, and amazing to about 5 hearts. The function `literal_meaning` gives the degree to which each word describes a given number of hearts.
+
+If Bill does not want to be mean, he chooses a word that honestly reflects his true feeling, selecting the word whose literal meaning best matches his actual hearts rating (with some noise/softmax so it's not perfectly deterministic). If Bill wants to be mean, he strategically chooses a word that is more negative than his true feeling would warrant — for instance, if he felt 4 hearts (good), he might say "bad" instead. His meanness strategy involves picking a word that underrepresents his true positive feeling, using a pragmatic/strategic choice process that favors negative words weighted by how mean they are relative to his true feeling.
+
+A listener (or observer) hearing Bill's utterance reasons backward: they know Bill's disposition (whether he wanted to be mean), and they use a pragmatic speaker model to infer what Bill actually felt. If Bill wanted to be mean, the listener accounts for the fact that Bill's stated word may underrepresent his true feeling, shifting the posterior upward relative to a naive literal interpretation.
+
+The key causal chain is:
+1. Bill's true feeling (app_felt_hearts) is drawn from a prior over {1,2,3,4,5}.
+2. Bill's meanness disposition (wanted_to_be_mean) is drawn independently.
+3. Bill's utterance depends on both his true feeling and his meanness disposition: without meanness, he speaks honestly; with meanness, he strategically picks a more negative word.
+4. Given the observed utterance and the knowledge that Bill wanted to be mean, we update our belief about his true feeling.
+
+<START_CONCEPT_TRACE>
+- app_felt_hearts_prior
+  - prior distribution over hearts 1-5
+
+- mean_disposition
+  - probability Bill wants to be mean
+
+- literal_word_mapping
+  - mapping from words to hearts values for literal_meaning
+
+- honest_speaker
+  - depends on: app_felt_hearts_prior, literal_word_mapping
+  - distribution over words given true feeling, choosing word that matches feeling
+
+- mean_speaker
+  - depends on: app_felt_hearts_prior, literal_word_mapping
+  - distribution over words given true feeling when wanting to be mean, favoring negative words
+
+- speaker
+  - depends on: app_felt_hearts_prior, mean_disposition, honest_speaker, mean_speaker
+  - chooses between honest and mean speaking based on disposition
+
+- wanted_to_be_mean
+  - depends on: mean_disposition
+
+- app_felt_hearts
+  - depends on: app_felt_hearts_prior
+
+- pragmatic_listener_inference
+  - depends on: speaker, app_felt_hearts_prior
+  - infers true feeling from utterance accounting for meanness
+<END_CONCEPT_TRACE>
+
+</END_SCRATCHPAD>
+
+```webppl
+// Prior over Bill's true feeling about the app (1-5 hearts)
+var app_felt_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Probability that Bill wants to be mean
+var mean_prob = 0.5;
+
+// The set of possible utterances
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Honest speaker: chooses a word matching true feeling, with some noise
+var honest_speaker = function(hearts) {
+  var log_probs = map(function(w) {
+    var lm = literal_meaning({word: w, hearts: hearts});
+    // Higher literal match => higher probability; add small baseline
+    return Math.exp(lm * 5);
+  }, words);
+  return categorical(normalize(log_probs), words);
+};
+
+// Mean speaker: chooses a word that is more negative than warranted
+var mean_speaker = function(hearts) {
+  // A mean speaker prefers negative words, especially those below their true feeling
+  var log_probs = mapIndexed(function(i, w) {
+    var lm = literal_meaning({word: w, hearts: hearts});
+    // How negative is this word? (lower index = more negative)
+    var negativity = 4 - i; // terrible=4, bad=3, okay=2, good=1, amazing=0
+    // Mean speakers boost negative words, penalize positive ones
+    // Especially if the true feeling is high, saying something very negative is "meaner"
+    var meanness_bonus = negativity * (hearts / 5) * 2;
+    return Math.exp(meanness_bonus + lm * 1);
+  }, words);
+  return categorical(normalize(log_probs), words);
+};
+
+var model = function() {
+  // Bill's true feeling
+  var hearts = mem(app_felt_hearts_prior());
+
+  // Bill's disposition
+  var is_mean = mem(flip(mean_prob));
+
+  // Bill's utterance depends on feeling and disposition
+  var dist = is_mean ? mean_speaker(hearts) : honest_speaker(hearts);
+  var utterance = sample(dist);
+
+  // CONDITIONS
+  // Bill wanted to be mean.
+  condition(is_mean == true);
+  // "Your app was bad," Bill said to Tom.
+  observe(dist, "bad");
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's app?
+  return hearts;
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

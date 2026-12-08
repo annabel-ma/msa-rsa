@@ -1,0 +1,124 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpaye1i4yn.wppl:132
+
+131|   // "Your cookie was okay," Lucy said to Sarah.
+132|   observe(lucy_said(), 'okay')
+     --^
+133|
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: map a word to its typical hearts rating (1-5 scale)
+var wordToHearts = function(word) {
+  var mapping = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+  return mapping[word]
+}
+
+// Helper: get the index of a value in a list
+var indexOf = function(val, list) {
+  var indices = filter(function(x) { return x[1] == val }, 
+                      mapIndexed(function(i, x) { return [i, x] }, list))
+  return indices.length > 0 ? indices[0][0] : -1
+}
+
+// Prior over Lucy's true feeling about the cookie (1-5 hearts)
+var prior_hearts = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over goal weights for honesty, niceness, and meanness
+// Each goal weight is drawn from a Beta-like distribution on [0, 1]
+var prior_goal_weights = function() {
+  var honesty_weight = beta(2, 2)
+  var niceness_weight = beta(2, 2)
+  var meanness_weight = beta(2, 2)
+  return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+}
+
+// Check if Lucy wanted to be nice (niceness weight is high relative to others)
+var wanted_to_be_nice = function(person) {
+  var goals = prior_goal_weights()
+  // Niceness is the dominant goal
+  return goals.niceness >= goals.honesty && goals.niceness >= goals.meanness && goals.niceness > 0.5
+}
+
+// Compute how well an utterance serves each goal given a true feeling
+var utterance_goal_scores = function(utterance, true_hearts) {
+  var utterance_hearts = wordToHearts(utterance)
+  
+  // Honesty score: how close the utterance is to the true feeling
+  // Higher when the word matches the actual quality
+  var honesty_score = 1.0 - Math.abs(utterance_hearts - true_hearts) / 4.0
+  
+  // Niceness score: how much the utterance makes Sarah feel good
+  // Higher when the word connotes higher quality than the truth
+  var niceness_score = utterance_hearts >= true_hearts ? 
+    (utterance_hearts - true_hearts + 1) / 5.0 : 
+    0.1 / (1 + Math.abs(utterance_hearts - true_hearts))
+  
+  // Meanness score: how much the utterance makes Sarah feel bad
+  // Higher when the word connotes lower quality than the truth
+  var meanness_score = utterance_hearts <= true_hearts ? 
+    (true_hearts - utterance_hearts + 1) / 5.0 : 
+    0.1 / (1 + Math.abs(utterance_hearts - true_hearts))
+  
+  return {honesty: honesty_score, niceness: niceness_score, meanness: meanness_score}
+}
+
+// Lucy's utterance model: chooses a word based on her true feeling and goal weights
+var lucy_said = function() {
+  var true_hearts = prior_hearts()
+  var goals = prior_goal_weights()
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // For each utterance, compute weighted utility based on goals
+  var utilities = map(function(utt) {
+    var scores = utterance_goal_scores(utt, true_hearts)
+    return goals.honesty * scores.honesty + 
+           goals.niceness * scores.niceness + 
+           goals.meanness * scores.meanness
+  }, utterances)
+  
+  // Normalize to probabilities using softmax
+  var max_util = max(function(x) { return x }, utilities)
+  var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+  var sum_exp = sum(exp_utilities)
+  var probs = map(function(eu) { return eu / sum_exp }, exp_utilities)
+  
+  var chosen_utterance = categorical({vs: utterances, ps: probs})
+  return chosen_utterance
+}
+
+// The full model
+var model = function() {
+  var true_hearts = prior_hearts()
+  var goals = prior_goal_weights()
+  
+  // CONDITIONS
+  // Lucy wanted to be nice.
+  condition(goals.niceness >= goals.honesty && goals.niceness >= goals.meanness && goals.niceness > 0.5)
+  
+  // "Your cookie was okay," Lucy said to Sarah.
+  observe(lucy_said(), 'okay')
+  
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Lucy actually felt about Sarah's cookie?
+  return {
+    query1: true_hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

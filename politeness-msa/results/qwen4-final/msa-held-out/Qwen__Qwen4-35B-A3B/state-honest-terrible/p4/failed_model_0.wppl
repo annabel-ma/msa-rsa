@@ -1,0 +1,78 @@
+/* ERROR:
+ReferenceError: honest is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmpjeoqk8fp.wppl:99
+
+ 98| 
+ 99| var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+     ----------------------^
+100| var __msa_support = __msa_posterior.support();
+*/
+<START_WEBPPL_MODEL>
+var kelly_feeling_prior = function() {
+  // Kelly's genuine feeling about the poem on a scale of 1 heart (worst) to 5 hearts (best).
+  // Most people have moderate reactions; extreme reactions are less common.
+  return categorical({ps: [0.15, 0.20, 0.30, 0.20, 0.15], vs: [1, 2, 3, 4, 5]})
+}
+
+var honest_disposition = function() {
+  // Whether Kelly wants to be honest in what she says.
+  return flip(0.7)
+}
+
+// Maps each utterance word to its corresponding heart level.
+var meaning = function(word) {
+  var wordToHearts = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+  return wordToHearts[word]
+}
+
+var speaker = function(feeling) {
+  // Kelly chooses an utterance given her true feeling and whether she wants to be honest.
+  return Infer({method: 'enumerate', model: function() {
+    var isHonest = honest_disposition()
+    var utterance = uniformDraw(['terrible', 'bad', 'okay', 'good', 'amazing'])
+    if (isHonest) {
+      // An honest speaker reports her true feeling by choosing the matching word.
+      factor(meaning(utterance) === feeling ? 0 : -1e10)
+    } else {
+      // A dishonest speaker may say anything, but tends toward more positive words for social politeness.
+      var politenessBias = literal_meaning({word: utterance, hearts: feeling})
+      factor(politenessBias)
+    }
+    return utterance
+  }})
+}
+
+var model = function() {
+  // Kelly's actual feeling about Justine's poem (1-5 hearts).
+  var kelly_feeling = kelly_feeling_prior()
+
+  // CONDITIONS
+  // Kelly wanted to be honest.
+  condition(honest('kelly'))
+  // "Your poem was terrible," Kelly said to Justine.
+  observe(speaker(kelly_feeling), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt about Justine's poem?
+  return {
+    query1: kelly_feeling
+  }
+}
+
+var honest = cache(function(person) {
+  // Whether this person wants to be honest.
+  return honest_disposition()
+})
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

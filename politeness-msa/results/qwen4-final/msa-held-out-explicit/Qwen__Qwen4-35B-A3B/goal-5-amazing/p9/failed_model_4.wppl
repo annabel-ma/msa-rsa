@@ -1,0 +1,131 @@
+/* ERROR:
+ReferenceError: indexOf is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmptfagmxpy.wppl:121
+
+120| var what_lucy_said = function({hearts}) {
+121|   return Infer({method: 'enumerate', model: function() {
+     ---------^
+122|     var g = goal('lucy')
+*/
+<START_WEBPPL_MODEL>
+// Model of Lucy's utterance about Sarah's presentation using an RSA-style pragmatic speaker model.
+
+// Prior over heart levels (1 = worst to 5 = best), uniform before any evidence.
+var heartPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over communicative goals: honest, nice, or mean.
+var goalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given a goal, the weights placed on honesty, niceness, and meanness.
+var goalWeights = function(g) {
+  g == 'honest' ? {honesty: 0.7, niceness: 0.15, meanness: 0.15} :
+  g == 'nice'   ? {honesty: 0.15, niceness: 0.7, meanness: 0.15} :
+                  {honesty: 0.15, niceness: 0.15, meanness: 0.7}
+}
+
+// The set of possible utterances.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Temperature parameter controlling how deterministically Lucy picks the highest-utility word.
+var alpha = 5
+
+// Helper: compute niceness score for a word given true hearts level.
+// Niceness is how much the word overrates the truth (makes listener feel good).
+var nicenessScoreForWord = function(w, hearts) {
+  var higherLevels = []
+  if (hearts < 5) higherLevels.push(5)
+  if (hearts < 4) higherLevels.push(4)
+  if (hearts < 3) higherLevels.push(3)
+  if (hearts < 2) higherLevels.push(2)
+  if (higherLevels.length === 0) return 0
+  return mean(map(function(h) { return literal_meaning({word: w, hearts: h}) }, higherLevels))
+}
+
+// Helper: compute meanness score for a word given true hearts level.
+// Meanness is how much the word underrates the truth (makes listener feel bad).
+var meannessScoreForWord = function(w, hearts) {
+  var lowerLevels = []
+  if (hearts > 1) lowerLevels.push(1)
+  if (hearts > 2) lowerLevels.push(2)
+  if (hearts > 3) lowerLevels.push(3)
+  if (hearts > 4) lowerLevels.push(4)
+  if (lowerLevels.length === 0) return 0
+  return mean(map(function(h) { return literal_meaning({word: w, hearts: h}) }, lowerLevels))
+}
+
+// Utility of saying each utterance given true hearts and goal weights.
+var utteranceUtility = function(hearts, weights) {
+  return map(function(w) {
+    // How well this word describes the true feeling (honesty component).
+    var honestyScore = literal_meaning({word: w, hearts: hearts})
+
+    // Niceness: how positive the word sounds relative to the truth.
+    var nicenessScore = nicenessScoreForWord(w, hearts)
+
+    // Meanness: how negative the word sounds relative to the truth.
+    var meannessScore = meannessScoreForWord(w, hearts)
+
+    return weights.honesty * honestyScore +
+           weights.niceness * nicenessScore +
+           weights.meanness * meannessScore
+  }, utterances)
+}
+
+// Lucy's internal evaluation (memoized so it stays consistent within a sample).
+var lucys_hearts = mem(function(person) {
+  return heartPrior()
+})
+
+// Lucy's communicative goal (memoized).
+var goal = mem(function(person) {
+  return goalPrior()
+})
+
+// Pragmatic speaker model: Lucy chooses an utterance proportional to exp(alpha * utility).
+// Uses Infer with factor to build a proper distribution object.
+var what_lucy_said = function({hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var g = goal('lucy')
+    var weights = goalWeights(g)
+    var utilities = utteranceUtility(hearts, weights)
+    var utt = uniformDraw(utterances)
+    var idx = indexOf(utt, utterances)
+    factor(alpha * utilities[idx])
+    return utt
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Lucy actually felt that Sarah's presentation deserved 5 out of 5 hearts.
+  condition(lucys_hearts('lucy') == 5)
+  // "Your presentation was amazing," Lucy said to Sarah.
+  observe(what_lucy_said({hearts: lucys_hearts('lucy')}), 'amazing')
+
+  // QUERIES
+  // Query 1: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal('lucy') == 'honest',
+    query2: goal('lucy') == 'nice',
+    query3: goal('lucy') == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

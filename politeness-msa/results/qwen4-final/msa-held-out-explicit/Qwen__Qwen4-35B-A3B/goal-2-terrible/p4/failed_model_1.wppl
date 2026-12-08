@@ -1,0 +1,98 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     -------------------------^
+203| }
+
+    at /tmp/tmp8sf_7rqn.wppl:7
+
+6| var max = function(f, ar){ 
+7|     return maxWith(f, ar)[1]
+   -----------^
+8| }
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act framework applied to politeness and honesty in communication.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each word describes a given feeling level (0-1 scale), using the provided helper function.
+var wordFit = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Steven's actual feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+var hearts = mem(function(speaker) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Steven's communicative goal: be honest (match words to feelings), be nice (make the person feel good), or be mean (make the person feel bad).
+var goalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given Steven's goal, compute a probability distribution over words.
+// For honesty: choose the word that best matches the true feeling (higher fit = more likely).
+// For niceness: choose the word that makes the author feel as good as possible (words with higher fit are preferred).
+// For meanness: choose the word that makes the author feel as bad as possible (words with lower fit are preferred).
+var goalWordDistribution = function(goal, hearts) {
+  var fits = map(function(w) {return wordFit(w, hearts)}, words)
+  var maxFit = max(fits)
+  var minFit = min(fits)
+  // Compute scores for each word based on the goal, then convert to probabilities via softmax-like weighting.
+  var scores = mapIndexed(function(i, w) {
+    var f = fits[i]
+    if (goal == 'honest') {
+      // Honest: prefer words whose meaning matches the feeling well.
+      return Math.exp(5 * f)
+    } else if (goal == 'nice') {
+      // Nice: prefer positive words regardless of true feeling.
+      return Math.exp(5 * f)
+    } else {
+      // Mean: prefer negative words regardless of true feeling.
+      return Math.exp(5 * (1 - f))
+    }
+  }, words)
+  var total = sum(scores)
+  var probs = map(function(s) {return s / total}, scores)
+  return categorical({vs: words, ps: probs})
+}
+
+// Steven chooses an utterance by sampling from the word distribution determined by his active goal.
+var speaker_said = cache(function(args) {
+  var speaker_hearts = args.hearts
+  return Infer({method: 'enumerate', model: function() {
+    var goal = goalPrior()
+    var dist = goalWordDistribution(goal, speaker_hearts)
+    var utterance = sample(dist)
+    return utterance
+  }})
+})
+
+var model = function() {
+  var goal = goalPrior()
+
+  // CONDITIONS
+  // Steven actually felt that Zack's poem deserved 2 out of 5 hearts.
+  condition(hearts('steven') == 2)
+  // "Your poem was terrible," Steven said to Zack.
+  observe(speaker_said({speaker: 'steven', hearts: 2}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

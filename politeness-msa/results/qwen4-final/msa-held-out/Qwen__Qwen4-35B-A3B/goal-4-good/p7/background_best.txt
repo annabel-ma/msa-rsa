@@ -1,0 +1,101 @@
+<START_SCRATCHPAD>
+Peter has a true feeling about the poem, represented as hearts from 1 to 5. We are told it is 4.
+
+Peter has a goal when responding: he could be honest (report his true feeling), nice (say something kind regardless of truth), or mean (say something unkind). Each goal is equally likely a priori.
+
+Given Peter's goal and his true hearts, Peter chooses a word to say. The probability of each word depends on how well it matches his true feeling (via literal_meaning) modulated by his goal:
+- If honest: Peter picks the word whose literal meaning best matches his actual hearts.
+- If nice: Peter tends to pick positive words (good, amazing) even if his true feeling doesn't fully warrant them.
+- If mean: Peter tends to pick negative words (terrible, bad) even if his true feeling is more positive.
+
+The utterance space is {terrible, bad, okay, good, amazing}.
+
+A listener (Ed) observes what Peter said but not Peter's goal or true feeling directly. Ed reasons about which combination of goal and utterance-generation process would produce the observed utterance, updating beliefs about Peter's goal.
+
+Since Peter's hearts are 4 (quite positive), saying "good" is consistent with being honest (it somewhat matches 4 hearts), also consistent with being nice (good is a positive word), but inconsistent with being mean (mean would lead to a negative word). So Ed should infer that Peter was likely honest or nice, and unlikely mean.
+
+Key concepts:
+- peter_hearts: Peter's true feeling (conditioned to 4)
+- peter_goal: Peter's communicative goal (honest/nice/mean)
+- peter_said: the distribution over words given goal and hearts, using literal_meaning to weight word choices
+- observe: what Peter actually said ("good")
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- peter_hearts
+- peter_goal
+- literal_meaning
+- peter_said
+  - depends on: peter_hearts, peter_goal, literal_meaning
+- observe_peter_said
+  - depends on: peter_said
+</START_CONCEPT_TRACE>
+
+Now I'll write the WebPPL model:
+
+```webppl
+// Helper: get Peter's true hearts about the poem
+var peter_hearts = function(poem) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })()
+}
+
+// Peter's goal: honest, nice, or mean
+var peter_goal = function() {
+  return mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+  })()
+}
+
+// Given a goal and hearts, what word does Peter say?
+var peter_said = function(args) {
+  var speaker = args.speaker
+  var hearts = args.hearts
+  var goal = peter_goal()
+  var h = peter_hearts('poem')
+  
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // Compute likelihood of each word based on goal and hearts
+  var log_probs = map(function(word) {
+    var lm = literal_meaning({word: word, hearts: h})
+    if (goal === 'honest') {
+      // Honest: pick word proportional to how well it matches true feeling
+      return Math.pow(lm + 0.01, 3)
+    } else if (goal === 'nice') {
+      // Nice: boost positive words, dampen negative ones
+      var positivity = mapIndexed(function(i, w) { return i / 4; }, words)
+      return Math.pow(lm + 0.01, 1) * Math.pow(positivity[i] + 0.1, 2)
+    } else {
+      // Mean: boost negative words, dampen positive ones
+      var negativity = mapIndexed(function(i, w) { return 1 - i / 4; }, words)
+      return Math.pow(lm + 0.01, 1) * Math.pow(negativity[i] + 0.1, 2)
+    }
+  }, words)
+  
+  // Normalize to probabilities
+  var total = sum(log_probs)
+  var probs = map(function(x) { return x / total; }, log_probs)
+  
+  return categorical(probs, words)
+}
+
+var model = function() {
+  // Set Peter's true hearts
+  condition(peter_hearts('poem') == 4)
+  
+  // Observe what Peter said
+  observe(peter_said({speaker: 'peter', hearts: 4}), 'good')
+  
+  // Return queries
+  return {
+    query1: peter_goal() === 'honest',
+    query2: peter_goal() === 'nice',
+    query3: peter_goal() === 'mean'
+  }
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

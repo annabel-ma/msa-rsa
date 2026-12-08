@@ -1,0 +1,108 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmppteyu7ak.wppl:119
+
+118|   // "Your poem was bad," Henry said to George.
+119|   observe(said_by_henry(hearts(), honesty_goal(), niceness_goal(), meanness_goal()), "bad")
+     --^
+120|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map a continuous valence to hearts (1-5)
+var valence_to_hearts = function(valence) {
+  return Math.max(1, Math.min(5, Math.round(3 + 2 * valence)))
+}
+
+// Helper: get the target heart level for each utterance
+var utterance_target_hearts = function(utterance) {
+  var targets = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+  return targets[utterance]
+}
+
+// Compute utility of saying a given utterance, given Henry's hearts and goals
+var utterance_utility = function(utterance, actual_hearts, honesty_goal, niceness_goal, meanness_goal) {
+  var target_hearts = utterance_target_hearts(utterance)
+  
+  // Accuracy: how well the word describes Henry's actual feeling (0 to 1)
+  var accuracy = literal_meaning({word: utterance, hearts: actual_hearts})
+  
+  // Niceness: if the utterance makes George feel better than the truth
+  var niceness = target_hearts > actual_hearts ? (target_hearts - actual_hearts) / 4 : 0
+  
+  // Meanness: if the utterance makes George feel worse than the truth
+  var meanness = target_hearts < actual_hearts ? (actual_hearts - target_hearts) / 4 : 0
+  
+  // Combined utility weighted by goals
+  return honesty_goal * accuracy + 
+         niceness_goal * niceness + 
+         meanness_goal * meanness
+}
+
+// Distribution over what Henry could say, given his hearts and goals
+var said_by_henry = cache(function(actual_hearts, honesty_goal, niceness_goal, meanness_goal) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utilities = map(function(u) { 
+    return utterance_utility(u, actual_hearts, honesty_goal, niceness_goal, meanness_goal) 
+  }, utterances)
+  // Softmax with temperature to control stochasticity
+  var temperature = 0.5
+  var scaled_utilities = map(function(u) { return u / temperature }, utilities)
+  var max_util = max(function(x) { return x }, scaled_utilities)
+  var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, scaled_utilities)
+  var sum_exp = sum(exp_utilities)
+  var probs = map(function(e) { return e / sum_exp }, exp_utilities)
+  return categorical({vs: utterances, ps: probs})
+})
+
+var model = function() {
+  // Henry's actual feeling about the poem (continuous valence from -1 to 1)
+  var valence = mem(function() {
+    return gaussian(0, 0.5)
+  })
+
+  // Henry's hearts rating derived from his valence (1-5 scale)
+  var hearts = mem(function() {
+    return valence_to_hearts(valence())
+  })
+
+  // Henry's goal strengths (each uniform on [0, 1])
+  var honesty_goal = mem(function() {
+    return uniformDraw([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+  })
+
+  var niceness_goal = mem(function() {
+    return uniformDraw([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+  })
+
+  var meanness_goal = mem(function() {
+    return uniformDraw([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+  })
+
+  // Whether Henry wanted to be honest (high honesty goal)
+  var henry_wanted_to_be_honest = honesty_goal() >= 0.7
+
+  // CONDITIONS
+  // Henry wanted to be honest.
+  condition(henry_wanted_to_be_honest)
+
+  // "Your poem was bad," Henry said to George.
+  observe(said_by_henry(hearts(), honesty_goal(), niceness_goal(), meanness_goal()), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Henry actually felt about George's poem?
+  return {
+    query1: hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,131 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Based on Frank & Goodman RSA-style pragmatic speaker model for politeness/honesty tradeoff
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The five possible utterances, corresponding roughly to hearts levels 1-5
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Chris's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best)
+    var chris_hearts_prior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Chris's communicative goals: how much each goal matters to them.
+    // Each weight is between 0 and 1; higher means that goal matters more.
+    var chris_goals = mem(function() {
+        return {
+            honesty: beta(2, 2),   // centered around 0.5
+            niceness: beta(2, 2),  // centered around 0.5
+            meanness: beta(2, 2)   // centered around 0.5
+        }
+    })
+
+    // Whether Chris wanted to be nice (niceness is the dominant goal)
+    var wanted_to_be_nice = function(person) {
+        var goals = chris_goals()
+        return goals.niceness > goals.honesty && goals.niceness > goals.meanness
+    }
+
+    // How well an utterance matches a given hearts level, using literal_meaning
+    // Returns a value between 0 and 1
+    var utterance_hearts_match = function(utterance, hearts) {
+        var word_map = {
+            'terrible': 'terrible',
+            'bad': 'bad',
+            'okay': 'okay',
+            'good': 'good',
+            'amazing': 'amazing'
+        }
+        return literal_meaning({word: word_map[utterance], hearts: hearts})
+    }
+
+    // Speaker model: Chris chooses a word by balancing honesty, niceness, and meanness goals.
+    // - Honesty: probability proportional to how well the word matches true feeling
+    // - Niceness: probability proportional to how positively the word makes Sean feel
+    // - Meanness: probability proportional to how negatively the word makes Sean feel
+    var speaker = function(hearts, goals) {
+        return Infer({method: 'enumerate', model: function() {
+            var utterance = uniformDraw(utterances)
+
+            // How honestly does this word describe the true feeling? (0 to 1)
+            var match = utterance_hearts_match(utterance, hearts)
+
+            // How good does this word make Sean feel? (higher = more positive feedback)
+            var positivity = match
+
+            // How bad does this word make Sean feel? (higher = more negative feedback)
+            var negativity = 1 - match
+
+            // Combined utility: weighted sum of goal satisfactions
+            factor(goals.honesty * Math.log(Math.max(match, 0.001)) +
+                   goals.niceness * Math.log(Math.max(positivity, 0.001)) +
+                   goals.meanness * Math.log(Math.max(negativity, 0.001)))
+
+            return utterance
+        }})
+    }
+
+    // Draw Chris's true feeling about the poem
+    var chris_hearts = chris_hearts_prior()
+
+    // CONDITIONS
+    // Chris wanted to be nice.
+    condition(wanted_to_be_nice('chris'))
+    // "Your poem was terrible," Chris said to Sean.
+    observe(speaker(chris_hearts, chris_goals()), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's poem?
+    return {
+        query1: chris_hearts
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

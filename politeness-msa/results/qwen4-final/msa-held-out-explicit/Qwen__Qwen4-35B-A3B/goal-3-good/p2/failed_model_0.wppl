@@ -1,0 +1,85 @@
+/* ERROR:
+ReferenceError: kelly_hearts is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmp8g7gd9v0.wppl:106
+
+105| 
+106| var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+     ----------------------^
+107| var __msa_support = __msa_posterior.support();
+*/
+<START_WEBPPL_MODEL>
+// Helper: the five words Kelly could use, ordered from worst to best.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: map a word to its "valence" on a 0-4 scale (how positive it is).
+var wordValence = function(word) {
+    var valences = {'terrible': 0, 'bad': 1, 'okay': 2, 'good': 3, 'amazing': 4}
+    return valences[word]
+}
+
+// Helper: compute the probability that Kelly says each word given her hearts and goal.
+// Returns an array of probabilities over the words array.
+var kelly_word_distribution = function(hearts, goal) {
+    // For each candidate word, compute a score based on the goal.
+    var scores = map(function(word) {
+        var lm = literal_meaning({word: word, hearts: hearts})
+        var wv = wordValence(word) / 4.0  // normalize valence to [0, 1]
+
+        if (goal === 'honest') {
+            // Honesty: strongly weight the literal meaning match.
+            return Math.pow(lm, 5) + 0.001
+        } else if (goal === 'nice') {
+            // Niceness: favor positive words regardless of true feeling.
+            // Mix in some honesty so it's not purely valence-driven.
+            return Math.pow(wv, 2) * 0.7 + Math.pow(lm, 3) * 0.3 + 0.001
+        } else {
+            // Mean: favor negative words regardless of true feeling.
+            return Math.pow(1 - wv, 2) * 0.7 + Math.pow(lm, 3) * 0.3 + 0.001
+        }
+    }, words)
+
+    // Convert scores to a probability distribution via softmax-like normalization.
+    var total = sum(scores)
+    return map(function(s) { return s / total }, scores)
+}
+
+var model = function() {
+    // Draw Kelly's dominant communicative goal from a prior.
+    var kelly_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Compute the distribution over what Kelly could say given her hearts and goal.
+    var kelly_said_what = mem(function() {
+        var dist = kelly_word_distribution(kelly_hearts(), kelly_goal())
+        return categorical({vs: words, ps: dist})
+    })
+
+    // CONDITIONS
+    // Kelly actually felt that Justine's presentation deserved 3 out of 5 hearts.
+    condition(kelly_hearts() == 3)
+    // "Your presentation was good," Kelly said to Justine.
+    observe(kelly_said_what(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kelly_goal() == "honest",
+        query2: kelly_goal() == "nice",
+        query3: kelly_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

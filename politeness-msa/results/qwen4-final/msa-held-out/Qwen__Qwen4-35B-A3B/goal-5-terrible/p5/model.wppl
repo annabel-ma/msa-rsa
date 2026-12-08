@@ -1,0 +1,75 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Nathan's true feeling about the recital performance, on a scale from 1 heart (worst) to 5 hearts (best).
+  var nathan_hearts = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Nathan's communicative goal: honest (report true opinion), nice (say something kind), or mean (say something unkind).
+  var nathan_goal = mem(function({person}) {
+    return categorical([0.33, 0.33, 0.34], ['honest', 'nice', 'mean'])
+  })
+
+  // The set of possible utterances Nathan could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given Nathan's goal and true feeling, what does Nathan say?
+  // If honest: pick the utterance that best matches their true feeling (with some noise).
+  // If nice: pick a positive-sounding utterance (with some noise).
+  // If mean: pick a negative-sounding utterance (with some noise).
+  var nathan_says = function({person}) {
+    var hearts = nathan_hearts({person: person})
+    var goal = nathan_goal({person: person})
+
+    // Compute how well each utterance describes Nathan's true feeling using literal_meaning.
+    var match_scores = map(function(utt) {
+      return literal_meaning({word: utt, hearts: hearts})
+    }, utterances)
+
+    // Depending on the goal, adjust the probabilities of saying each utterance.
+    var goal_adjusted_probs = mapIndexed(function(i, score) {
+      if (goal === 'honest') {
+        // Honest: probability proportional to how well the word matches the true feeling.
+        // Add a small floor so there is some noise.
+        return Math.pow(score + 0.01, 3)
+      } else if (goal === 'nice') {
+        // Nice: prefer positive words (good, amazing). Boost those with higher scores but also add a strong prior for positive words.
+        var positivity_bonus = i >= 3 ? 0.3 : (i === 2 ? 0.05 : 0.0)
+        return Math.pow(score + 0.01, 1) + positivity_bonus
+      } else {
+        // Mean: prefer negative words (terrible, bad). Boost those with lower scores but also add a strong prior for negative words.
+        var negativity_bonus = i <= 1 ? 0.3 : (i === 2 ? 0.05 : 0.0)
+        return Math.pow(1 - score + 0.01, 1) + negativity_bonus
+      }
+    }, match_scores)
+
+    // Normalize to get a proper distribution.
+    var total = sum(goal_adjusted_probs)
+    var normalized_probs = map(function(p) { return p / total }, goal_adjusted_probs)
+
+    return categorical(normalized_probs, utterances)
+  }
+
+  // CONDITIONS
+  // Nathan actually felt that Patrick's recital performance deserved 5 out of 5 hearts.
+  condition(nathan_hearts({person: 'nathan'}) == 5)
+  // "Your recital performance was terrible," Nathan said to Patrick.
+  observe(Infer({model: function() { return nathan_says({person: 'nathan'}) }}), 'terrible')
+
+  // QUERIES
+  // Query 1: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: nathan_goal({person: 'nathan'}) == 'honest',
+    query2: nathan_goal({person: 'nathan'}) == 'nice',
+    query3: nathan_goal({person: 'nathan'}) == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

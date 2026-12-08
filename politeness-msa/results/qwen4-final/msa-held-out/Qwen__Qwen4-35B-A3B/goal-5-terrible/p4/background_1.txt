@@ -1,0 +1,101 @@
+# score: 8.0
+<START_SCRATCHPAD>
+The scenario involves a speaker (Zack) who has observed an event (Steven's monologue) and must communicate their assessment to the listener (Steven). The key tension is between Zack's true belief about the quality of the monologue and what Zack actually says, mediated by Zack's communicative goal.
+
+Zack's true feeling about the monologue is represented as a number of hearts on a scale from 1 (worst) to 5 (best). This is the ground truth quality assessment. We are given that Zack felt it deserved 5 out of 5 hearts.
+
+Zack has a communicative goal when speaking. The possible goals are: being honest (telling the truth), being nice (protecting the listener's feelings or being socially graceful), or being mean (intentionally saying something hurtful or misleading). These goals are drawn from some prior distribution over goals.
+
+Zack's speech is determined by both Zack's true feeling (hearts) and Zack's goal. A literal meaning function maps a heart rating to a word: terrible, bad, okay, good, or amazing. When Zack's goal is honesty, Zack says the word that literally matches his true feeling. When Zack's goal is niceness, Zack may soften or shift the utterance away from a harsh truth (e.g., if the truth is positive, niceness might not change much; but if the truth were negative, niceness would make it sound better than it is). When Zack's goal is meanness, Zack may deliberately say something that contradicts or misrepresents the truth in a hurtful way.
+
+The literal meaning of each word corresponds to a heart level: terrible maps to roughly 1 heart, bad to 2 hearts, okay to 3 hearts, good to 4 hearts, and amazing to 5 hearts. The literal_meaning function gives the degree to which each word describes a given heart level.
+
+Given that Zack truly felt 5 hearts (amazing) but said "terrible," we need to reason backward about which goal best explains this discrepancy. Saying "terrible" about something that was amazing is inconsistent with honesty. It could be consistent with meanness (deliberately being cruel or sarcastic) or possibly extreme niceness taken ironically, though niceness more naturally involves softening negatives rather than contradicting positives.
+
+The model structure:
+- Zack's hearts about Steven's monologue: the true quality assessment (conditioned to 5).
+- Zack's goal: drawn from a prior over {honest, nice, mean}.
+- Zack's speech: a distribution over utterances {terrible, bad, okay, good, amazing}, determined by Zack's hearts and Zack's goal. Under honesty, the utterance matches the literal meaning of the hearts. Under niceness, the utterance is shifted toward a more positive/comforting valence relative to the truth. Under meanness, the utterance is shifted toward a more negative/hurtful valence relative to the truth.
+
+We observe that Zack said "terrible" and condition that Zack's hearts equal 5. From these observations, we infer the posterior over Zack's goal.
+
+<START_CONCEPT_TRACE>
+- zacks_hearts
+- zacks_goal
+- zacks_speech
+  - depends on: zacks_hearts, zacks_goal
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code.
+
+```webppl
+// Helper: map from heart level to the most natural word
+var heartToWord = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    return words[hearts - 1]
+}
+
+// Helper: given a heart level and a goal, compute a distribution over utterances
+var utteranceDist = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Compute how well each word literally matches the true hearts
+    var literalProbs = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+    }, words)
+    
+    if (goal === 'honest') {
+        // Say the word that best matches the true feeling
+        // Mostly use the literal match, with small noise
+        var smoothed = map(function(p) { return p + 0.01 }, literalProbs)
+        var total = sum(smoothed)
+        return categorical(map(function(p) { return p / total }, smoothed), words)
+    } else if (goal === 'nice') {
+        // Shift utterances toward more positive words (away from terrible/bad)
+        // If the truth is already positive, niceness doesn't change much
+        // If the truth is negative, niceness makes it sound better
+        var niceWeights = mapIndexed(function(i, w) {
+            // Bonus for more positive words (higher index = more positive)
+            var positivityBonus = i * 0.3
+            var base = literalProbs[i] + 0.01
+            return base * Math.exp(positivityBonus)
+        }, words)
+        var totalNice = sum(niceWeights)
+        return categorical(map(function(p) { return p / totalNice }, niceWeights), words)
+    } else if (goal === 'mean') {
+        // Shift utterances toward more negative words (away from good/amazing)
+        // If the truth is negative, meanness amplifies it
+        // If the truth is positive, meanness says something cruelly opposite
+        var meanWeights = mapIndexed(function(i, w) {
+            // Bonus for more negative words (lower index = more negative)
+            var negativityBonus = (4 - i) * 0.3
+            var base = literalProbs[i] + 0.01
+            return base * Math.exp(negativityBonus)
+        }, words)
+        var totalMean = sum(meanWeights)
+        return categorical(map(function(p) { return p / totalMean }, meanWeights), words)
+    }
+}
+
+var model = function() {
+    // Zack's true feeling about Steven's monologue (1-5 hearts)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+    condition(hearts() == 5)
+    
+    // Zack's communicative goal
+    var goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+    })
+    
+    // Zack's speech given hearts and goal
+    observe(utteranceDist(hearts(), goal()), 'terrible')
+    
+    return {
+        zacks_goal: goal()
+    }
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

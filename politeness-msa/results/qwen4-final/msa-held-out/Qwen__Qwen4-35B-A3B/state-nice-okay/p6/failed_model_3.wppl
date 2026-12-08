@@ -1,0 +1,82 @@
+/* ERROR:
+TypeError: t is not a function
+    at original-msa-replication/node_modules/webppl/src/util.js:44
+
+43|       while (t) {
+44|         t = t()
+    ------------^
+45|       }
+
+    at /tmp/tmpz_ikpygn.wppl:74
+
+73|       // Compute log-probability for each utterance using literal_meaning.
+74|       var log_probs = map(function(utt) {
+    ----------------------^
+75|         var raw_fit = literal_meaning({word: utt, hearts: effective_hearts})
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Prior distribution over heart ratings (1=worst to 5=best), centered around 3 with some spread.
+    var felt_hearts_prior = function({person}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    }
+
+    // Whether a given person wants to be nice in their evaluation.
+    var wanted_to_be_nice = mem(function(person) {
+      return flip(0.5)
+    })
+
+    // Maps each utterance to the heart level it literally describes.
+    var utterance_meaning = function(utterance) {
+      var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var hearts = [1, 2, 3, 4, 5]
+      return _.includes(utterances, utterance) ? hearts[utterances.indexOf(utterance)] : 3
+    }
+
+    // A pragmatic speaker chooses an utterance based on how well it matches their true feelings,
+    // adjusted by whether they want to be nice. When wanting to be nice, the effective feeling is
+    // inflated toward positive, making positive utterances more likely and negative ones less likely.
+    var speaker = cache(function(person, listener) {
+      var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var true_hearts = felt_hearts_prior({person: person})
+      var nice = wanted_to_be_nice(person)
+
+      // When being nice, inflate the perceived feeling so that saying something
+      // more positive than one truly feels becomes more attractive.
+      var effective_hearts = nice ? Math.min(true_hearts + 1.5, 5) : true_hearts
+
+      // Compute log-probability for each utterance using literal_meaning.
+      var log_probs = map(function(utt) {
+        var raw_fit = literal_meaning({word: utt, hearts: effective_hearts})
+        var fit = (!_.isNumber(raw_fit) || isNaN(raw_fit)) ? 0.001 : Math.max(raw_fit, 0.001)
+        return Math.log(fit)
+      }, utterances)
+
+      // Normalize log probs to get probabilities.
+      var max_log = max(function(x){return x}, log_probs)
+      var exp_probs = map(function(lp) { return Math.exp(lp - max_log) }, log_probs)
+      var total = sum(exp_probs)
+      var probs = map(function(p) { return p / total }, exp_probs)
+
+      return categorical({vs: utterances, ps: probs})
+    })
+
+    // CONDITIONS
+    // Patrick wanted to be nice.
+    condition(wanted_to_be_nice('patrick'))
+    // "Your solo was okay," Patrick said to Nathan.
+    observe(speaker('patrick', 'nathan'), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Patrick actually felt about Nathan's solo?
+    return {
+      query1: felt_hearts_prior({person: 'patrick'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

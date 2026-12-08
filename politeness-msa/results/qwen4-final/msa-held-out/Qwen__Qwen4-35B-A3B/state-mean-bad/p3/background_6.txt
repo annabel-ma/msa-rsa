@@ -1,0 +1,89 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Henry composed a song and wants to know what George thinks of it. George has just heard the song and forms a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is drawn from some prior distribution over the five levels.
+
+George then decides whether to be mean or not — this is an independent disposition that affects how he communicates his true opinion. If George wants to be mean, he may distort his communication to be harsher than his actual feeling warrants; if he does not want to be mean, he communicates more honestly.
+
+The way George translates his internal feeling into words depends on both his true feeling (measured in hearts) and his communicative intent. The mapping from hearts to words uses the literal_meaning function: each word (terrible, bad, okay, good, amazing) has a natural association with certain heart levels. A mean speaker shifts the communication away from honesty — for instance, by choosing a word that implies a worse evaluation than their true feeling, or by being more likely to use negative words regardless of their actual assessment. An honest speaker chooses a word proportionally to how well it matches their true feeling via the literal meaning scores.
+
+George says "Your song was bad" to Henry. Henry hears this but does not know George's true feelings or whether George wanted to be mean. We, as observers, know that George wanted to be mean and that he said "bad." We need to infer George's actual feeling (in hearts) by reasoning backwards: given that George wanted to be mean and chose to say "bad," what is his most likely true internal evaluation?
+
+A pragmatic listener (us) reasons about George's communicative behavior: a mean person who says "bad" might actually feel worse than "bad" suggests (so "bad" could be an understatement even from a mean perspective), or they might genuinely think the song is around "bad" level but are being deliberately harsh in tone. The key inference is that a mean speaker saying "bad" likely corresponds to a lower-than-average true feeling, since a mean person would exaggerate negativity — but "bad" is already quite negative, so the true feeling might be at the lower end (1-2 hearts) or moderate (2-3 hearts), depending on how much distortion we expect from meanness.
+
+The model works as follows: draw George's true feeling from a uniform prior over 1-5 hearts. Determine whether George wants to be mean (conditioned to be true). Given the true feeling and the meanness disposition, compute a distribution over what George could say — using literal_meaning scores adjusted by the meanness factor (a mean speaker downweights positive words and upweights negative words relative to their literal match). Then observe that George said "bad."
+
+- heartsPrior
+- wantedToBeMean
+- sayAboutSong
+  - depends on: heartsPrior, wantedToBeMean
+- hearts
+  - depends on: heartsPrior
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- wantedToBeMean
+- sayAboutSong
+  - depends on: heartsPrior, wantedToBeMean
+- hearts
+  - depends on: heartsPrior
+</END_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```webppl
+// Helper: literal_meaning is provided externally
+
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+};
+
+var wantedToBeMean = function(person) {
+  // Whether the person wants to be mean - conditioned externally
+  return flip(0.5)
+};
+
+var sayAboutSong = function({person, hearts}) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var isMean = wantedToBeMean(person)
+  
+  // Compute literal meaning scores for each word given the hearts
+  var scores = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, words)
+  
+  // If mean, adjust scores: boost negative words, suppress positive words
+  // Negative words are terrible(0), bad(1); positive are good(3), amazing(4); neutral is okay(2)
+  var adjustedScores = mapIndexed(function(i, s) {
+    if (!isMean) {
+      return s
+    } else {
+      // Mean speaker exaggerates negativity
+      // Multiply negative-word scores upward, positive-word scores downward
+      var meannessFactor = i <= 1 ? 2.0 : (i === 2 ? 0.7 : 0.3)
+      return s * meannessFactor
+    }
+  }, scores)
+  
+  // Normalize to get probabilities
+  var total = sum(adjustedScores)
+  var probs = map(function(s) { return s / total }, adjustedScores)
+  
+  return categorical(probs, words)
+};
+
+var model = function() {
+  // CONDITIONS
+  condition(wantedToBeMean('george'))
+  observe(sayAboutSong({person: 'george', hearts: hearts}), "bad")
+  
+  // QUERIES
+  return {
+    hearts: hearts
+  }
+};
+
+var samples = Infer({method: 'enumerate', model: model})
+samples
+```
+<END_SCRATCHPAD>

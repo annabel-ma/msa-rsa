@@ -1,0 +1,116 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Matt's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var matt_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether a person is honest (reports their true feelings without distortion).
+    var honest = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // Given a person's true hearts and whether they are being honest, what word do they say?
+    // Returns a distribution over possible utterances.
+    var utterance_from_feeling = function({person, hearts}) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var is_honest = honest(person)
+        if (is_honest) {
+            // Honest speaker: choose the word whose literal meaning best matches his actual hearts.
+            var scores = map(function(word) {
+                return literal_meaning({word: word, hearts: hearts})
+            }, words)
+            var max_score = max(function(w) {
+                return literal_meaning({word: w, hearts: hearts})
+            }, words)
+            var probs = map(function(score) {
+                return score === max_score ? 1 : 0.01
+            }, scores)
+            return categorical({vs: words, ps: probs})
+        } else {
+            // Dishonest speaker: may shift the rating up or down for social reasons.
+            var raw_shift = hearts + uniformDraw([-1, 0, 1])
+            var shifted_hearts = Math.max(Math.min(raw_shift, 5), 1)
+            var scores = map(function(word) {
+                return literal_meaning({word: word, hearts: shifted_hearts})
+            }, words)
+            var max_score = max(function(w) {
+                return literal_meaning({word: w, hearts: shifted_hearts})
+            }, words)
+            var probs = map(function(score) {
+                return score === max_score ? 1 : 0.01
+            }, scores)
+            return categorical({vs: words, ps: probs})
+        }
+    }
+
+    // The speaker model for Matt: wraps utterance_from_feeling in Infer({method:'enumerate'})
+    // so that observe() receives a proper distribution object.
+    var speaker_matt = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = matt_hearts('matt')
+            return utterance_from_feeling({person: 'matt', hearts: hearts})
+        }})
+    }
+
+    // CONDITIONS
+    // Matt wanted to be honest.
+    condition(honest('matt'))
+    // "Your dance was amazing," Matt said to Larry.
+    observe(speaker_matt(), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's dance?
+    return {
+        query1: matt_hearts('matt')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

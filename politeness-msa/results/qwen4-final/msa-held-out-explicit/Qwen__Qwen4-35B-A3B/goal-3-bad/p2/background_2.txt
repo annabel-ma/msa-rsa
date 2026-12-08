@@ -1,0 +1,278 @@
+# score: 4.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Patrick) has observed a performance and must communicate their evaluation to the performer (Nathan). The causal structure involves how Patrick's internal assessment of the quality of the work interacts with their communicative goals to produce an utterance.
+
+**World Structure:**
+
+1. **True Quality (hearts):** The actual quality of Nathan's dance as Patrick perceived it, measured on a scale from 1 heart (worst) to 5 hearts (best). This is the ground truth about how good the performance was. In this case, it is given as 3 hearts.
+
+2. **Communicative Goals:** Patrick has three competing motivational goals that influence what he says:
+   - **Honesty:** The desire to accurately convey the true quality of the work. Higher honesty means Patrick's utterance will closely match the literal meaning of the hearts rating.
+   - **Niceness:** The desire to make Nathan feel good about his performance. Higher niceness means Patrick will tend to upgrade his language relative to the true quality (e.g., saying "good" when the truth is "okay").
+   - **Meanness:** The desire to make Nathan feel bad. Higher meanness means Patrick will tend to downgrade his language relative to the true quality.
+
+   Each goal varies independently from person to person and situation to situation. We model each as drawn from a distribution over possible values (e.g., low, medium, high), representing the degree to which that goal matters to Patrick in this situation.
+
+3. **Utterance Selection:** Given the true hearts rating and the three goal strengths, Patrick selects one of five possible words: "terrible," "bad," "okay," "good," or "amazing." The probability of choosing each word depends on:
+   - How well each word matches the true quality (via `literal_meaning`, which maps hearts ratings to word appropriateness scores).
+   - How much each word would make Nathan feel better (niceness direction) or worse (meanness direction).
+   
+   Specifically, for each candidate word, we compute a utility that combines:
+   - The literal accuracy of the word given the true hearts (weighted by the honesty goal).
+   - How positive/negative the effect of the word is on Nathan's feelings (weighted by niceness and meanness goals respectively).
+   
+   Patrick chooses the word with the highest combined utility. Words that are more negative than the truth score higher under meanness; words that are more positive than the truth score higher under niceness; words that match the truth score higher under honesty.
+
+4. **Listener Inference:** Nathan (or an outside observer) hears the utterance and reasons backward about Patrick's goals. Since the true hearts are known (3), hearing "bad" (which is below the midpoint) tells us something about the relative weights of honesty, niceness, and meanness. If Patrick were highly honest, he would likely have said "okay" rather than "bad." Saying "bad" when the truth is 3 hearts suggests either low honesty, or high meanness, or some combination.
+
+The key insight is that the utterance is determined by the interaction of the true quality and the three goals, and observing the utterance allows us to update our beliefs about which goals were most salient for Patrick.
+
+<START_CONCEPT_TRACE>
+- hearts
+- honesty
+- niceness
+- meanness
+- wordUtilities
+  - depends on: hearts, honesty, niceness, meanness
+- speaker
+  - depends on: wordUtilities
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map hearts (1-5) to position on valence scale (-2 to +2)
+var heartsToValence = function(h) {
+    return h - 3; // 1->-2, 2->-1, 3->0, 4->1, 5->2
+};
+
+// Helper: get the valence of each word option
+var wordValences = [
+    {word: "terrible", valence: -2},
+    {word: "bad", valence: -1},
+    {word: "okay", valence: 0},
+    {word: "good", valence: 1},
+    {word: "amazing", valence: 2}
+];
+
+// Compute the utility of each word given hearts, honesty, niceness, meanness
+var wordUtilities = function(hearts, honesty, niceness, meanness) {
+    var trueValence = heartsToValence(hearts);
+    
+    return map(function(w) {
+        // Literal accuracy: how well the word matches the true quality
+        // Use literal_meaning if available, otherwise use distance-based measure
+        var lm = literal_meaning({word: w.word, hearts: hearts});
+        
+        // Niceness benefit: how much the word makes Nathan feel better
+        // Positive if word is more positive than truth, negative if less
+        var nicenessBenefit = w.valence - trueValence;
+        
+        // Meanness benefit: how much the word makes Nathan feel worse
+        // Positive if word is more negative than truth
+        var meannessBenefit = trueValence - w.valence;
+        
+        // Combined utility
+        var utility = honesty * lm + niceness * nicenessBenefit + meanness * meannessBenefit;
+        
+        return {word: w.word, utility: utility};
+    }, wordValences);
+};
+
+// Speaker chooses word based on utilities (softmax-like selection)
+var speaker = function(honesty, niceness, meanness) {
+    var utilities = wordUtilities(hearts('h'), honesty, niceness, meanness);
+    
+    // Find max utility and choose among top options
+    var maxUtility = max(function(u) { return u.utility; }, utilities);
+    var topWords = filter(function(u) { return u.utility >= maxUtility - 0.001; }, utilities);
+    
+    return uniformDraw(map(function(u) { return u.word; }, topWords));
+};
+
+var model = function() {
+    // True quality of the dance
+    var hearts = mem(function() { return 3; }); // Will be conditioned
+    
+    // Communicative goals - each drawn from a distribution
+    var honesty = mem(function() {
+        return categorical([0.3, 0.4, 0.3], ['low', 'medium', 'high']);
+    });
+    
+    var niceness = mem(function() {
+        return categorical([0.3, 0.4, 0.3], ['low', 'medium', 'high']);
+    });
+    
+    var meanness = mem(function() {
+        return categorical([0.4, 0.3, 0.3], ['low', 'medium', 'high']);
+    });
+    
+    // Convert goals to numeric weights
+    var goalWeight = function(g) {
+        if (g === 'low') return 0.2;
+        if (g === 'medium') return 0.5;
+        if (g === 'high') return 0.8;
+    };
+    
+    var h = goalWeight(honesty);
+    var n = goalWeight(niceness);
+    var m = goalWeight(meanness);
+    
+    // Generate utterance
+    var utterance = speaker(h, n, m);
+    
+    // CONDITIONS
+    condition(hearts() === 3);
+    observe(speaker, "bad");
+    
+    // QUERIES
+    return {
+        honesty: honesty,
+        niceness: niceness,
+        meanness: meanness
+    };
+};
+
+var posterior = Infer({method: 'enumerate', model: model});
+
+// Query results
+console.log("Honesty:", posterior);
+```
+
+Wait, I need to reconsider the structure. Let me rewrite this more carefully following the patterns from the examples.
+
+```javascript
+// Helper functions defined outside model
+
+// Map hearts to expected word appropriateness using literal_meaning
+// Word valences for computing niceness/meanness effects
+var wordList = ["terrible", "bad", "okay", "good", "amazing"];
+var wordValences = [-2, -1, 0, 1, 2];
+
+// Compute utility of saying each word given hearts and goal weights
+var computeWordDistribution = function(hearts, honesty, niceness, meanness) {
+    var trueVal = hearts - 3; // maps 1-5 to -2 to 2
+    
+    var logProbs = mapIndexed(function(i, w) {
+        // Literal meaning: how appropriate is this word for the true hearts?
+        var lm = literal_meaning({word: w, hearts: hearts});
+        
+        // Effect on listener's feelings
+        var wordVal = wordValences[i];
+        var feelsBetter = wordVal - trueVal; // positive = nicer than truth
+        var feelsWorse = trueVal - wordVal;  // positive = meaner than truth
+        
+        // Utility combines all three goals
+        var utility = honesty * lm + niceness * Math.max(feelsBetter, 0) + meanness * Math.max(feelsWorse, 0);
+        
+        return utility;
+    }, wordList);
+    
+    // Convert to probabilities via softmax
+    var maxLP = max(function(x) { return x; }, logProbs);
+    var expWeights = map(function(lp) { return Math.exp(lp - maxLP); }, logProbs);
+    var sumW = sum(expWeights);
+    var probs = map(function(e) { return e / sumW; }, expWeights);
+    
+    return categorical(probs, wordList);
+};
+
+var model = function() {
+    // True quality of the dance (conditioned to 3)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+    
+    // Patrick's communicative goals (each independent)
+    var honesty = mem(function() {
+        return categorical([0.3, 0.4, 0.3], [0.2, 0.5, 0.8]);
+    });
+    
+    var niceness = mem(function() {
+        return categorical([0.3, 0.4, 0.3], [0.2, 0.5, 0.8]);
+    });
+    
+    var meanness = mem(function() {
+        return categorical([0.4, 0.3, 0.3], [0.2, 0.5, 0.8]);
+    });
+    
+    // Patrick chooses what to say
+    var utterance = sample(computeWordDistribution(hearts, honesty, niceness, meanness));
+    
+    // CONDITIONS
+    condition(hearts === 3);
+    observe(function() { return utterance; }, "bad");
+    
+    // QUERIES
+    return {
+        honesty: honesty,
+        niceness: niceness,
+        meanness: meanness
+    };
+};
+
+var posterior = Infer({method: 'enumerate', model: model});
+```
+
+Hmm, but I realize there's an issue with how I'm structuring this. The `observe` call needs to work properly. Let me look at the pattern from the examples more carefully.
+
+In the apple example, they do `observe(speaker(access, observed), "some")` where `speaker` is a function that takes parameters and returns a distribution. Let me restructure accordingly.
+
+Also, looking at the language-to-code translation provided:
+- `condition(hearts === 3)` 
+- `observe(speaker(honesty, niceness, meanness), "bad")`
+
+So the model should have `speaker` as a function that takes honesty, niceness, meanness (and implicitly uses hearts from context) and returns a distribution over words.
+
+Let me also reconsider: the queries ask about the likelihood of each goal. The goals should probably be continuous or at least have enough granularity to give meaningful probabilities. Let me use a finer-grained approach.
+
+Here's my revised approach:
+
+```javascript
+var model = function() {
+    // Hearts: the true quality Patrick felt
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+    
+    // Goals: each person has varying levels of honesty, niceness, and meanness
+    // Modeled as continuous values between 0 and 1
+    var honesty = mem(function() {
+        return Beta(2, 2).sample();
+    });
+    
+    var niceness = mem(function() {
+        return Beta(2, 2).sample();
+    });
+    
+    var meanness = mem(function() {
+        return Beta(2, 2).sample();
+    });
+    
+    // Patrick's utterance depends on hearts and goals
+    var utterance = sample(speaker(hearts, honesty, niceness, meanness));
+    
+    // CONDITIONS
+    condition(hearts === 3);
+    observe(speaker(hearts, honesty, niceness, meanness), "bad");
+    
+    // QUERIES
+    return {
+        honesty: honesty,
+        niceness: niceness,
+        meanness: meanness
+    };
+};
+```
+
+But wait - with continuous variables, I can't use enumerate. And the queries want specific probability answers. Let me think about whether to use discrete or continuous goals.
+
+Given that the queries ask "how likely do you think it is that Patrick's goal was to be honest/nice/mean" - this suggests the goals might be binary (was this goal active or not?) or we need to threshold them. But looking at the language-to-code, it just returns `honesty`, `niceness`, `meanness` directly.
+
+Let me use a simpler discrete model that's more tractable:
+
+```javascript
+var model = function() {
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4,
+<END_SCRATCHPAD>

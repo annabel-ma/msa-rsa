@@ -1,0 +1,73 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Colin actually felt that Greg's dance deserved some number of hearts from 1 (worst) to 5 (best).
+    // Prior over hearts: a general baseline tendency for how people rate performances.
+    var colin_hearts = mem(function(person) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.25, 0.25, 0.25]})
+    })
+
+    // Colin has a communicative goal that influences what he says to Greg.
+    // Most people default to being nice or honest when asked directly; being mean is rare.
+    var colin_goal_prior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.45, 0.15]})
+    }
+
+    var colin_goal = mem(function() {
+      return colin_goal_prior()
+    })
+
+    // Given Colin's goal and true feeling (hearts), compute the probability distribution over words.
+    // The goal shifts the effective hearts before applying the literal meaning function:
+    //   honest -> report true feeling as-is
+    //   nice   -> upgrade by +1 heart (be kinder than truth)
+    //   mean   -> downgrade by -1 heart (be harsher than truth)
+    // Then use literal_meaning to get how well each word describes that feeling.
+    var colin_said = function() {
+      var hearts = colin_hearts('greg')
+      var goal = colin_goal()
+
+      // Adjusted hearts based on communicative goal
+      var adjusted_hearts = goal == 'nice' ? Math.min(hearts + 1, 5) :
+                            goal == 'mean' ? Math.max(hearts - 1, 1) :
+                                             hearts
+
+      // Words on the scale and their corresponding heart values
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // Use literal_meaning to get how well each word describes the adjusted feeling.
+      // Add a small floor so no word has exactly zero probability (which would break the categorical).
+      var probs = map(function(w) {
+        return Math.max(literal_meaning({word: w, hearts: adjusted_hearts}), 0.001)
+      }, words)
+
+      // Normalize probabilities so they sum to 1
+      var total = sum(probs)
+      var normalized_probs = map(function(p) { return p / total }, probs)
+
+      return Infer({method: 'enumerate', model: function() {
+        return categorical({vs: words, ps: normalized_probs})
+      }})
+    }
+
+    // CONDITIONS
+    // Colin actually felt that Greg's dance deserved 1 out of 5 hearts.
+    condition(colin_hearts('greg') == 1)
+    // "Your dance was bad," Colin said to Greg.
+    observe(colin_said(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: colin_goal() == 'honest',
+        query2: colin_goal() == 'nice',
+        query3: colin_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

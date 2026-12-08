@@ -1,0 +1,112 @@
+/* ERROR:
+dist { params: { shape: 2, scale: 0.5 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Chris actually felt that Sean's painting deserved some number of hearts (1=worst to 5=best).
+    var chris_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Chris has three possible goals in this situation: being honest, being nice, or being mean.
+    // Each goal has a weight that varies by person and situation.
+    // We use Dirichlet-style sampling via gamma draws normalized to sum to 1.
+    var goal_weights = mem(function() {
+        // Draw positive weights using gamma distributions (shape=2, scale=0.5 gives mean=1)
+        var raw = [gamma(2, 0.5), gamma(2, 0.5), gamma(2, 0.5)]
+        var total = sum(raw)
+        return map(function(r) { return r / total }, raw)
+    })
+
+    // The dominant goal is the one with the highest weight.
+    var dominant_goal = function(weights) {
+        var goals = ['honest', 'nice', 'mean']
+        return goals[argMax(function(i) { return i }, weights)]
+    }
+
+    // Each utterance corresponds to a heart level on a 1-5 scale.
+    var utterance_heart_map = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    }
+
+    // Given a dominant goal and Chris's actual feeling, compute probabilities over utterances.
+    // - Honest: aim for the word matching Chris's true feeling (with some noise)
+    // - Nice: aim for a positive word (4-5 hearts range)
+    // - Mean: aim for a negative word (1-2 hearts range)
+    var utterance_probs_given_goal_and_hearts = function(goal, hearts) {
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // Target heart level depends on the dominant goal
+        var target_hearts = goal == 'honest' ? hearts :
+                            goal == 'nice' ? 4.5 :
+                            1.5
+
+        // Probability of choosing each utterance decreases with distance from target
+        var probs = map(function(u) {
+            var u_hearts = utterance_heart_map[u]
+            var dist = Math.abs(u_hearts - target_hearts)
+            return Math.exp(-dist * dist / 2)
+        }, utterances)
+
+        // Normalize to get valid probability distribution
+        var total_prob = sum(probs)
+        return map(function(p) { return p / total_prob }, probs)
+    }
+
+    // Chris chooses an utterance based on their actual feeling and goal weights.
+    // The dominant goal primarily drives the choice, but other goals contribute proportionally.
+    var chris_said_dist = Infer({method: 'enumerate', model: function() {
+        var weights = goal_weights()
+        var hearts = chris_hearts()
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var goals = ['honest', 'nice', 'mean']
+
+        // Compute probability of each utterance under each possible goal
+        var all_probs = map(function(g) {
+            return utterance_probs_given_goal_and_hearts(g, hearts)
+        }, goals)
+
+        // Mix utterance distributions weighted by goal weights
+        var mixed_probs = mapIndexed(function(i, u) {
+            return sum(mapIndexed(function(j, g) {
+                return weights[j] * all_probs[j][i]
+            }, goals))
+        }, utterances)
+
+        // Ensure all probabilities are strictly positive for categorical
+        var safe_probs = map(function(p) { return Math.max(p, 1e-10) }, mixed_probs)
+        var safe_total = sum(safe_probs)
+        var normalized_probs = map(function(p) { return p / safe_total }, safe_probs)
+
+        return categorical({vs: utterances, ps: normalized_probs})
+    }})
+
+    // CONDITIONS
+    // Chris actually felt that Sean's painting deserved 3 out of 5 hearts.
+    condition(chris_hearts() == 3)
+
+    // "Your painting was good," Chris said to Sean.
+    observe(chris_said_dist, "good")
+
+    // QUERIES
+    // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var weights = goal_weights()
+    return {
+        query1: dominant_goal(weights) == 'honest',
+        query2: dominant_goal(weights) == 'nice',
+        query3: dominant_goal(weights) == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

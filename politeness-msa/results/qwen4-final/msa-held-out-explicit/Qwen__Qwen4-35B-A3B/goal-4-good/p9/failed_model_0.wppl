@@ -1,0 +1,69 @@
+/* ERROR:
+ReferenceError: hearts is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmptmgdi1ae.wppl:90
+
+89| 
+90| var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+    ----------------------^
+91| var __msa_support = __msa_posterior.support();
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    
+    // The five possible utterances Karen could use
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Heart level each word best represents (1=worst to 5=best)
+    var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Prior over communicative goals: people are generally more honest or nice than mean
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+    }
+
+    // Given Karen's true feeling (hearts) and her communicative goal, compute a distribution
+    // over what she could say. An honest speaker weights words by how accurately they represent
+    // the true feeling. A nice speaker shifts weight toward more positive words. A mean speaker
+    // shifts weight toward more negative words.
+    var karen_said_distribution = function(hearts_val, goal) {
+        var logWeights = map(function(word) {
+            var literalScore = literal_meaning({word: word, hearts: hearts_val})
+            var wordHeartLevel = wordHearts[word]
+            var bias = goal === 'nice' ? (wordHeartLevel - hearts_val) * 0.8 :
+                       goal === 'mean' ? -(wordHeartLevel - hearts_val) * 0.8 :
+                       0
+            return Math.log(literalScore + 0.01) + bias
+        }, utterances)
+        return categoricalFromLogWeights(logWeights, utterances)
+    }
+
+    // CONDITIONS
+    // Karen actually felt that Jenny's cookie deserved 4 out of 5 hearts.
+    condition(hearts('karen') == 4)
+
+    // "Your cookie was good," Karen said to Jenny.
+    observe(karen_said, "good")
+
+    // QUERIES
+    // Query 1: Based on what Karen said, how likely do you think it is that Karen's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Karen said, how likely do you think it is that Karen's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Karen said, how likely do you think it is that Karen's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

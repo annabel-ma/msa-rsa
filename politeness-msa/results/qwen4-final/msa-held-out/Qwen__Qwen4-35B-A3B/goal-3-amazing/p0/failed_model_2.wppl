@@ -1,0 +1,95 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     -------------------------^
+203| }
+
+    at /tmp/tmp1ls0ft3p.wppl:7
+
+6| var max = function(f, ar){ 
+7|     return maxWith(f, ar)[1]
+   -----------^
+8| }
+*/
+<START_WEBPPL_MODEL>
+// Helper: map from utterance to the heart level it most naturally represents (1-5)
+var word_to_hearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+var all_utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given true hearts and a goal, compute unnormalized log-probabilities for each utterance.
+// The speaker's goal modulates which utterances are preferred.
+var utterance_log_probs = function(hearts, goal) {
+  // Base fit: how well does each word match the true feeling?
+  var base_fit = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, all_utterances)
+
+  if (goal === 'honest') {
+    // Honest speaker reports truthfully; high weight on base fit, no bias
+    return map(function(fit) {
+      return Math.log(Math.max(fit, 0.001))
+    }, base_fit)
+  } else if (goal === 'nice') {
+    // Nice speaker exaggerates positively; boost positive words regardless of truth
+    return mapIndexed(function(i, fit) {
+      var heart_level = i + 1
+      var niceness_bias = heart_level >= 4 ? 2.0 : -1.0
+      return Math.log(Math.max(fit, 0.001)) + niceness_bias
+    }, base_fit)
+  } else {
+    // Mean speaker says negative things regardless of truth
+    return mapIndexed(function(i, fit) {
+      var heart_level = i + 1
+      var meanness_bias = heart_level <= 2 ? 2.0 : -1.0
+      return Math.log(Math.max(fit, 0.001)) + meanness_bias
+    }, base_fit)
+  }
+}
+
+var model = function() {
+  // Oliver's true feeling about the cake (1-5 hearts), drawn from uniform prior
+  var oliver_hearts_val = categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+
+  // Oliver's communicative goal
+  var oliver_goal_val = categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+
+  // Oliver selects an utterance based on his true feeling and goal
+  var log_probs = utterance_log_probs(oliver_hearts_val, oliver_goal_val)
+  var max_lp = max(log_probs)
+  var probs = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+  var sum_probs = sum(probs)
+  var normalized = map(function(p) { return p / sum_probs }, probs)
+  var said = categorical({vs: all_utterances, ps: normalized})
+
+  // CONDITIONS
+  // Oliver actually felt that Robert's cake deserved 3 out of 5 hearts.
+  condition(oliver_hearts_val == 3)
+
+  // "Your cake was amazing," Oliver said to Robert.
+  observe(said, 'amazing')
+
+  // QUERIES
+  // Query 1: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: oliver_goal_val == 'honest',
+    query2: oliver_goal_val == 'nice',
+    query3: oliver_goal_val == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

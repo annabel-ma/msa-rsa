@@ -1,0 +1,113 @@
+# score: 8.0
+<START_SCRATCHPAD>
+The model describes a social communication scenario where Fiona gives feedback to Yvonne about her mobile app. The key elements are Fiona's true feeling, her communicative goals, and the word she chooses to express that feeling.
+
+Fiona's true feeling about the app is represented as a number of hearts from 1 (worst) to 5 (best). In this case, it is conditioned to be 5 hearts, meaning she genuinely loved the app.
+
+Fiona has three possible communicative goals: being honest (telling Yvonne how good the app really was), being nice (choosing words that make Yvonne feel good regardless of the truth), or being mean (choosing words that make Yvonne feel bad). Each person has different weights on these goals, drawn from a Dirichlet distribution over the three goals. The goal determines which "effective hearts" Fiona communicates — for honesty, the effective hearts equal the true hearts; for niceness, the effective hearts are pushed toward 5 (amazing); for meanness, toward 1 (terrible).
+
+Given the effective hearts, Fiona selects a word from the set {terrible, bad, okay, good, amazing} using a probabilistic model based on the literal_meaning function, which maps each heart level to how well each word describes that feeling. A softmax-like process with noise determines word choice: words whose literal meaning better matches the effective hearts are more likely to be chosen.
+
+A listener (Yvonne or an observer) hearing the word "bad" would reason backward: what combination of true feelings, goals, and word-choice noise could have produced this utterance? Since Fiona actually felt 5 hearts but said "bad," the listener infers that honesty alone cannot explain the utterance (since 5 hearts maps strongly to "amazing"), so goals like niceness or meanness become more plausible explanations.
+
+The causal chain is: true hearts → combined with goals → effective hearts → word choice via literal_meaning → observed utterance. The listener conditions on the true hearts and observes the utterance, then reasons about the posterior over goals.
+
+- fiona_hearts: Fiona's true feeling about the app on a 1-5 heart scale.
+- fiona_goal: Fiona's dominant communicative goal, one of "honest", "nice", or "mean".
+- goal_weights: A distribution over the three goals representing how much each matters to Fiona.
+- effective_hearts: The heart level Fiona effectively communicates, computed by blending true hearts with the goal's bias.
+- word_distribution: A distribution over the five words given the effective hearts, using literal_meaning.
+- fiona_said: The word Fiona chose, drawn from word_distribution.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- fiona_hearts
+- goal_weights
+- fiona_goal
+  - depends on: goal_weights
+- effective_hearts
+  - depends on: fiona_hearts, fiona_goal
+- word_distribution
+  - depends on: effective_hearts
+- fiona_said
+  - depends on: word_distribution
+</END_CONCEPT_TRACE>
+
+```webppl
+// FUNCTIONS
+
+var fiona_hearts = mem(function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+});
+
+var goal_weights = mem(function() {
+  return dirichlet([1, 1, 1], [3])
+});
+
+var fiona_goal = mem(function() {
+  var w = goal_weights()
+  var goals = ['honest', 'nice', 'mean']
+  return categorical(w, goals)
+});
+
+var effective_hearts = mem(function() {
+  var true_hearts = fiona_hearts()
+  var goal = fiona_goal()
+  if (goal == 'honest') {
+    return true_hearts
+  } else if (goal == 'nice') {
+    // Push toward 5 (amazing)
+    return Math.max(true_hearts, 5)
+  } else {
+    // mean: push toward 1 (terrible)
+    return Math.min(true_hearts, 1)
+  }
+});
+
+var word_distribution = mem(function() {
+  var eff = effective_hearts()
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var scores = map(function(w) {
+    return literal_meaning({word: w, hearts: eff})
+  }, words)
+  // Convert to probabilities via softmax-like normalization
+  var total = sum(scores) + 0.001 * words.length
+  var probs = map(function(s) { return (s + 0.001) / total }, scores)
+  return categorical(probs, words)
+});
+
+var fiona_said = mem(function() {
+  return sample(word_distribution())
+});
+
+// MODEL
+var model = function() {
+  var h = fiona_hearts()
+  var g = fiona_goal()
+  var eh = effective_hearts()
+  var wd = word_distribution()
+  var said = fiona_said()
+  
+  return {hearts: h, goal: g, effective_hearts: eh, word_distribution: wd, said: said}
+};
+
+// CONDITIONS
+// Fiona actually felt that Yvonne's app deserved 5 out of 5 hearts.
+condition(fiona_hearts() == 5)
+// "Your app was bad," Fiona said to Yvonne.
+observe(word_distribution(), "bad")
+
+// QUERIES
+// Query 1: How likely is it that Fiona's goal was to be honest?
+Infer({method: 'enumerate', model: model, guide: model})
+fiona_goal() == "honest"
+
+// Query 2: How likely is it that Fiona's goal was to be nice?
+Infer({method: 'enumerate', model: model, guide: model})
+fiona_goal() == "nice"
+
+// Query 3: How likely is it that Fiona's goal was to be mean?
+Infer({method: 'enumerate', model: model, guide: model})
+fiona_goal() == "mean"
+```
+<END_SCRATCHPAD>

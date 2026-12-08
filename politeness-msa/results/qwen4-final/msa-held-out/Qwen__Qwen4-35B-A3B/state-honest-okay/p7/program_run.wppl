@@ -1,0 +1,103 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: honest function - returns whether a person is honest (binary trait)
+var honest = function(person) {
+  // Prior probability of being honest is around 0.7 for most people
+  return flip(0.7)
+}
+
+// Helper: the set of words a speaker can use to describe a performance
+var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// Speaker precision controls how sharply they pick the best-matching word
+var alpha = 3
+
+// Literal listener: given an utterance, what feeling does it literally suggest?
+// Returns a distribution over feeling levels (1-5 hearts) conditioned on the word's literal meaning.
+var literalListener = mem(function(word) {
+  return Infer({method: 'enumerate', model: function() {
+    var feeling = categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.3, 0.25, 0.15]})
+    factor(Math.log(literal_meaning({word: word, hearts: feeling}) + 0.001) * alpha)
+    return feeling
+  }})
+})
+
+// Pragmatic speaker: given a true feeling, chooses a word to say.
+// An honest speaker picks words proportional to how well each word describes their feeling.
+var speaker_hailey = mem(function(feeling) {
+  return Infer({method: 'enumerate', model: function() {
+    var utterance = uniformDraw(utterances)
+    factor(alpha * (literalListener(utterance).score(feeling)))
+    return utterance
+  }})
+})
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Hailey's true feeling about the recital performance on a scale from 1 heart (worst) to 5 hearts (best).
+  // We use a prior that reflects that recital performances are generally expected to be at least somewhat decent.
+  var haileys_feeling = mem(function() {
+    // Prior over feeling levels: slightly favor middle-to-good range
+    var ps = [0.1, 0.2, 0.3, 0.25, 0.15]
+    return categorical({vs: [1, 2, 3, 4, 5], ps: ps})
+  })
+
+  // CONDITIONS
+  // Hailey wanted to be honest.
+  condition(honest('hailey'))
+  // "Your recital performance was okay," Hailey said to Mika.
+  observe(speaker_hailey(haileys_feeling()), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Hailey actually felt about Mika's recital performance?
+  return {
+    query1: haileys_feeling()
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

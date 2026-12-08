@@ -1,0 +1,105 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmponpmwb4g.wppl:108
+
+107|   // "Your song was amazing," Oliver said to Robert.
+108|   observe(what_oliver_said(), 'amazing')
+     --^
+109|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+  
+  // Oliver's actual feeling about the song, on a 1-to-5 heart scale.
+  var actual_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The set of possible utterances Oliver could use to describe the song.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // How much each goal matters to Oliver in this situation. Each weight is drawn independently,
+  // reflecting variation across people and situations. We use gamma distributions with shape=2, scale=0.4 (mean ~0.8).
+  var honest_weight = mem(function() { return gamma({shape: 2, scale: 0.4}) })
+  var nice_weight   = mem(function() { return gamma({shape: 2, scale: 0.4}) })
+  var mean_weight   = mem(function() { return gamma({shape: 2, scale: 0.4}) })
+
+  // Normalized goal weights (they sum to 1).
+  var normalized_weights = function() {
+    var h = honest_weight()
+    var n = nice_weight()
+    var m = mean_weight()
+    var total = h + n + m
+    return {honest: h / total, nice: n / total, mean: m / total}
+  }
+
+  // For a given word, compute how well it serves each goal given the actual hearts felt.
+  var wordUtilities = function(word, hearts) {
+    // Honesty: literal meaning match between the word and the true feeling.
+    var honesty_util = literal_meaning({word: word, hearts: hearts})
+
+    // Niceness: how positive the word is on a scale from 0 (most negative) to 1 (most positive).
+    var word_positiveness = _.indexOf(utterances, word) / (utterances.length - 1)
+
+    // Meanness: how negatively the word makes the listener feel. This is the inverse of positiveness.
+    var meanness_util = 1 - word_positiveness
+
+    return {honesty: honesty_util, niceness: word_positiveness, meanness: meanness_util}
+  }
+
+  // Given the actual hearts and the goal weights, compute the probability distribution over utterances.
+  var what_oliver_said = mem(function() {
+    var hearts = actual_hearts()
+    var w = normalized_weights()
+
+    // Compute utilities for each utterance.
+    var utilities = map(function(word) {
+      var u = wordUtilities(word, hearts)
+      // Weighted combination of goal utilities.
+      return w.honest * u.honesty + w.nice * u.niceness + w.mean * u.meanness
+    }, utterances)
+
+    // Convert utilities to probabilities via softmax.
+    var max_util = max(function(x) { return x }, utilities)
+    var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+    var sum_exp = sum(exp_utilities)
+    var probs = map(function(eu) { return eu / sum_exp }, exp_utilities)
+
+    return categorical({vs: utterances, ps: probs})
+  })
+
+  // CONDITIONS
+  // Oliver actually felt that Robert's song deserved 2 out of 5 hearts.
+  condition(actual_hearts() === 2)
+
+  // "Your song was amazing," Oliver said to Robert.
+  observe(what_oliver_said(), 'amazing')
+
+  // QUERIES
+  // Query 1: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  
+  var w = normalized_weights()
+
+  return {
+    query1: w.honest,
+    query2: w.nice,
+    query3: w.mean
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,94 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Fiona has an internal feeling about the app, represented as a number of hearts from 1 to 5. This is her true assessment of the app's quality. Fiona also has a goal for her response, which can be "honest", "nice", or "mean". Each goal has a prior probability — people generally prefer to be nice or honest over mean in social interactions with someone who made something for them.
+
+Given Fiona's hearts and her goal, she chooses a word from the set {terrible, bad, okay, good, amazing} to describe the app. The probability of each word depends on both her true feeling (hearts) and her communicative goal:
+- An honest speaker maps words roughly to their literal meaning relative to her hearts: terrible corresponds to ~1 heart, bad to ~2 hearts, okay to ~3 hearts, good to ~4 hearts, and amazing to ~5 hearts. The probability of saying a particular word decreases as the distance between that word's canonical heart level and Fiona's actual hearts increases.
+- A nice speaker tries to say something positive regardless of her true feelings. She biases toward more positive words (good, amazing, okay), even if her hearts are low. The degree of positivity bias may depend on how much lower her hearts are than the positive words.
+- A mean speaker tries to say something negative regardless of her true feelings. She biases toward more negative words (terrible, bad), even if her hearts are high.
+
+The mapping from hearts to word desirability uses the `literal_meaning` function, which gives the probability that a given word describes a feeling of a given heart level. For an honest speaker, the probability of saying a word is proportional to its literal meaning score for her hearts. For a nice speaker, the probability is boosted toward positive words. For a mean speaker, the probability is boosted toward negative words.
+
+Yvonne observes what Fiona said but does not directly observe Fiona's hearts or goal. Yvonne must reason backward: given that Fiona said "bad," what are the likely combinations of Fiona's hearts and goal? Since we condition on Fiona having 5 hearts (the maximum), the reasoning simplifies: Fiona truly thought the app was amazing, yet she said "bad." This is very inconsistent with honesty (since "bad" doesn't match 5 hearts at all), somewhat consistent with being mean (saying something negative despite good feelings), and very inconsistent with being nice (a nice person would not say "bad" about something they felt deserved 5 hearts).
+
+The model structure:
+1. Fiona's hearts (conditioned to 5)
+2. Fiona's goal (prior over honest/nice/mean)
+3. Given hearts and goal, Fiona chooses a word based on literal_meaning scores adjusted by goal
+4. We observe the word Fiona said ("bad")
+5. We query the posterior probability of each goal
+
+- fiona_hearts
+- fiona_goal
+- fiona_said
+  - depends on: fiona_hearts, fiona_goal, literal_meaning
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- fiona_hearts
+- fiona_goal
+- fiona_said
+  - depends on: fiona_hearts, fiona_goal, literal_meaning
+</START_CONCEPT_TRACE>
+
+```webppl
+var fiona_hearts = function(who) {
+  return mem(function() {
+    var hearts = [1, 2, 3, 4, 5];
+    var probs = [0.1, 0.15, 0.2, 0.25, 0.3];
+    return categorical(probs, hearts);
+  })();
+};
+
+var fiona_goal = function(who) {
+  return mem(function() {
+    var goals = ['honest', 'nice', 'mean'];
+    var probs = [0.4, 0.4, 0.2];
+    return categorical(probs, goals);
+  })();
+};
+
+var fiona_said = function(who) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = fiona_hearts(who);
+    var goal = fiona_goal(who);
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var wordHeartLevels = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+
+    var scores = map(function(w) {
+      var lm = literal_meaning({word: w, hearts: hearts});
+      var g = goal;
+      if (g === 'honest') {
+        return lm;
+      } else if (g === 'nice') {
+        var positivity = (wordHeartLevels[w] - 1) / 4;
+        return lm * 0.3 + positivity * 0.7;
+      } else {
+        var negativity = 1 - (wordHeartLevels[w] - 1) / 4;
+        return lm * 0.3 + negativity * 0.7;
+      }
+    }, words);
+
+    var total = sum(scores);
+    var normalizedScores = map(function(s) { return s / total; }, scores);
+
+    var chosen = categorical(normalizedScores, words);
+    return factor(1, chosen);
+  }});
+};
+
+// CONDITIONS
+condition(fiona_hearts('fiona') == 5);
+observe(fiona_said('fiona'), "bad");
+
+// QUERIES
+Query 1:
+fiona_goal('fiona') == "honest";
+
+Query 2:
+fiona_goal('fiona') == "nice";
+
+Query 3:
+fiona_goal('fiona') == "mean";
+```
+<END_SCRATCHPAD>

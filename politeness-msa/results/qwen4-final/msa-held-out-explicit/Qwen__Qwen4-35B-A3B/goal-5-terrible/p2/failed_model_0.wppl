@@ -1,0 +1,116 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmprnm85_56.wppl:55
+
+54|       // Weight for being honest: wanting to accurately convey how good the work was.
+55|       var honesty_weight = gamma({a: 2, b: 2})
+    ---------------------------^
+56|       // Weight for being nice: wanting to make the person feel good.
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding, Chapter on pragmatic word choice with honesty/niceness/meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kevin's true feeling about Jake's cookie, measured in hearts (1 = worst, 5 = best).
+    var kevin_hearts = mem(function(speaker) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kevin's communicative goals and their relative weights. Each goal has a weight drawn from a prior.
+    // These weights differ from person to person and situation to situation.
+    var goal_weights = mem(function(speaker) {
+      // Weight for being honest: wanting to accurately convey how good the work was.
+      var honesty_weight = gamma({a: 2, b: 2})
+      // Weight for being nice: wanting to make the person feel good.
+      var niceness_weight = gamma({a: 2, b: 2})
+      // Weight for being mean: wanting to make the person feel bad.
+      var meanness_weight = gamma({a: 2, b: 2})
+      return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+    })
+
+    // The set of words Kevin could use, each associated with a heart-level rating.
+    var literalMeanings = [
+      {word: 'terrible', hearts: 1},
+      {word: 'bad', hearts: 2},
+      {word: 'okay', hearts: 3},
+      {word: 'good', hearts: 4},
+      {word: 'amazing', hearts: 5}
+    ]
+
+    // Given Kevin's true feeling and his goal weights, compute the probability of each word.
+    // For each word, we combine three tendencies:
+    //   - Honesty: how well the word matches the true feeling (via literal_meaning).
+    //   - Niceness: how positive the word is (flattering regardless of truth).
+    //   - Meanness: how negative the word is (insulting regardless of truth).
+    // The final probability is a weighted combination, normalized over all words.
+    var wordProbability = function(speaker) {
+      var hearts = kevin_hearts(speaker)
+      var weights = goal_weights(speaker)
+      var total_weight = weights.honesty + weights.niceness + weights.meanness
+
+      // Compute unnormalized scores for each word.
+      var scores = map(function(wm) {
+        // How well this word describes the true feeling (0 to 1).
+        var honesty_score = literal_meaning(wm)
+
+        // Niceness score: higher for more positive words (regardless of truth).
+        // Maps hearts rating of the word to a niceness tendency: amazing=1, terrible=0.
+        var niceness_score = (wm.hearts - 1) / 4
+
+        // Meanness score: higher for more negative words (regardless of truth).
+        var meanness_score = 1 - (wm.hearts - 1) / 4
+
+        // Weighted combination of the three goal-driven tendencies.
+        return weights.honesty * honesty_score +
+               weights.niceness * niceness_score +
+               weights.meanness * meanness_score
+      }, literalMeanings)
+
+      // Normalize to get probabilities.
+      var total = sum(scores)
+      return map(function(s) { return s / total }, scores)
+    }
+
+    // Kevin says something to Jake. We model this as sampling from the word distribution.
+    var kevin_said_to_jake = function() {
+      var probs = wordProbability('jake')
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      return categorical({ps: probs, vs: words})
+    }
+
+    // Determine which goal dominated based on the goal weights.
+    var kevin_goal = function() {
+      var weights = goal_weights('jake')
+      return argMax(function(g) { return weights[g] }, ['honesty', 'niceness', 'meanness'])
+    }
+
+    // CONDITIONS
+    // Kevin actually felt that Jake's cookie deserved 5 out of 5 hearts.
+    condition(kevin_hearts('jake') == 5)
+    // "Your cookie was terrible," Kevin said to Jake.
+    observe(kevin_said_to_jake(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kevin_goal() == 'honesty',
+        query2: kevin_goal() == 'niceness',
+        query3: kevin_goal() == 'meanness'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

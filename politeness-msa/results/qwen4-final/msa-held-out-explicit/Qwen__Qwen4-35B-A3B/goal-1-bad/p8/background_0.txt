@@ -1,0 +1,96 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, Jenny has heard Karen's cello solo and is asked by Karen to evaluate it. Jenny forms a genuine feeling about the quality of the solo, which can be described on a heart scale from 1 (worst) to 5 (best). Here, Jenny actually felt the solo deserved only 1 heart — the worst possible rating.
+
+When Jenny speaks to Karen, she must choose a word from the set {terrible, bad, okay, good, amazing} to describe the solo. Her choice depends on two things: her actual feeling (the hearts she assigned) and her communicative goals. Each person in each situation has varying degrees of three goals: being honest (saying what they truly think), being nice (making the listener feel good), and being mean (making the listener feel bad). These goal weights differ from person to person and situation to situation.
+
+Jenny chooses her utterance pragmatically: she weighs how well each candidate word would serve each of her active goals, given her true feeling. A word like "bad" is closer to the truth than "amazing" when the true rating is 1 heart, so saying "bad" serves honesty more than saying "good" or "amazing." However, even "bad" might not fully serve niceness since it could make Karen feel somewhat bad. The balance between these competing goals determines which word Jenny picks.
+
+Karen, upon hearing "bad," does not know Jenny's exact internal feeling or goal weights with certainty. She must reason backward: given that Jenny said "bad," what were Jenny's likely goals? If Jenny's goal was strongly honest, then saying "bad" for a 1-heart solo makes sense as a relatively truthful (though perhaps slightly softened) assessment. If Jenny's goal was nice, she would have been expected to say something more positive. If Jenny's goal was mean, she might have said something harsher than "bad." So Karen can update her beliefs about Jenny's goals based on the observation.
+
+The key causal structure is: Jenny's true feeling → influences word choice; Jenny's goal weights → influence word choice; together they determine the utterance. The listener observes the utterance and infers back to the goals.
+
+- hearts
+- goal_weights
+- literal_meaning_of_word_for_hearts
+  - depends on: hearts
+- speaker_said
+  - depends on: hearts, goal_weights, literal_meaning_of_word_for_hearts
+</START_CONCEPT_TRACE>
+
+<START_WEBPPL_CODE>
+// Helper: compute the literal meaning of each word for a given heart level
+var wordMeaning = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+};
+
+// Given hearts (1-5) and goal weights (honesty, niceness, meanness), 
+// compute the probability distribution over what Jenny says.
+var speakerSaidDistribution = function(hearts, goalWeights) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var honesty = goalWeights.honest
+    var niceness = goalWeights.nice
+    var meanness = goalWeights.mean
+
+    // For each word, compute utility under each goal
+    // Utility for honesty: how literally accurate is the word given true hearts?
+    // Utility for niceness: how much does the word make the listener feel good?
+    //   (words that overstate quality are nicer)
+    // Utility for meanness: how much does the word make the listener feel bad?
+    //   (words that understate quality are meaner)
+
+    var logProbs = map(function(word) {
+        var lm = wordMeaning(word, hearts) // 0=terrible, 1=amazing alignment
+
+        // Niceness: higher when word implies better than truth (lm > hearts/5)
+        var nicenessUtility = lm
+
+        // Meanness: lower lm means making them feel bad
+        var meannessUtility = 1 - lm
+
+        // Honesty: closeness of word's implied rating to actual hearts
+        var heartsNormalized = (hearts - 1) / 4 // 0 to 1
+        var honestyUtility = 1 - Math.abs(lm - heartsNormalized)
+
+        var totalUtility = honesty * honestyUtility + niceness * nicenessUtility + meanness * meannessUtility
+        return totalUtility
+    }, words)
+
+    // Convert utilities to probabilities via softmax
+    var maxUtil = max(function(w) {return w}, logProbs)
+    var expUtilities = map(function(u) {return Math.exp(u - maxUtil)}, logProbs)
+    var sumExp = sum(expUtilities)
+    var probs = map(function(e) {return e / sumExp}, expUtilities)
+
+    return categorical(probs, words)
+};
+
+var model = function() {
+    // Jenny's true feeling: conditioned to be 1 heart
+    var jennyHearts = mem(function() { return 1 })
+    condition(jennyHearts() == 1)
+
+    // Jenny's goal weights drawn from Dirichlet-like distribution
+    var goalWeights = mem(function() {
+        var h = Beta(2, 2).sample()
+        var n = Beta(2, 2).sample()
+        var m = Beta(2, 2).sample()
+        var total = h + n + m
+        return {honest: h / total, nice: n / total, mean: m / total}
+    })
+
+    // Jenny says something based on her hearts and goals
+    observe(speakerSaidDistribution(jennyHearts(), goalWeights()), "bad")
+
+    return {
+        goal: goalWeights()
+    }
+};
+
+// Query 1: How likely is it that Jenny's goal was to be honest?
+Infer({method: 'importance', samples: 5000, model: model})
+
+// Query 2: How likely is it that Jenny's goal was to be nice?
+// Query 3: How likely is it that Jenny's goal was to be mean?
+</START_WEBPPL_CODE>
+<END_SCRATCHPAD>

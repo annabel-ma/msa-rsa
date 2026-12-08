@@ -1,0 +1,141 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+
+    // BACKGROUND KNOWLEDGE
+
+    // The solo's quality is unknown to us. We model it as a continuous latent on a 0-100 scale,
+    // where 50 is average and higher means better. Prior is centered around average with some spread.
+    var solo_quality_prior = mem(function() {
+        return gaussian(50, 20)
+    })
+
+    // Chris's true feeling about the solo (1–5 hearts) depends on the solo's quality.
+    // Higher quality leads to more positive feelings. We map quality to hearts via a noisy linear transform.
+    var chris_true_feeling = mem(function({person}) {
+        var quality = solo_quality_prior()
+        // Map quality (roughly 0–100) to a heart level (1–5).
+        // Each 20 points of quality adds roughly 1 heart, centered at 3 for average quality.
+        var base_hearts = 1 + (quality / 100) * 4  // maps 0→1, 100→5
+        // Add noise so that feeling isn't perfectly determined by quality.
+        var noisy_hearts = gaussian(base_hearts, 0.5)
+        // Clamp to [1, 5].
+        return Math.min(Math.max(noisy_hearts, 1), 5)
+    })
+
+    // Meanness disposition: whether Chris wanted to be mean or nice.
+    // This is a binary variable; we condition on it being 'mean' below.
+    var meanness_disposition = mem(function(person) {
+        return categorical({ps: [0.5, 0.5], vs: ['nice', 'mean']})
+    })
+
+    // The set of possible utterances Chris could say.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Safe wrapper around literal_meaning that returns 0 if the result is not a valid number.
+    var safe_literal_meaning = function(word, hearts) {
+        var lm = literal_meaning({word: word, hearts: hearts})
+        return typeof lm === 'number' && !_.isNaN(lm) ? lm : 0
+    }
+
+    // Chris chooses what to say to Sean based on their true feeling and meanness disposition.
+    // A nice speaker picks words aligned with their feeling (higher literal_meaning → more likely).
+    // A mean speaker may invert or distort — they pick words that are less aligned with their true feeling,
+    // possibly to be sarcastic or hurtful.
+    var chris_says_to_sean = mem(function(person) {
+        var feeling = chris_true_feeling({person: person})
+        var disposition = meanness_disposition(person)
+
+        // For each utterance, compute how well it matches the true feeling.
+        var alignment_scores = map(function(utt) {
+            return safe_literal_meaning(utt, feeling)
+        }, utterances)
+
+        if (disposition === 'nice') {
+            // Nice speaker: probability proportional to alignment (how well word matches feeling).
+            var alpha_nice = 5
+            return Infer({method: 'enumerate', model: function() {
+                var utt = uniformDraw(utterances)
+                var idx = _.indexOf(utterances, utt)
+                factor(alpha_nice * alignment_scores[idx])
+                return utt
+            }})
+        } else {
+            // Mean speaker: probability is shifted toward words that are LESS aligned with true feeling.
+            // They might say "amazing" when they felt it was terrible, etc.
+            // We use inverse alignment: 1 - alignment_score.
+            var alpha_mean = 5
+            var inverse_alignment = map(function(score) { return 1 - score }, alignment_scores)
+            return Infer({method: 'enumerate', model: function() {
+                var utt = uniformDraw(utterances)
+                var idx = _.indexOf(utterances, utt)
+                factor(alpha_mean * inverse_alignment[idx])
+                return utt
+            }})
+        }
+    })
+
+    // Query function: returns Chris's true feeling about the solo (1–5 hearts).
+    var chris_felt_about_solo = function({person}) {
+        return chris_true_feeling({person: person})
+    }
+
+    // CONDITIONS
+    // Chris wanted to be mean.
+    condition(meanness_disposition('chris') === 'mean')
+    // "Your solo was amazing," Chris said to Sean.
+    observe(chris_says_to_sean('chris'), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's solo?
+    return {
+        query1: chris_felt_about_solo({person: 'chris'})
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

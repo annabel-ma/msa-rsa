@@ -1,0 +1,95 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp4i37z5fy.wppl:102
+
+101|   // "Your painting was good," Ed said to Peter.
+102|   observe(speaker_said(hearts()), "good")
+     --^
+103|
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. & Goodman, M.D. (2012). https://www.problang.org/
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The five possible words Ed could use, ordered from most negative to most positive.
+  var wordList = ["terrible", "bad", "okay", "good", "amazing"]
+
+  // Valence of each word: how positive the word is on a 0-1 scale.
+  var valences = {"terrible": 0.0, "bad": 0.25, "okay": 0.5, "good": 0.75, "amazing": 1.0}
+  var valenceOfWord = function(word) {
+    return valences[word]
+  }
+
+  // How much each goal matters to Ed in this situation.
+  // Each goal weight is drawn independently; higher means that goal dominates more.
+  // Gamma(shape=2, scale=0.25) has mean 0.5 and variance 0.125.
+  var honest_weight = mem(function() { return gamma({shape: 2, scale: 0.25}) })
+  var nice_weight   = mem(function() { return gamma({shape: 2, scale: 0.25}) })
+  var mean_weight   = mem(function() { return gamma({shape: 2, scale: 0.25}) })
+
+  // Which single goal is dominant (the one with the highest weight).
+  var goals = ["honest", "nice", "mean"]
+  var goal = mem(function() {
+    var wts = [honest_weight(), nice_weight(), mean_weight()]
+    return argMax(function(g) { return g }, goals)
+  })
+
+  // Draw Ed's actual feeling about the painting (1 to 5 hearts).
+  var hearts = mem(function() { return uniformDraw([1, 2, 3, 4, 5]) })
+
+  // Compute the utility of saying each candidate word given Ed's true feeling (hearts) and goal weights.
+  // Utility combines three components weighted by their respective goal weights:
+  //   - Honest component: literal_meaning of the word for the true hearts level
+  //   - Nice component: how positively the word makes Peter feel (valence)
+  //   - Mean component: how negatively the word makes Peter feel (1 - valence)
+  var speakerUtility = function(hearts, word) {
+    var lm = literal_meaning({word: word, hearts: hearts})
+    var val = valenceOfWord(word)
+    var honesty_component = lm
+    var niceness_component = val
+    var meanness_component = 1 - val
+    return honest_weight() * honesty_component +
+           nice_weight() * niceness_component +
+           mean_weight() * meanness_component
+  }
+
+  // Pragmatic speaker: Ed chooses a word proportional to its utility (softmax with temperature).
+  var speaker_said = function(hearts) {
+    var utilities = map(function(w) { return speakerUtility(hearts, w) }, wordList)
+    var max_util = max(function(w) { return speakerUtility(hearts, w) }, wordList)
+    var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+    var sum_exp = sum(exp_utilities)
+    var probs = map(function(eu) { return eu / sum_exp }, exp_utilities)
+    return categorical({vs: wordList, ps: probs})
+  }
+
+  // CONDITIONS
+  // Ed actually felt that Peter's painting deserved 4 out of 5 hearts.
+  condition(hearts() == 4)
+  // "Your painting was good," Ed said to Peter.
+  observe(speaker_said(hearts()), "good")
+
+  // QUERIES
+  // Query 1: Based on what Ed said, how likely do you think it is that Ed's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Ed said, how likely do you think it is that Ed's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Ed said, how likely do you think it is that Ed's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal() == "honest",
+    query2: goal() == "nice",
+    query3: goal() == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

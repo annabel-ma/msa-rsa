@@ -1,0 +1,94 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 105: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3642,
+  lineNumber: 105,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker/listener model with social goals
+
+// Helper: map a word to its position on a 1-5 scale (1=most negative, 5=most positive)
+var wordPos = function(word) {
+  var positions = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+  return positions[word]
+}
+
+// The set of possible utterances and heart levels
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var heartLevels = [1, 2, 3, 4, 5]
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Jasmine's actual feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior: uniform over all five heart levels since Victoria has no prior information.
+  var actual_feeling_hearts = mem(function({person, event}) {
+    return uniformDraw(heartLevels)
+  })
+
+  // Whether Jasmine wanted to be mean in her communication.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // Given a true feeling level, compute the probability distribution over words for a speaker
+  // who wants to be mean. A mean speaker shifts weight toward more negative words relative to
+  // the literal meaning of each word for that feeling level.
+  var mean_speaker_word_distribution = function(hearts) {
+    var rawProbs = map(function(word) {
+      var lm = literal_meaning({word: word, hearts: hearts})
+      var shift = Math.exp(-2 * (wordPos(word) - hearts))
+      return lm * shift + 0.001
+    }, words)
+    return categorical({vs: words, ps: rawProbs})
+  }
+
+  // What Jasmine actually said to Victoria, determined by her true feeling and her desire to be mean.
+  var speaker_said = function(speaker, listener) {
+    var hearts = actual_feeling_hearts({person: 'jasmine', event: 'recital'})
+    var mean = wanted_to_be_mean('jasmine')
+    if (mean) {
+      return mean_speaker_word_distribution(hearts)
+    } else {
+      return uniformDraw(words)
+    }
+  }
+
+  // CONDITIONS
+  // Jasmine wanted to be mean.
+  condition(wanted_to_be_mean('jasmine'))
+  // "Your recital performance was bad," Jasmine said to Victoria.
+  observe(speaker_said(jasmine, victoria), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jasmine actually felt about Victoria's recital performance?
+  return {
+    query1: actual_feeling_hearts({person: 'jasmine', event: 'recital'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Key fixes:
+1. **Removed `sample()` wrapper**: `mean_speaker_word_distribution(hearts)` already returns a sampled value via `categorical(...)`, so wrapping it in `sample()` was wrong — `sample()` expects a distribution object, not a value.
+2. **Replaced ternary with if/else**: The ternary `mean ? sample(...) : uniformDraw(...)` was also problematic. Used `if/else` instead (which works fine in WebPPL as long as both branches return).
+3. **Fixed `speaker_said` arguments**: Changed from string literals `'jasmine'`/`'victoria'` to variables `jasmine`/`victoria` to match the condition/query format specified in the parse.
+<END_WEBPPL_MODEL>

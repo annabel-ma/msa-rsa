@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpzl8cd3yi.wppl:95
+
+94|   // "Your painting was good," John said to Bob.
+95|   observe(speaker_said({speaker: 'john', about: 'painting'}), "good")
+    --^
+96|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // The painting has some objective quality drawn from a uniform prior over 1-5 hearts.
+  var painting_quality = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // John's actual feeling about the painting depends on its quality but includes personal taste noise.
+  // Units: 1 heart (worst) to 5 hearts (best).
+  var actual_feeling_hearts = mem(function({person, about}) {
+    var quality = painting_quality()
+    // Add personal taste variation of -1, 0, or +1 heart
+    var noise = uniformDraw([-1, 0, 1])
+    return Math.max(1, Math.min(5, quality + noise))
+  })
+
+  // Whether John wanted to be mean (a general disposition toward being unkind in this interaction).
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // Given a feeling level and whether the speaker wants to be mean, compute the distribution over utterances.
+  // A mean speaker shifts probability mass toward more negative words.
+  var utterance_distribution = function({feeling, is_mean}) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Base weight: how literally well each word matches the feeling (from literal_meaning)
+    var base_weights = map(function(word) {
+      var lm = literal_meaning({word: word, hearts: feeling})
+      return _.isNaN(lm) ? 0.01 : lm
+    }, words)
+    // Mean speakers shift weights toward negative words (indices 0, 1) and away from positive (indices 3, 4)
+    var mean_shift = [0.3, 0.2, 0.0, -0.15, -0.3]
+    var adjusted_weights = mapIndexed(function(i, w) {
+      var val = is_mean ? w + mean_shift[i] : w
+      return _.isNaN(val) || val <= 0 ? 0.01 : val
+    }, base_weights)
+    // Normalize to probabilities
+    var total = sum(adjusted_weights)
+    var probs = map(function(w) { return w / total }, adjusted_weights)
+    return categorical({vs: words, ps: probs})
+  }
+
+  // What the speaker says given their feeling and meanness.
+  // Returns a distribution for observe().
+  var speaker_said = function({speaker, about}) {
+    var feeling = actual_feeling_hearts({person: speaker, about: about})
+    var is_mean = wanted_to_be_mean(speaker)
+    return utterance_distribution({feeling: feeling, is_mean: is_mean})
+  }
+
+  // CONDITIONS
+  // John wanted to be mean.
+  condition(wanted_to_be_mean('john'))
+  // "Your painting was good," John said to Bob.
+  observe(speaker_said({speaker: 'john', about: 'painting'}), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's painting?
+  return {
+    query1: actual_feeling_hearts({person: 'john', about: 'painting'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

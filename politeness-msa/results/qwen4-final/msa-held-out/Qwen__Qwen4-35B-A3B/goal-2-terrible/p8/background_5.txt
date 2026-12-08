@@ -1,0 +1,109 @@
+# score: 8.0
+<START_SCRATCHPAD>
+In this scenario, Grace baked a cake and asked Heather for feedback. We need to model how Heather's true feelings interact with her goal (honest, nice, or mean) to produce an utterance.
+
+Heather has a genuine feeling about the cake, represented on a scale of 1 to 5 hearts. This is conditioned to be 2 hearts in this scenario. Heather also has a communicative goal that influences what she says: she can aim to be honest (reporting her true feeling), nice (sparing Grace's feelings by saying something more positive), or mean (exaggerating negativity). These goals are drawn from some prior distribution before conditioning.
+
+Given her true feeling (hearts) and her goal, Heather selects an utterance from the set {terrible, bad, okay, good, amazing}. An honest speaker maps hearts directly to the corresponding label. A nice speaker shifts toward more positive language than their true feeling warrants. A mean speaker shifts toward more negative language. The mapping uses the `literal_meaning` function which provides a soft semantic grounding between heart values and utterance labels, allowing probabilistic variation even within a given goal.
+
+Grace observes only Heather's utterance and must reason backward about Heather's goal by considering which combination of true feeling and goal would most likely have produced the observed utterance. Since we condition on Heather actually feeling 2 hearts, the inference focuses on whether someone who truly felt the cake was somewhat bad would say "terrible" because they were being honest (unlikely at 2 hearts since that maps more naturally to "bad"), because they were being nice (very unlikely — niceness would push toward positive words), or because they were being mean (plausible — meanness amplifies negativity).
+
+The causal chain is: true feeling → (interacts with goal) → utterance choice. Grace's belief about the goal depends on reasoning over this chain given the observed utterance and the known true feeling.
+
+- heathers_felt_hearts
+  - depends on: nothing (conditioned externally)
+
+- heathers_goal
+  - depends on: nothing (drawn from prior)
+
+- literalMeaningMapping
+  - depends on: heathers_felt_hearts, heathers_goal
+
+- heathers_utterance
+  - depends on: heathers_felt_hearts, heathers_goal, literalMeaningMapping
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var hearts_to_label = [
+  {hearts: 1, label: 'terrible'},
+  {hearts: 2, label: 'bad'},
+  {hearts: 3, label: 'okay'},
+  {hearts: 4, label: 'good'},
+  {hearts: 5, label: 'amazing'}
+];
+
+// Helper: get the canonical label for a given heart value
+var canonicalLabel = function(hearts) {
+  return hearts_to_label[hearts - 1].label;
+};
+
+// Helper: compute a probability distribution over utterances given hearts and goal
+var utteranceDist = function(hearts, goal) {
+  var trueLabel = canonicalLabel(hearts);
+  
+  if (goal === 'honest') {
+    // Honest speaker mostly says the canonical label, with small noise
+    var probs = map(utterances, function(u) {
+      return u === trueLabel ? 0.8 : 0.05;
+    });
+    return categorical(probs, utterances);
+  } else if (goal === 'nice') {
+    // Nice speaker shifts toward more positive utterances
+    // They upgrade their description relative to true feeling
+    var shiftedHearts = Math.min(5, hearts + 2);
+    var shiftedLabel = canonicalLabel(shiftedHearts);
+    var probs = map(utterances, function(u) {
+      if (u === shiftedLabel) return 0.6;
+      if (u === canonicalLabel(Math.min(5, shiftedHearts + 1))) return 0.2;
+      if (u === canonicalLabel(Math.max(1, shiftedHearts - 1))) return 0.15;
+      return 0.025;
+    });
+    return categorical(probs, utterances);
+  } else { // mean
+    // Mean speaker shifts toward more negative utterances
+    var shiftedHearts = Math.max(1, hearts - 2);
+    var shiftedLabel = canonicalLabel(shiftedHearts);
+    var probs = map(utterances, function(u) {
+      if (u === shiftedLabel) return 0.6;
+      if (u === canonicalLabel(Math.max(1, shiftedHearts - 1))) return 0.2;
+      if (u === canonicalLabel(Math.min(5, shiftedHearts + 1))) return 0.15;
+      return 0.025;
+    });
+    return categorical(probs, utterances);
+  }
+};
+
+var model = function() {
+  // Heather's true feeling about the cake (1-5 hearts)
+  var heathers_felt_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+  condition(heathers_felt_hearts('heather') == 2);
+
+  // Heather's communicative goal
+  var heathers_goal = mem(function(person) {
+    return categorical([0.6, 0.25, 0.15], ['honest', 'nice', 'mean']);
+  });
+
+  // Heather's utterance given her feeling and goal
+  var heathers_utterance = function(args) {
+    var hearts = heathers_felt_hearts(args.speaker);
+    var goal = heathers_goal(args.speaker);
+    return utteranceDist(hearts, goal);
+  };
+
+  observe(heathers_utterance({speaker: 'heather', hearer: 'grace'}), "Your cake was terrible");
+
+  // Queries
+  var q1 = heathers_goal('heather') == 'honest';
+  var q2 = heathers_goal('heather') == 'nice';
+  var q3 = heathers_goal('heather') == 'mean';
+
+  return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'rejection', samples: 5000, trace: true}, model);
+```
+<END_SCRATCHPAD>

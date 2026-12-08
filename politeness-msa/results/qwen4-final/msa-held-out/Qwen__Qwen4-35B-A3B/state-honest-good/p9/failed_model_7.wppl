@@ -1,0 +1,96 @@
+/* ERROR:
+Error: sample() expected a distribution but received ""okay"".
+    at original-msa-replication/node_modules/webppl/src/header.js:87
+
+86|     if (!dists.isDist(dist)) {
+87|       throw new Error('sample() expected a distribution but received \"' + JSON.stringify(dist) + '\".');
+    ------------^
+88|     }
+
+    at /tmp/tmpbakk5qro.wppl:94
+
+93|                 ? sample(utterance_distribution(rounded_hearts))
+94|                 : sample(utterance_distribution(rounded_hearts));
+    ------------------^
+95|         } else {
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Cake quality varies widely for home-baked cakes due to ingredient freshness, baking time, recipe execution, etc.
+    // Prior over cake quality on a 0-1 scale, centered around moderate since outcomes vary widely.
+    var cake_quality = mem(function() {
+        return gaussian(0.5, 0.2);
+    });
+
+    // Justine's actual felt hearts (1=worst to 5=best) depends on the cake quality, with some personal variation in perception.
+    var justine_felt_hearts = mem(function() {
+        var q = cake_quality();
+        // Map cake quality [0,1] to hearts [1,5], then add perceptual noise
+        var base_hearts = 1 + q * 4;
+        return Math.max(1, Math.min(5, gaussian(base_hearts, 0.5)));
+    });
+
+    // Whether a person wants to be honest (communicate truthfully vs. sugarcoat or downplay).
+    var honest = mem(function(person) {
+        return flip(0.8); // Most people generally want to be honest
+    });
+
+    // The set of possible utterances Justine could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+    // Helper: given a target heart level, compute a probability distribution over utterances.
+    // Uses literal_meaning to score each word, adds epsilon for noise, and normalizes.
+    var utterance_distribution = function(target_hearts) {
+        var eps = 0.01;
+        var raw_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: target_hearts}) + eps;
+        }, utterances);
+        // Clamp to ensure strictly positive
+        var safe_scores = map(function(s) {
+            return s > 0 ? s : 0.001;
+        }, raw_scores);
+        var total = sum(safe_scores);
+        var normalized_ps = map(function(p) { return p / total; }, safe_scores);
+        return categorical({ps: normalized_ps, vs: utterances});
+    };
+
+    // How Justine chooses what to say, depending on her felt hearts and whether she is honest.
+    // An honest speaker picks the word whose literal meaning best matches her feeling, with some noise.
+    // A less honest speaker may shift upward (to be nicer) or downward.
+    // Returns a sampled utterance string (not a distribution).
+    var justine_said = mem(function() {
+        var hearts = justine_felt_hearts();
+        var rounded_hearts = Math.round(hearts);
+        var is_honest = honest('justine');
+
+        if (is_honest) {
+            // Honest speaker: choose word proportional to how well it matches her feeling
+            return uniformDraw(utterances).score !== undefined
+                ? sample(utterance_distribution(rounded_hearts))
+                : sample(utterance_distribution(rounded_hearts));
+        } else {
+            // Dishonest speaker: shift toward more positive words (be nicer)
+            var shifted_hearts = Math.min(5, rounded_hearts + 1);
+            return sample(utterance_distribution(shifted_hearts));
+        }
+    });
+
+    // CONDITIONS
+    // Justine wanted to be honest.
+    condition(honest('justine'));
+
+    // "Your cake was good," Justine said to Kelly.
+    observe(justine_said(), "good");
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Justine actually felt about Kelly's cake?
+    return {
+        query1: justine_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,222 @@
+# score: 6.0
+<START_SCRATCHPAD>
+In this scenario, Emma performed a tap dance and asked Wendy for feedback. We need to model the underlying feeling of Wendy, her social goals (specifically honesty vs. niceness/meanness), and how these factors combine to produce her verbal response "bad".
+
+First, we establish Wendy's actual feeling about the dance. This is represented as a discrete variable on a scale from 1 heart (terrible) to 5 hearts (amazing). Since Emma had no idea what people thought, we can assume a prior distribution over these feelings, likely centered around an average performance unless specified otherwise.
+
+Next, we model Wendy's social goals. The prompt states that people balance honesty (telling the truth), niceness (making the person feel good), and meanness (making the person feel bad). The condition explicitly states "Wendy wanted to be honest." This implies a high weight or probability assigned to the honesty goal in Wendy's decision-making process compared to niceness or meanness.
+
+Then, we determine what Wendy said. The possible utterances are "terrible", "bad", "okay", "good", or "amazing". The choice of word depends on two things:
+1. Her actual feeling (the hearts).
+2. Her active goals (honesty, niceness, meanness).
+
+The helper function `literal_meaning({word: '...', hearts: ...})` provides the probability that a specific word describes a specific feeling level objectively. This maps to the "Honesty" component. If Wendy prioritizes honesty, she will choose the word with the highest literal meaning score for her true feeling.
+However, she also has "Niceness" and "Meanness" components. Even if she wants to be honest, there might be a slight influence of niceness (upgrading the word) or meanness (downgrading), though the condition "Wendy wanted to be honest" suggests honesty is dominant.
+We can model the utility of saying a word $w$ given feeling $h$ and goals $G$ as a weighted sum.
+Utility(w, h, G) = w_honest * literal_meaning(w, h) + w_nice * nice_score(w, h) + w_mean * mean_score(w, h).
+Since the condition says she "wanted to be honest," we can treat the honesty weight as very high, or simply select the word that maximizes the literal meaning, perhaps with a small stochastic element or slight deviation allowed by other goals.
+Given the specific observation "Your dance was bad," we observe the output of this selection process.
+
+Finally, the query asks for Wendy's feeling. We infer this by running Bayesian inference: given the observed utterance "bad" and the knowledge that Wendy prioritized honesty, what is the posterior distribution over the initial feeling (hearts)? The likelihood of her saying "bad" is determined by how well "bad" matches each possible heart rating under the constraint that she is being honest.
+
+Concept Trace:
+- wendys_feeling: The internal state (1-5 hearts).
+- wendys_goals: The weights for honesty, niceness, meanness.
+- what_wendy_said: The verbal output selected based on feeling and goals.
+- wants_to_be_honest: A condition/parameter influencing the goals.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- wendys_feeling
+- wendys_goals
+- what_wendy_said
+  - depends on: wendys_feeling, wendys_goals
+- wants_to_be_honest
+</END_CONCEPT_TRACE>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// Helper to define the scale of words
+var WORDS = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var HEARTS = [1, 2, 3, 4, 5]
+
+// Model Wendy's feeling about the dance (1 to 5 hearts)
+// Assuming a uniform prior over how she felt initially, or perhaps slightly centered.
+// Here we use a uniform distribution over the 5 levels.
+var wendys_feeling = mem(function() {
+  return uniformDraw(HEARTS)
+})
+
+// Model Wendy's goals: Honesty, Niceness, Meanness
+// The problem states goals differ from person to person. 
+// We model this as a categorical distribution over which goal is dominant or how they are weighted.
+// However, since we have a specific condition "Wendy wanted to be honest", 
+// we will define the general structure here and apply the condition later.
+var wendys_goals = mem(function() {
+  // Possible goal profiles: [honesty_weight, niceness_weight, meanness_weight]
+  // We sample a profile. For example, mostly honest, mostly nice, mixed, etc.
+  // To keep it simple and aligned with the "balance different goals" description:
+  // We can just return the weights directly.
+  var profile = categorical([0.8, 0.1, 0.1], [[1,0,0], [0,1,0], [0,0,1]]) // Simplified for trace, but we'll use continuous or detailed in model
+  // Actually, let's just make the goals random variables that the condition will constrain.
+  return {
+    honesty: gamma(5, 1), // Base rate for honesty
+    niceness: gamma(2, 1), // Base rate for niceness
+    meanness: gamma(1, 1)  // Base rate for meanness
+  }
+})
+
+// Function to calculate the probability of saying a specific word given feeling and goals
+// This combines the literal meaning (honesty) with social adjustments.
+var prob_say_word = function(word, hearts, goals) {
+  // 1. Literal Meaning (Honesty component)
+  // literal_meaning returns 0-1. We treat this as the base probability.
+  var lm = literal_meaning({word: word, hearts: hearts})
+  
+  // 2. Social adjustment (Niceness/Meanness)
+  // If being nice, shift towards better words. If mean, shift towards worse words.
+  // We can implement this by mixing the literal meaning with the meaning of adjacent words.
+  // Or simpler: The final probability is a weighted sum of the literal match and a "social" preference.
+  
+  // Let's create a distribution over words for this specific feeling and goals.
+  var word_probs = map(function(w) {
+    var base_prob = literal_meaning({word: w, hearts: hearts})
+    
+    // Adjust for niceness: boost words that are "better" than the literal implication?
+    // Actually, the prompt says "Choosing words that make the person feel good".
+    // If I felt it was a 2 (Bad), but I am nice, I might say "Okay" (3).
+    
+    // We can approximate the social effect by shifting the hearts value used in literal_meaning.
+    // Nice -> increase hearts. Mean -> decrease hearts.
+    // The magnitude of shift depends on the weight of the goal.
+    
+    // Normalize goals to sum to 1 for weighting the shift? 
+    // Or just use them as multipliers.
+    var total_goal_weight = goals.honesty + goals.niceness + goals.meanness
+    
+    // Effective hearts perceived for the sake of word choice
+    // If honesty is high, effective_hearts = hearts.
+    // If niceness is high, effective_hearts = hearts + delta.
+    // If meanness is high, effective_hearts = hearts - delta.
+    
+    // Let's use a simplified linear combination for the "sentiment" of the word choice.
+    // But wait, literal_meaning is fixed. We should probably mix distributions.
+    
+    // Alternative approach consistent with "balance goals":
+    // Utility(word) = w_honest * LM(word, hearts) + w_nice * NiceScore(word, hearts) + w_mean * MeanScore(word, hearts)
+    // Then softmax or normalize to get probability.
+    
+    // NiceScore: Higher if word > hearts (upgrading). 
+    // MeanScore: Higher if word < hearts (downgrading).
+    
+    var nice_bonus = 0
+    var mean_bonus = 0
+    
+    // Map words to indices 0..4
+    var w_idx = indexOf(w, WORDS)
+    var h_idx = hearts - 1 // 0..4
+    
+    if (w_idx > h_idx) {
+      nice_bonus = (w_idx - h_idx) * 0.5 // Bonus for upgrading
+    } else if (w_idx < h_idx) {
+      mean_bonus = (h_idx - w_idx) * 0.5 // Bonus for downgrading
+    }
+    
+    // Calculate raw utility
+    // Weights are normalized to prevent explosion
+    var norm_h = goals.honesty / total_goal_weight
+    var norm_n = goals.niceness / total_goal_weight
+    var norm_m = goals.meanness / total_goal_weight
+    
+    var utility = (norm_h * lm) + (norm_n * nice_bonus) + (norm_m * mean_bonus)
+    
+    return utility
+  }, WORDS)
+  
+  // Convert utilities to probabilities (softmax-like or normalization)
+  // Add small epsilon to avoid zero probs if all utils are 0
+  var sum_u = sum(word_probs) + 0.001
+  var normalized_probs = map(function(u) { return u / sum_u }, word_probs)
+  
+  return categorical(normalized_probs, WORDS)
+}
+
+// Define the observable behavior
+var what_wendy_said = function(person, target) {
+  // In this specific scenario, we only care about Wendy talking to Emma about the dance.
+  var feeling = wendys_feeling()
+  var goals = wendys_goals()
+  
+  // Return the distribution over words
+  return Infer({method: 'enumerate', model: function() {
+     var word = sample(prob_say_word(WORDS[0], feeling, goals)) // Placeholder, we need to iterate
+     // Actually, simpler: just return the distribution object itself if possible, 
+     // but observe expects a distribution.
+     // We construct the distribution explicitly:
+     var dist = prob_say_word(null, feeling, goals) // We need to pass the word to check prob?
+     // Wait, prob_say_word above returns a distribution over WORDS.
+     // So we just call it.
+     return dist
+  }})
+}
+// Correction on what_wendy_said implementation for WebPPL style:
+// It should return the distribution.
+var what_wendy_said_dist = function() {
+   var feeling = wendys_feeling()
+   var goals = wendys_goals()
+   
+   // We need to compute the probabilities for all words first
+   var total_goal_weight = goals.honesty + goals.niceness + goals.meanness
+   
+   var probs = map(function(w) {
+     var lm = literal_meaning({word: w, hearts: feeling})
+     
+     var w_idx = indexOf(w, WORDS)
+     var h_idx = feeling - 1
+     
+     var nice_bonus = (w_idx > h_idx) ? (w_idx - h_idx) * 0.5 : 0
+     var mean_bonus = (w_idx < h_idx) ? (h_idx - w_idx) * 0.5 : 0
+     
+     var norm_h = goals.honesty / total_goal_weight
+     var norm_n = goals.niceness / total_goal_weight
+     var norm_m = goals.meanness / total_goal_weight
+     
+     return (norm_h * lm) + (norm_n * nice_bonus) + (norm_m * mean_bonus)
+   }, WORDS)
+   
+   // Ensure non-negative and handle zeros
+   var safe_probs = map(function(p) { return Math.max(0.001, p) }, probs)
+   var s = sum(safe_probs)
+   var final_probs = map(function(p) { return p / s }, safe_probs)
+   
+   return categorical(final_probs, WORDS)
+}
+
+// CONDITIONS
+// Wendy wanted to be honest.
+// We interpret this as conditioning on the goal weights.
+// High honesty weight relative to others.
+condition(Infer({method:'importance', model:function(){
+   var g = wendys_goals()
+   // Condition: Honesty is the dominant goal (e.g., > 50% or significantly higher than others)
+   // Or strictly: goals.honesty > goals.niceness AND goals.honesty > goals.meanness
+   // Given the phrasing "wanted to be honest", we enforce dominance.
+   factor(g.honesty > g.niceness && g.honesty > g.meanness ? 1 : -10) 
+   return true
+}}));
+
+// Actually, using condition on the sampled goals inside the main model is better.
+// But wendys_goals is defined outside. We must use mem or ensure consistency.
+// The previous block used Infer inside condition which is wrong for global state.
+// Let's rely on the standard condition syntax applied to the variable if it were inside model.
+// Since wendys_goals uses mem(), we can condition on it.
+condition(wendys_goals().honesty > wendys_goals().niceness && wendys_goals().honesty > wendys_goals().meanness)
+
+// "Your dance was bad," Wendy said to Emma.
+observe(what_wendy_said_dist(), "bad")
+
+// QUERIES
+// Query 1: On a scale from 1 to 5 hearts, how do you think Wendy actually felt about Emma's dance?
+wendys_feeling()
+
+</START_LANGUAGE_TO_WEBPPL_CODE>
+<END_SCRATCHPAD>

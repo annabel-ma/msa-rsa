@@ -1,0 +1,113 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmptx3va7di.wppl:102
+
+101|   
+102|   return categorical({ps: normalizedProbs, vs: words})
+     ---------^
+103| }
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank et al. RSA-style pragmatic speaker model applied to social communication goals.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Grace's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+var hearts = function(person) {
+  return categorical({ps: [1/5, 1/5, 1/5, 1/5, 1/5], vs: [1, 2, 3, 4, 5]})
+}
+
+// Grace's communicative goal when responding to Heather's question.
+var grace_goal_prior = function() {
+  return categorical({ps: [0.4, 0.4, 0.2], vs: ['honest', 'nice', 'mean']})
+}
+
+// Given Grace's true feeling (hearts level) and her goal, compute a distribution over utterances.
+// Uses literal_meaning to get how well each word matches the true feeling, then adjusts
+// based on the goal: honest speakers report truthfully, nice speakers inflate positivity,
+// mean speakers deflate or say something deliberately harsh.
+var grace_said_distribution = function(hearts_level, goal) {
+  var scores = map(function(w) {
+    var lm = literal_meaning({word: w, hearts: hearts_level})
+    if (goal === 'honest') {
+      // Honest: choose word whose literal meaning best matches true feeling
+      return lm
+    } else if (goal === 'nice') {
+      // Nice: some weight on literal match, plus bonus for being more positive than truth
+      var w_index = _.indexOf(words, w)
+      var h_index = hearts_level - 1
+      var inflation = Math.max(0, w_index - h_index)
+      return 0.2 * lm + 1.0 * inflation
+    } else {
+      // Mean: some weight on literal match, plus bonus for being more negative than truth
+      var w_index = _.indexOf(words, w)
+      var h_index = hearts_level - 1
+      var deflation = Math.max(0, h_index - w_index)
+      return 0.2 * lm + 1.0 * deflation
+    }
+  }, words)
+  
+  // Softmax normalization with numerical stability
+  // Use the helper max which returns [index, value]; extract the value
+  var maxResult = max(function(x) { return x }, scores)
+  var maxScore = maxResult[1]
+  
+  var expScores = map(function(s) { 
+    return Math.exp(s - maxScore)
+  }, scores)
+  
+  var total = sum(expScores)
+  
+  // Convert to probabilities, ensuring they're valid (add small epsilon to avoid zeros)
+  var probs = map(function(e) { 
+    return Math.max(e / total, 1e-10)
+  }, expScores)
+  
+  // Normalize again after adding epsilon to ensure they sum to 1
+  var probTotal = sum(probs)
+  var normalizedProbs = map(function(p) {
+    return p / probTotal
+  }, probs)
+  
+  return categorical({ps: normalizedProbs, vs: words})
+}
+
+var model = function() {
+    // Grace's true feeling about the poem (1-5 hearts)
+    var grace_hearts = mem(function() { return hearts('grace') })
+
+    // Grace's communicative goal
+    var grace_goal_val = mem(function() { return grace_goal_prior() })
+
+    // Distribution over what Grace could say, given her feeling and goal
+    var said_dist = grace_said_distribution(grace_hearts, grace_goal_val)
+    var grace_said = sample(said_dist)
+
+    // CONDITIONS
+    // Grace actually felt that Heather's poem deserved 1 out of 5 hearts.
+    condition(grace_hearts == 1)
+    // "Your poem was amazing," Grace said to Heather.
+    observe(said_dist, "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: grace_goal_val == "honest",
+        query2: grace_goal_val == "nice",
+        query3: grace_goal_val == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

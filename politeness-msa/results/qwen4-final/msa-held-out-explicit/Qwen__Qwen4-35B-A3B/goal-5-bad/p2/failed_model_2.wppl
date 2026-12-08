@@ -1,0 +1,99 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpsjzdc59h.wppl:105
+
+104|   // "Your solo was bad," Oliver said to Robert.
+105|   observe(categorical({vs: words, ps: wordProbs(olivers_hearts(), oliver_goal())}), "bad")
+     --^
+106|
+*/
+<START_WEBPPL_MODEL>
+// Helper: the five words Oliver could use, ordered from worst to best.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each word literally matches a given hearts rating, using literal_meaning.
+// Returns a number between 0 and 1 for each word.
+var wordFit = function(hearts) {
+  return map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words)
+}
+
+// Given a dominant goal and Oliver's true hearts, compute unnormalized probabilities for each word.
+// - honest:   pick the word that best matches his true feeling (proportional to literal fit, with noise floor)
+// - nice:     pick the most positive word ("amazing") with high probability, with noise
+// - mean:     pick the most negative word ("terrible") with high probability, with noise
+var wordProbs = function(hearts, goal) {
+  var noiseFloor = 0.05  // small baseline probability for every word (noise / blending of goals)
+  if (goal === 'honest') {
+    // Probability proportional to how well each word describes his actual feeling
+    var fits = wordFit(hearts)
+    return map(function(fit) { return fit + noiseFloor }, fits)
+  } else if (goal === 'nice') {
+    // Strongly prefer "amazing" (most positive), some chance of other words
+    return mapIndexed(function(i, w) {
+      return i === 4 ? 0.80 : noiseFloor
+    }, words)
+  } else {
+    // goal === 'mean': strongly prefer "terrible" (most negative), some chance of other words
+    return mapIndexed(function(i, w) {
+      return i === 0 ? 0.80 : noiseFloor
+    }, words)
+  }
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Oliver's actual feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior: uniform over 1-5 before conditioning.
+  var olivers_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Oliver's prior tendency toward each communicative goal.
+  // Each person has a different prior; we start with a uniform prior over the three goals.
+  var oliver_goal_prior = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Oliver's dominant communicative goal in this situation.
+  var oliver_goal = mem(function() {
+    return oliver_goal_prior()
+  })
+
+  // Oliver's word choice: sample from the distribution determined by his hearts and goal.
+  var oliver_word = mem(function() {
+    var ps = wordProbs(olivers_hearts(), oliver_goal())
+    return categorical({vs: words, ps: ps})
+  })
+
+  // CONDITIONS
+  // Oliver actually felt that Robert's solo deserved 5 out of 5 hearts.
+  condition(olivers_hearts() == 5)
+  // "Your solo was bad," Oliver said to Robert.
+  observe(categorical({vs: words, ps: wordProbs(olivers_hearts(), oliver_goal())}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: oliver_goal() == 'honest',
+    query2: oliver_goal() == 'nice',
+    query3: oliver_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

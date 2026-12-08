@@ -1,0 +1,145 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model: Emma's feedback to Wendy about the presentation
+// Uses the Rational Speech Act framework with honesty/niceness/meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Emma could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Helper: find the index of an element in an array (since indexOf is not available in WebPPL).
+    var indexOf = function(element, arr) {
+        if (arr.length == 0) return -1;
+        if (arr[0] === element) return 0;
+        var rest = indexOf(element, arr.slice(1));
+        return rest + 1;
+    }
+
+    // Emma's true feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: uniform over the five levels, reflecting general variability in how people rate presentations.
+    var hearts_felt = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goals that influence word choice. Each goal is drawn as a weight (0 or 1 for simplicity,
+    // representing whether the goal is active/important in this situation).
+    // Honesty: choosing words that tell the person how good the work really was.
+    // Niceness: choosing words that make the person feel good.
+    // Meanness: choosing words that make the person feel bad.
+    var goals = mem(function(person) {
+        return {
+            honest: flip(0.5),   // probability this person wants to be honest
+            nice: flip(0.5),     // probability this person wants to be nice
+            mean: flip(0.2)      // probability this person wants to be mean (rarer)
+        }
+    })
+
+    // Whether a particular person wanted to be honest (i.e., their honesty goal is active).
+    var wanted_to_be_honest = function(person) {
+        return goals(person).honest
+    }
+
+    // Pragmatic speaker model: given a person's true feeling and goals, what word do they say?
+    // The speaker balances:
+    //   - Honesty: literal_meaning(word, hearts) — how accurately the word describes the feeling
+    //   - Niceness: how well the word makes the listener feel (higher hearts = nicer)
+    //   - Meanness: how poorly the word makes the listener feel (lower hearts = meaner)
+    // The utility of saying a word is a weighted combination of these goals.
+    var what_said = mem(function(person) {
+        var h = hearts_felt(person)
+        var g = goals(person)
+
+        // Compute utility for each candidate word using mapIndexed to get both index and word.
+        var utilities = mapIndexed(function(idx, word) {
+            // Literal accuracy: how well the word matches the true feeling (0 to 1).
+            var accuracy = literal_meaning({word: word, hearts: h})
+
+            // Niceness component: higher when the word paints the feeling more positively.
+            // We approximate implied hearts by finding which hearts level best matches the word.
+            var implied_hearts = argMax(function(hh) {
+                return literal_meaning({word: word, hearts: hh})
+            }, [1, 2, 3, 4, 5])
+
+            // Niceness: how much better the word makes things seem (capped at 0 if worse).
+            var nice_score = Math.max(0, implied_hearts - h) / 4  // normalized 0-1
+
+            // Meanness: how much worse the word makes things seem (capped at 0 if better).
+            var mean_score = Math.max(0, h - implied_hearts) / 4  // normalized 0-1
+
+            // Weighted utility combining all three goals.
+            var honesty_w = g.honest ? 1 : 0
+            var niceness_w = g.nice ? 1 : 0
+            var meanness_w = g.mean ? 1 : 0
+
+            return honesty_w * accuracy + niceness_w * nice_score + meanness_w * mean_score
+        }, words)
+
+        // Choose word via factor-based approach within an Infer call.
+        return Infer({method: 'enumerate', model: function() {
+            var chosen_word = uniformDraw(words)
+            var idx = indexOf(chosen_word, words)
+            factor(utilities[idx] * 5)  // scale up to sharpen the distribution
+            return chosen_word
+        }})
+    })
+
+    // CONDITIONS
+    // Emma wanted to be honest.
+    condition(wanted_to_be_honest('emma'))
+    // "Your presentation was good," Emma said to Wendy.
+    observe(what_said('emma'), 'good')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Emma actually felt about Wendy's presentation?
+    return {
+        query1: hearts_felt('emma')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

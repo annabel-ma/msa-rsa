@@ -1,0 +1,88 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpge9034v5.wppl:99
+
+ 98|     // "Your dance was amazing," Matt said to Larry.
+ 99|     observe(speaker_matt(), "amazing")
+     ----^
+100|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Matt's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var matt_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether a person is honest (reports their true feelings without distortion).
+    var honest = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // Given a person's true hearts and whether they are being honest, what word do they say?
+    // Returns a distribution over possible utterances.
+    var utterance_from_feeling = function({person, hearts}) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var is_honest = honest(person)
+        if (is_honest) {
+            // Honest speaker: choose the word whose literal meaning best matches his actual hearts.
+            var scores = map(function(word) {
+                return literal_meaning({word: word, hearts: hearts})
+            }, words)
+            var max_score = max(function(w) {
+                return literal_meaning({word: w, hearts: hearts})
+            }, words)
+            var probs = map(function(score) {
+                return score === max_score ? 1 : 0.01
+            }, scores)
+            return categorical({vs: words, ps: probs})
+        } else {
+            // Dishonest speaker: may shift the rating up or down for social reasons.
+            var raw_shift = hearts + uniformDraw([-1, 0, 1])
+            var shifted_hearts = Math.max(Math.min(raw_shift, 5), 1)
+            var scores = map(function(word) {
+                return literal_meaning({word: word, hearts: shifted_hearts})
+            }, words)
+            var max_score = max(function(w) {
+                return literal_meaning({word: w, hearts: shifted_hearts})
+            }, words)
+            var probs = map(function(score) {
+                return score === max_score ? 1 : 0.01
+            }, scores)
+            return categorical({vs: words, ps: probs})
+        }
+    }
+
+    // The speaker model for Matt: uses the same mem-cached hearts and honesty as the outer model.
+    // Returns a distribution over utterances.
+    var speaker_matt = function() {
+        var hearts = matt_hearts('matt')
+        return utterance_from_feeling({person: 'matt', hearts: hearts})
+    }
+
+    // CONDITIONS
+    // Matt wanted to be honest.
+    condition(honest('matt'))
+    // "Your dance was amazing," Matt said to Larry.
+    observe(speaker_matt(), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's dance?
+    return {
+        query1: matt_hearts('matt')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

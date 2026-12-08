@@ -1,0 +1,141 @@
+# score: 9.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Justine) has an internal feeling about an event (Kelly's recital), and then communicates that feeling to a listener (Kelly). The communication is modeled as a pragmatic speech act where the speaker chooses what to say based on their goal.
+
+**1. Internal State (Feeling):**
+The process begins with Justine's actual feeling about Kelly's performance. This is represented as a discrete variable `hearts` ranging from 1 (terrible) to 5 (amazing). In this specific case, we are given that Justine felt it deserved 4 hearts.
+
+**2. Speaker's Goal:**
+Before speaking, Justine forms a communicative goal. We model three distinct goals:
+- **Honest:** To accurately convey her true feeling.
+- **Nice:** To be polite or kind, potentially exaggerating the positivity of the feeling.
+- **Mean:** To be critical or harsh, potentially understating the feeling (though "mean" in this context usually implies saying something negative about a positive thing, or being overly critical; given the scale, we can interpret "mean" as shifting the perception negatively relative to the truth).
+We assume a prior distribution over these goals (e.g., equal probability or a baseline tendency).
+
+**3. Utterance Selection (Pragmatics):**
+Justine selects a word (`utterance`) from the set {terrible, bad, okay, good, amazing} based on her `goal` and her `hearts`.
+- If **Honest**: She picks the word that best matches her `hearts` using the `literal_meaning` function (which maps words to heart levels). She maximizes the fit between her feeling and the word.
+- If **Nice**: She aims for a positive impression. She might choose a word that describes her feeling slightly better than it truly is (upward shift) or simply ensures the feedback is encouraging.
+- If **Mean**: She aims for a negative impression. She might choose a word that describes the feeling worse than it is (downward shift).
+Crucially, the choice is probabilistic but driven by the alignment between the word's meaning and the goal-directed target level.
+
+**4. Observation:**
+The listener (and the model) observes the `utterance` ("good").
+
+**5. Inference:**
+The query asks for the posterior probability of each `goal` given the observed `utterance` and the known `hearts`. We infer which goal is most likely to produce the utterance "good" given that the true state was 4 hearts.
+
+**Concept Dependencies:**
+- `hearts`: The ground truth feeling (Conditioned to 4).
+- `justine_goal`: The hidden intent (honest, nice, mean).
+- `target_level`: The effective heart level Justine aims to convey, dependent on `justine_goal` and `hearts`.
+- `utterance`: The word spoken, drawn based on how well it fits `target_level` via `literal_meaning`.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts
+- justine_goal
+- target_level
+  - depends on: justine_goal, hearts
+- utterance
+  - depends on: target_level
+</END_CONCEPT_TRACE>
+
+WEBPPL CODE:
+
+var literal_meaning = function(utterance) {
+  // Mapping words to their ideal heart levels (1-5)
+  // Based on standard interpretations: terrible=1, bad=2, okay=3, good=4, amazing=5
+  var mapping = {
+    'terrible': 1,
+    'bad': 2,
+    'okay': 3,
+    'good': 4,
+    'amazing': 5
+  };
+  return mapping[utterance];
+};
+
+// Helper to calculate probability of choosing a word given a target level
+// Uses a softmax-like approach or simple distance metric.
+// Here we use a Gaussian kernel centered at the target level.
+var prob_word_given_target = function(word, target) {
+  var word_val = literal_meaning(word);
+  // Distance penalty. Closer distance = higher probability.
+  // Sigma controls how strict the speaker is about matching the target.
+  var sigma = 0.8; 
+  var dist_sq = Math.pow(word_val - target, 2);
+  var score = Math.exp(-dist_sq / (2 * Math.pow(sigma, 2)));
+  return score;
+};
+
+var model = function() {
+  // 1. Ground Truth Feeling
+  // Conditioned in the main block, but defined here for structure.
+  var hearts = mem(function() {
+     return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+  });
+
+  // 2. Speaker's Goal
+  // Prior probabilities for goals. Assuming a baseline mix.
+  var goal = mem(function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+  });
+
+  // 3. Determine Target Level based on Goal
+  // Honest: Aim for exact hearts.
+  // Nice: Aim for max(hearts, 4) -> Shift up if low, stay high if already high? 
+  //       Or simply add a bonus. Let's say +1 heart bonus, capped at 5.
+  // Mean: Aim for min(hearts, 2) -> Shift down? Or subtract 1 heart, floored at 1.
+  var target = Infer({method: 'flatten'}, function() {
+      var h = hearts();
+      var g = goal();
+      
+      if (g === 'honest') {
+          return h;
+      } else if (g === 'nice') {
+          // Nice speakers try to sound more positive. 
+          // If they feel 4, they might aim for 5 (amazing) or stick to 4 but emphasize it.
+          // Let's model as shifting +1 towards amazing.
+          return Math.min(5, h + 1);
+      } else { // mean
+          // Mean speakers try to sound more negative.
+          // Shift -1 towards terrible.
+          return Math.max(1, h - 1);
+      }
+  });
+
+  // 4. Select Utterance
+  // The speaker picks a word that approximates the target level.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  // Calculate unnormalized probabilities for each word
+  var probs = map(function(w) {
+      return prob_word_given_target(w, target());
+  }, words);
+  
+  // Normalize to ensure valid distribution
+  var sum_probs = sum(probs);
+  var norm_probs = map(function(p) { return p / sum_probs; }, probs);
+  
+  var said = categorical(norm_probs, words);
+  
+  return {
+      hearts: hearts(),
+      goal: goal(),
+      target: target(),
+      said: said
+  };
+};
+
+// Run inference
+condition(model().hearts == 4);
+observe(model().said, "good");
+
+// Queries
+var posterior = Infer({method: 'rejection', samples: 5000}, model);
+
+print("Query 1 (Honest): " + expectation(posterior, function(s) { return s.goal === 'honest' ? 1 : 0; }));
+print("Query 2 (Nice): " + expectation(posterior, function(s) { return s.goal === 'nice' ? 1 : 0; }));
+print("Query 3 (Mean): " + expectation(posterior, function(s) { return s.goal === 'mean' ? 1 : 0; }));
+<END_SCRATCHPAD>

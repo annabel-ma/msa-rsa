@@ -1,0 +1,92 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Oliver drew a painting, and Robert saw it. How Robert actually felt about the painting can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is drawn from some prior distribution over the five heart levels before any social considerations enter.
+
+When people tell someone what they thought of their work, they balance different goals that vary from person to person and situation to situation:
+- Honesty: wanting to choose words that accurately reflect how good the work really was.
+- Niceness: wanting to choose words that make the person feel good about their work.
+- Meanness: wanting to choose words that make the person feel bad about their work.
+
+Each of these goal weights differs across people and situations. Given a person's goal weights and their true feeling, they select one of the five utterances ("terrible," "bad," "okay," "good," "amazing") by balancing how well each word matches their true feeling (via literal meaning) against how much each word serves their honesty, niceness, and meanness goals. A word like "amazing" has high literal meaning when the true feeling is 4–5 hearts but low literal meaning when the true feeling is 1–2 hearts. It also scores high on niceness (makes the person feel good) and very low on meanness (does not make the person feel bad). Conversely, "terrible" scores high on meanness and low on niceness.
+
+Robert wanted to be mean, meaning his meanness weight was high relative to his other goals. Despite this, Robert said "Your painting was amazing." Since saying "amazing" does not serve a mean goal at all, the only way a mean person would say something so positive is if their true feeling was very high — the literal meaning signal must have been strong enough to overcome even a high meanness motivation. Therefore, hearing that a mean person said "amazing" strongly suggests the true feeling was near 5 hearts.
+
+A pragmatic listener (Oliver or an observer) reasons backward: given that Robert wanted to be mean and still chose to say "amazing," what must Robert's true feeling have been? The listener models Robert's utility function over utterances given each possible heart level and the known high meanness weight, then infers the posterior distribution over Robert's true feeling.
+
+Concepts and dependencies:
+- hearts_felt: Robert's true feeling about the painting (1–5 hearts), drawn from a prior.
+- goal_weights: Robert's weights on honesty, niceness, and meanness, which vary per person/situation.
+- wanted_to_be_mean: whether Robert's meanness weight is high (a condition derived from goal_weights).
+- said_by_robert: the distribution over utterances Robert could say, depending on his true feeling and goal weights; higher utility utterances are more likely.
+- literal_meaning: how well each utterance word describes a given heart level (0 to 1).
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts_felt
+
+- goal_weights
+  - depends on: nothing (drawn independently)
+
+- wanted_to_be_mean
+  - depends on: goal_weights
+
+- said_by_robert
+  - depends on: hearts_felt, goal_weights, literal_meaning
+
+- hearts_felt_query
+  - depends on: hearts_felt
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: literal meaning of utterances for each heart level
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartLevels = [1, 2, 3, 4, 5];
+
+// Utility of saying each utterance given hearts felt and goal weights
+var utteranceUtility = function(hearts, weights) {
+    // weights = {honesty: x, niceness: y, meanness: z}
+    return map(function(u) {
+        var lm = literal_meaning({word: u, hearts: hearts});
+        // Niceness: how much the utterance makes the person feel good
+        // "amazing" is nice, "terrible" is mean
+        var nicenessScore = literal_meaning({word: u, hearts: 5});
+        // Meanness score: how much the utterance makes the person feel bad
+        var meannessScore = literal_meaning({word: u, hearts: 1});
+        return weights.honesty * lm + weights.niceness * nicenessScore + weights.meanness * meannessScore;
+    }, utterances);
+};
+
+// Model for what Robert says given his feelings and goals
+var robertSays = function() {
+    var hearts = mem(function() {
+        return categorical([0.1, 0.15, 0.2, 0.25, 0.3], heartLevels);
+    });
+    var weights = mem(function() {
+        var h = uniformDraw([0, 0.2, 0.4, 0.6, 0.8, 1.0]);
+        var n = uniformDraw([0, 0.2, 0.4, 0.6, 0.8, 1.0]);
+        var m = uniformDraw([0, 0.2, 0.4, 0.6, 0.8, 1.0]);
+        return {honesty: h, niceness: n, meanness: m};
+    });
+    
+    // Condition: Robert wanted to be mean (high meanness weight)
+    condition(weights.meanness >= 0.6);
+    
+    var utils = utteranceUtility(hearts, weights);
+    var maxUtil = max(function(x){return x}, utils);
+    var softmaxProbs = map(function(u) {
+        return Math.exp((u - maxUtil) * 3);
+    }, utils);
+    var total = sum(softmaxProbs);
+    var probs = map(function(p) { return p / total; }, softmaxProbs);
+    
+    observe(categorical(probs, utterances), 'amazing');
+    
+    return hearts;
+};
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Robert actually felt?
+robertSays();
+```
+<END_SCRATCHPAD>

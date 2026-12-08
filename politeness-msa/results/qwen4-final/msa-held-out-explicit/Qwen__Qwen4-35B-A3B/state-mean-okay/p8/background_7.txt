@@ -1,0 +1,122 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Cheryl looked at Rebecca's mobile app and formed a genuine feeling about it, described on a scale from 1 heart (worst) to 5 hearts (best). This actual feeling is drawn from some prior distribution over the five levels.
+
+When people communicate their opinions, they balance several goals that vary from person to person and situation to situation: being honest (choosing words that accurately reflect their true feeling), being nice (choosing words that make the listener feel good), and being mean (choosing words that make the listener feel bad). Each of these goal strengths is drawn independently for each person in each situation.
+
+Given Cheryl's actual feeling (in hearts) and her goal strengths, she selects an utterance from the set {terrible, bad, okay, good, amazing}. The probability of choosing each word depends on how well it matches her true feeling via literal_meaning (which maps a word to a feeling level between 0 and 1), modulated by her honesty goal. Her niceness goal pushes her toward more positive words regardless of her true feeling, and her meanness goal pushes her toward more negative words. The combined effect determines the probability distribution over utterances she could produce.
+
+We observe that Cheryl wanted to be mean (her meanness goal was high) and that she said "okay." From this evidence, we reason backward about what her actual feeling must have been. If she truly felt very negatively but still chose to say "okay" while wanting to be mean, that would be surprising—suggesting her actual feeling may not have been as low as it might otherwise seem, or that her other goals interacted in unexpected ways. Conversely, if she felt moderately, saying "okay" while being mean makes sense as a way to slightly deflate the listener.
+
+The key inference is: given that Cheryl had a strong desire to be mean yet chose the moderate word "okay," what does this tell us about her underlying feeling? A pragmatic listener reasons about which feelings would most likely lead someone with high meanness to say "okay."
+
+Concepts:
+- actual_feeling: Cheryl's true feeling about the app (1-5 hearts), drawn from a uniform-ish prior
+- honesty_goal: how much Cheryl cares about being truthful (continuous, varies per person/situation)
+- niceness_goal: how much Cheryl cares about making the listener feel good (continuous)
+- meanness_goal: how much Cheryl cares about making the listener feel bad (continuous)
+- said: the word Cheryl chose to communicate, depending on actual_feeling, honesty_goal, niceness_goal, meanness_goal
+- wanted_to_be_mean: whether Cheryl's meanness goal was dominant/high
+- actual_feeling_query: the posterior over Cheryl's actual feeling given observations
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- actual_feeling
+- honesty_goal
+- niceness_goal
+- meanness_goal
+- said
+  - depends on: actual_feeling, honesty_goal, niceness_goal, meanness_goal
+- wanted_to_be_mean
+  - depends on: meanness_goal
+- actual_feeling_query
+  - depends on: actual_feeling
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// Helper: get the literal meaning score for a word given a feeling level
+// literal_meaning({word: 'good', hearts: 4}) returns 0-1
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Map each word to its "ideal" hearts level for computing directionality
+var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+// Model Cheryl's goals and utterance choice
+var model = function() {
+  // Cheryl's actual feeling about the app (1-5 hearts)
+  var feeling = mem(function(person) {
+    return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+  })('cheryl')
+
+  // Goals: each drawn from a Beta-like distribution (using continuous draws)
+  var honesty = mem(function(person) {
+    return Beta(2, 2).sample()
+  })('cheryl')
+
+  var niceness = mem(function(person) {
+    return Beta(2, 2).sample()
+  })('cheryl')
+
+  var meanness = mem(function(person) {
+    return Beta(2, 2).sample()
+  })('cheryl')
+
+  // Compute the probability distribution over utterances
+  var saidFn = function(args) {
+    var person = args.person
+    var f = feeling(person)
+    var h = honesty(person)
+    var n = niceness(person)
+    var m = meanness(person)
+
+    // For each candidate word, compute a utility score
+    var scores = map(function(word) {
+      // How well does this word match the true feeling? (honesty component)
+      var lm = literal_meaning({word: word, hearts: f})
+      var honestScore = h * lm
+
+      // Niceness component: prefer words that are more positive than feeling
+      var wh = wordHearts[word]
+      var nicenessScore = n * Math.min(1, wh / 5)
+
+      // Meanness component: prefer words that are more negative than feeling
+      var meannessScore = m * Math.min(1, (6 - wh) / 5)
+
+      return honestScore + nicenessScore + meannessScore
+    }, words)
+
+    // Convert scores to probabilities via softmax
+    var maxScore = max(function(x){return x}, scores)
+    var expScores = map(function(s) { return Math.exp(s - maxScore) }, scores)
+    var totalExp = sum(expScores)
+    var probs = map(function(e) { return e / totalExp }, expScores)
+
+    return categorical(probs, words)
+  }
+
+  // Whether Cheryl wanted to be mean (meanness goal is high)
+  var wantedToBeMeanFn = function(person) {
+    return meanness(person) > 0.5
+  }
+
+  // Query: actual feeling
+  var actualFeelingFn = function(args) {
+    return feeling(args.person)
+  }
+
+  // CONDITIONS
+  condition(wantedToBeMeanFn('cheryl'))
+  observe(saidFn({person: 'cheryl', listener: 'rebecca'}), 'okay')
+
+  // QUERIES
+  var result = {}
+  result.actual_feeling = actualFeelingFn({person: 'cheryl'})
+  return result
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

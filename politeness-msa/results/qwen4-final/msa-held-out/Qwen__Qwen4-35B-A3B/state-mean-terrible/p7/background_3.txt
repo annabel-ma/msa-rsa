@@ -1,0 +1,121 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Kevin drew a painting and wants to know what people think of it. Kevin approaches Jake, who has seen the painting, and asks how it was.
+
+Jake's actual feeling about the painting is described on a scale from 1 heart (worst) to 5 hearts (best). This intrinsic feeling represents Jake's genuine aesthetic judgment of the painting.
+
+Jake has a dispositional tendency toward being mean or nice. This is a personality trait that influences how Jake chooses to communicate his feelings. In this scenario, Jake wanted to be mean, meaning he has an intention to say something harsher than he might otherwise.
+
+Jake also has a verbosity parameter that affects how much detail or emphasis he puts into his response, though this may not directly change which word category he selects.
+
+Given Jake's actual feeling (in hearts), his desire to be mean or nice, and the available utterance categories (terrible, bad, okay, good, amazing), Jake selects which word to use. The mapping from hearts to utterance categories is influenced by whether Jake wants to be mean or nice. If Jake wants to be mean, he is more likely to choose a more negative utterance than his true feeling would warrant. If he wants to be nice, he might choose a more positive utterance than his true feeling warrants.
+
+The utterance "terrible" corresponds to the lowest rating category. A literal listener would interpret "terrible" as meaning the painting received approximately 1 heart. However, since we know Jake wanted to be mean, a pragmatic listener would reason that Jake's true feeling might be higher than what "terrible" literally suggests — Jake may have exaggerated downward to be hurtful.
+
+The speaker model uses the literal_meaning function to determine how well each utterance word matches each possible heart level, adjusted by Jake's meanness disposition. When Jake wants to be mean, the probability of choosing very negative words increases even for paintings that are moderately rated.
+
+A pragmatic listener (us, trying to infer Jake's true feeling) reasons backwards: given that Jake said "terrible" AND we know Jake wanted to be mean, what is the most likely true feeling? The answer involves updating our belief about jake_hearts downward from the prior but not all the way to 1 heart, because we account for Jake's intentional meanness inflating the negativity of his statement.
+
+Key factors:
+- Jake's intrinsic feeling (1-5 hearts): the ground truth we want to infer
+- Jake's meanness disposition: known to be "mean" in this case
+- The utterance selection process: depends on both feeling and meanness
+- The observed utterance: "terrible"
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- jake_hearts
+  - depends on: nothing (prior over 1-5)
+
+- wanted_to_be_mean
+  - depends on: nothing (binary disposition)
+
+- jake_verbosity
+  - depends on: nothing
+
+- speaker
+  - depends on: jake_hearts, wanted_to_be_mean, jake_verbosity
+
+- jake_feeling
+  - depends on: jake_hearts
+</CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var nHearts = 5;
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Map from heart level index (0-4) to utterance distribution
+// Each heart level has a base distribution over utterances
+var baseUtteranceDist = function(heartsIndex, meanness) {
+  // heartsIndex: 0=1heart(worst) to 4=5hearts(best)
+  // meanness: 0 = nice, 1 = mean
+  // Returns a distribution over utterances
+  
+  // Base likelihood: how well each utterance matches this heart level
+  var probs = map(function(u) {
+    return literal_meaning({word: u, hearts: heartsIndex + 1});
+  }, utterances);
+  
+  // Normalize
+  var total = sum(probs);
+  var normalizedProbs = map(function(p) { return p / total; }, probs);
+  
+  // If mean, shift toward more negative utterances
+  if (meanness > 0.5) {
+    // Shift weights toward terrible/bad
+    var shifted = mapIndexed(function(i, p) {
+      var shiftBonus = meanness * (2 - i) / 8; // bonus for lower-indexed (more negative) utterances
+      return p + shiftBonus;
+    }, normalizedProbs);
+    var shiftTotal = sum(shifted);
+    return categorical(map(function(p){return p/shiftTotal;}, shifted), utterances);
+  } else {
+    // If nice, shift toward more positive utterances
+    var shifted = mapIndexed(function(i, p) {
+      var shiftBonus = (1 - meanness) * i / 8;
+      return p + shiftBonus;
+    }, normalizedProbs);
+    var shiftTotal = sum(shifted);
+    return categorical(map(function(p){return p/shiftTotal;}, shifted), utterances);
+  }
+};
+
+var speaker = function(jake_hearts, wanted_to_be_mean, jake_verbosity) {
+  var meanness = wanted_to_be_mean ? 0.8 : 0.2;
+  var heartsIndex = jake_hearts - 1;
+  return Infer({method: 'enumerate', model: function() {
+    return sample(baseUtteranceDist(heartsIndex, meanness));
+  }});
+};
+
+var jake_feeling = function() {
+  return mem('jake_hearts');
+};
+
+var wanted_to_be_mean = function(name) {
+  return name === 'jake' ? mem('jake_mean') : mem('jake_mean');
+};
+
+var model = function() {
+  var jake_hearts = uniformDraw([1, 2, 3, 4, 5]);
+  mem('jake_hearts', jake_hearts);
+  
+  var jake_mean = flip(0.5);
+  mem('jake_mean', jake_mean);
+  
+  var jake_verbosity = uniformDraw([1, 2, 3]);
+  mem('jake_verbosity', jake_verbosity);
+  
+  // Condition: Jake wanted to be mean
+  condition(jake_mean === true);
+  
+  // Observe: Jake said "terrible"
+  observe(speaker(jake_hearts, jake_mean, jake_verbosity), 'terrible');
+  
+  return jake_hearts;
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

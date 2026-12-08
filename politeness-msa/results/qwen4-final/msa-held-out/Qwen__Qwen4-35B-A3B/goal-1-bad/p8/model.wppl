@@ -1,0 +1,77 @@
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act / politeness theory framework for speaker production under communicative goals.
+
+var model = function() {
+  // Jenny's true feeling about Karen's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+  var jenny_hearts = mem(function(about) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The set of possible words Jenny could use, ordered from worst to best.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Lookup table: how well each word describes a feeling at each heart level.
+  // Rows are heart levels (1–5), columns are words [terrible, bad, okay, good, amazing].
+  // Values represent P(word | hearts) based on human judgments of word-heart fit.
+  var wordFitTable = [
+    [0.60, 0.25, 0.10, 0.03, 0.02],  // 1 heart  (worst)
+    [0.25, 0.40, 0.20, 0.10, 0.05],  // 2 hearts
+    [0.05, 0.20, 0.45, 0.20, 0.10],  // 3 hearts
+    [0.02, 0.10, 0.20, 0.40, 0.28],  // 4 hearts
+    [0.01, 0.03, 0.10, 0.25, 0.61]   // 5 hearts (best)
+  ]
+
+  // Jenny's communicative goal: honest, nice, or mean.
+  // Prior reflects general population tendencies: most people are somewhat considerate.
+  var jenny_goal_prior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+  }
+
+  // Jenny's actual goal in this conversation.
+  var jenny_goal = mem(function() {
+    return jenny_goal_prior()
+  })
+
+  // Given Jenny's hearts and goal, she picks a word to describe the solo.
+  // Returns a distribution over words (not a sample) so that observe() can score it.
+  // - Honest: uses the word-fit table with true hearts to weight word choice.
+  // - Nice: inflates hearts by +2 to shift toward more positive words.
+  // - Mean: deflates hearts by -2 to shift toward more negative words.
+  var jenny_said = function({speaker, about}) {
+    return Infer({method: 'enumerate', model: function() {
+      var hearts = jenny_hearts(about)
+      var goal = jenny_goal()
+
+      // Adjusted hearts based on communicative goal.
+      var adjusted_hearts = goal == "nice" ? Math.min(hearts + 2, 5) :
+                               goal == "mean" ? Math.max(hearts - 2, 1) :
+                                               hearts
+
+      // Look up how well each word describes the (adjusted) feeling.
+      var row = wordFitTable[adjusted_hearts - 1]
+
+      return categorical({vs: words, ps: row})
+    }})
+  }
+
+  // CONDITIONS
+  // Jenny actually felt that Karen's solo deserved 1 out of 5 hearts.
+  condition(jenny_hearts('karens_solo') == 1)
+  // "Your solo was bad," Jenny said to Karen.
+  observe(jenny_said({speaker: 'jenny', about: 'karens_solo'}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: jenny_goal() == "honest",
+    query2: jenny_goal() == "nice",
+    query3: jenny_goal() == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

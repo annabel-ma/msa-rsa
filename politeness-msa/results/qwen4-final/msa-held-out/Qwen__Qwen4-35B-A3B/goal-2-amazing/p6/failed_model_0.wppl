@@ -1,0 +1,107 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 71: Did you mean var niceness_bonus = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at original-msa-replication/node_modules/webppl/src/transforms/cps.js:288:46
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of possible utterances and their typical heart ratings
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The prior over Chris's communicative goal
+var chris_goalPrior = function() {
+  // Prior probabilities for each goal type (honest, nice, mean)
+  var goals = ['honest', 'nice', 'mean']
+  var goal_probs = [0.5, 0.3, 0.2]
+  return categorical({vs: goals, ps: goal_probs})
+}
+
+// Given a goal and true hearts rating, compute the probability distribution over utterances
+var utteranceProb = function(goal, hearts) {
+  if (goal === 'honest') {
+    // Honest speaker: choose words whose literal meaning matches their true feeling
+    // Use literal_meaning to get how well each word describes the feeling at this hearts level
+    var probs = map(function(utt) {
+      return literal_meaning({word: utt, hearts: hearts})
+    }, utterances)
+    // Normalize to ensure valid probability distribution
+    var total = sum(probs)
+    return map(function(p) { return p / total }, probs)
+  } else if (goal === 'nice') {
+    // Nice speaker: tends to say positive things regardless of true feeling
+    // Positive words are much more likely, but some residual accuracy remains
+    var probs = mapIndexed(function(i, utt) {
+      var base_accuracy = literal_meaning({word: utt, hearts: hearts}) * 0.15
+      var niceness_bonus = 0
+      if (utt === 'good') niceness_bonus = 0.4
+      if (utt === 'amazing') niceness_bonus = 0.5
+      if (utt === 'okay') niceness_bonus = 0.1
+      return base_accuracy + niceness_bonus
+    }, utterances)
+    var total = sum(probs)
+    return map(function(p) { return p / total }, probs)
+  } else {
+    // Mean speaker: tends to say negative things regardless of true feeling
+    var probs = mapIndexed(function(i, utt) {
+      var base_accuracy = literal_meaning({word: utt, hearts: hearts}) * 0.15
+      var meanness_bonus = 0
+      if (utt === 'terrible') meanness_bonus = 0.5
+      if (utt === 'bad') meanness_bonus = 0.4
+      if (utt === 'okay') meanness_bonus = 0.05
+      return base_accuracy + meanness_bonus
+    }, utterances)
+    var total = sum(probs)
+    return map(function(p) { return p / total }, probs)
+  }
+}
+
+// Pragmatic speaker model: given goal and hearts, produce an utterance
+var speaker = function(goal, hearts) {
+  var probs = utteranceProb(goal, hearts)
+  return categorical({vs: utterances, ps: probs})
+}
+
+// Chris's true feeling about the cake (hearts scale 1-5)
+var chris_hearts = mem(function(person) {
+  // Base rate: uniform over 1-5 hearts before any information
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+var model = function() {
+  // Draw Chris's communicative goal
+  var chris_goal = chris_goalPrior()
+
+  // CONDITIONS
+  // Chris actually felt that Sean's cake deserved 2 out of 5 hearts.
+  condition(chris_hearts('chris') == 2)
+  // "Your cake was amazing," Chris said to Sean.
+  observe(speaker(chris_goal, chris_hearts('chris')), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: chris_goal == 'honest',
+    query2: chris_goal == 'nice',
+    query3: chris_goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

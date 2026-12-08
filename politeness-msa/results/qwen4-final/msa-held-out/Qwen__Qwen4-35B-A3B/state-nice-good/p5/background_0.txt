@@ -1,0 +1,115 @@
+# score: 6.0
+<START_SCRATCHPAD>
+Barbara played a cello solo at a concert. The true quality of the solo is described by how many hearts it deserved, on a scale from 1 (worst) to 5 (best). This is Stephanie's private assessment — she has her own taste and standards, so we model her true feeling as drawn uniformly from 1 to 5 hearts before any social considerations.
+
+Stephanie has a dispositional desire to be nice in this interaction. Being nice means she may inflate her reported evaluation relative to what she truly felt. If she did not want to be nice, she would report more honestly.
+
+Given her true hearts rating, Stephanie chooses what word to say ("terrible", "bad", "okay", "good", or "amazing"). Her choice depends on both her true feeling and whether she wants to be nice. When she wants to be nice, she is more likely to use a positive-sounding word than her true feeling warrants — she shifts her utterance upward on the valence scale. When she does not want to be nice, her utterance distribution is centered more closely on her true feeling, using the literal meaning mapping that connects each heart level to the probability of each word.
+
+A listener (Barbara or an observer) hears Stephanie's utterance and reasons backward: given that Stephanie wanted to be nice, what true hearts value would have led her to say "good"? Since niceness causes inflation, saying "good" when you wanted to be nice could correspond to a wide range of true feelings — perhaps even lower than "good" — because a genuinely negative-feeling person who wants to be nice might still say something positive. The observer infers the posterior over Stephanie's true hearts given the utterance and the knowledge that she was being nice.
+
+Key causal chain: true_hearts → utterance_choice (modulated by niceness motivation) → observed_utterance. The observer conditions on the utterance and the niceness fact, then infers the posterior over true_hearts.
+
+- stephanie_true_hearts
+- literal_meaning_mapping
+  - depends on: stephanie_true_hearts
+- nice_shift
+  - depends on: stephanie_true_hearts
+- stephanie_said
+  - depends on: stephanie_true_hearts, literal_meaning_mapping, nice_shift
+- wanted_to_be_nice
+- stephanie_hearts
+  - depends on: stephanie_true_hearts
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- stephanie_true_hearts
+- literal_meaning_mapping
+  - depends on: stephanie_true_hearts
+- nice_shift
+  - depends on: stephanie_true_hearts
+- stephanie_said
+  - depends on: stephanie_true_hearts, literal_meaning_mapping, nice_shift
+- wanted_to_be_nice
+- stephanie_hearts
+  - depends on: stephanie_true_hearts
+</START_CONCEPT_TRACE>
+
+```webppl
+// FUNCTIONS
+
+var stephanie_true_hearts = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+};
+
+var literal_meaning_mapping = function(hearts) {
+  // Returns a distribution over words given the true hearts rating.
+  // Uses literal_meaning helper to get probabilities for each word.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, words)
+  var total = sum(probs)
+  var normalized = map(function(p) { return p / total }, probs)
+  return categorical(normalized, words)
+};
+
+var nice_shift = function(hearts) {
+  // When wanting to be nice, Stephanie shifts her utterance upward.
+  // Returns a distribution over words that is inflated toward positive words.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var base_probs = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, words)
+  var base_total = sum(base_probs)
+  var base_normalized = map(function(p) { return p / base_total }, base_probs)
+  
+  // Nice shift: boost positive words, reduce negative words
+  // For each word, apply a multiplicative boost based on its position
+  // terrible=0, bad=1, okay=2, good=3, amazing=4
+  var boosted = mapIndexed(function(i, p) {
+    var boost = Math.exp(0.8 * (i - 2))  // center around 'okay' (index 2)
+    return p * boost
+  }, base_normalized)
+  var boosted_total = sum(boosted)
+  var boosted_normalized = map(function(p) { return p / boosted_total }, boosted)
+  
+  // Mix between honest and nice: 70% nice-shifted, 30% honest
+  var mixed = mapIndexed(function(i, _) {
+    return 0.7 * boosted_normalized[i] + 0.3 * base_normalized[i]
+  }, words)
+  var mixed_total = sum(mixed)
+  var final_probs = map(function(p) { return p / mixed_total }, mixed)
+  
+  return categorical(final_probs, words)
+};
+
+var stephanie_said_model = function() {
+  var hearts = mem(stephanie_true_hearts())
+  var dist = wanted_to_be_nice('stephanie') ? nice_shift(hearts) : literal_meaning_mapping(hearts)
+  return dist
+};
+
+var wanted_to_be_nice = function(name) {
+  return flip(0.7)
+};
+
+var stephanie_hearts_dist = function() {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = mem(stephanie_true_hearts())
+    observe(stephanie_said_model(), 'good')
+    condition(wanted_to_be_nice('stephanie'))
+    return hearts
+  }})
+};
+
+// CONDITIONS
+condition(wanted_to_be_nice('stephanie'))
+observe(stephanie_said_model(), "good")
+
+// QUERIES
+Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt about Barbara's solo?
+  var dist = stephanie_hearts_dist()
+  mean(map(function(h) { return h }, sample(dist, 1000)))
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,73 @@
+<START_WEBPPL_MODEL>
+// Helper: the five words Rebecca could use, ordered from worst to best feeling.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The available goals Rebecca might have when answering.
+var goals = ['honest', 'nice', 'mean']
+
+// Prior over goals: equally likely before any evidence.
+var goalPrior = function() {
+  return uniformDraw(goals)
+}
+
+// How many hearts a given word describes at a given level (1-5).
+// Uses literal_meaning which returns how well a word describes a feeling on [0,1].
+var wordMeaning = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Given a goal and true hearts, compute the effective target hearts that drives word choice.
+// honest: report truthfully (no shift)
+// nice: shift upward by ~1 heart (say something kinder)
+// mean: shift downward by ~1 heart (say something harsher)
+var effective_target_hearts = function(hearts, goal) {
+  var shift = goal === 'nice' ? 1 : goal === 'mean' ? -1 : 0
+  return Math.max(1, Math.min(5, hearts + shift))
+}
+
+// The speaker model: given true hearts and a goal, return the distribution over what she would say.
+// Uses Infer with enumerate so we get a proper distribution back.
+var speaker_said = function(hearts, goal) {
+  return Infer({method: 'enumerate', model: function() {
+    var eff_hearts = effective_target_hearts(hearts, goal)
+    // Draw a word uniformly, then factor in how well it matches the effective feeling.
+    var word = uniformDraw(words)
+    var match_score = wordMeaning(word, eff_hearts)
+    // Add a small floor so no word has exactly zero probability (natural variation).
+    factor(Math.log(match_score + 0.01))
+    return word
+  }})
+}
+
+var model = function() {
+  // rebecca_hearts: Rebecca's true feeling about the cookie (1-5 hearts scale).
+  var rebecca_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // rebecca_goal: Rebecca's social goal when responding (honest, nice, or mean).
+  var rebecca_goal = mem(function() {
+    return goalPrior()
+  })
+
+  // CONDITIONS
+  // Rebecca actually felt that Cheryl's cookie deserved 3 out of 5 hearts.
+  condition(rebecca_hearts() === 3)
+  // "Your cookie was bad," Rebecca said to Cheryl.
+  observe(speaker_said(rebecca_hearts(), rebecca_goal()), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: rebecca_goal() === "honest",
+    query2: rebecca_goal() === "nice",
+    query3: rebecca_goal() === "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

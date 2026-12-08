@@ -1,0 +1,95 @@
+# score: 6.0
+<START_SCRATCHPAD>
+Larry directed a movie and wants to know what people think of it, but has no prior knowledge of others' opinions. Larry asks Matt, who has seen the movie, "How was my movie?"
+
+Matt forms an actual feeling about the movie on a scale from 1 heart (worst) to 5 hearts (best). This feeling is drawn from some distribution reflecting the quality of the movie as Matt perceived it.
+
+Matt then decides whether to be nice or honest when answering Larry. Whether Matt wants to be nice is a separate trait that can vary across situations — in this case, we are told Matt wanted to be nice.
+
+Given Matt's actual feeling and his desire to be nice, Matt chooses one of five utterances: terrible, bad, okay, good, or amazing. A pragmatic speaker model governs this choice: Matt weighs how well each word describes his true feeling (using literal_meaning, which maps a word and a heart-level to a probability) against the social cost or benefit of being nice versus honest. When Matt wants to be nice, he is more likely to choose words that are more positive than his actual feeling warrants — shifting his utterance upward on the scale relative to what a purely honest speaker would say. The degree of niceness bias depends on how much Matt values being kind versus accurate.
+
+A listener hearing Matt's utterance would need to reason backwards: given that Matt wanted to be nice, what actual feeling is consistent with him saying "bad"? If Matt truly felt 2 hearts (terrible/bad range), saying "bad" might be honest even for a nice person. But if Matt actually felt 4 hearts (good), saying "bad" would be a significant downward shift only if something else were going on. Conversely, if Matt felt 1 heart, saying "bad" is quite generous. The key inference is that because Matt is nice, his utterance "bad" may understate how negative his true feeling really is — meaning his actual feeling could be worse than "bad" suggests, or it could genuinely be around the "bad" level.
+
+The query asks us to infer Matt's actual feeling (1–5 hearts) given the evidence that he wanted to be nice and said "bad."
+
+<START_CONCEPT_TRACE>
+- actual_feeling_prior
+- wanted_to_be_nice
+- literalMeanings
+- speaker_said
+  - depends on: actual_feeling_prior, wanted_to_be_nice, literalMeanings
+- matt_actual_feeling
+  - depends on: actual_feeling_prior, speaker_said
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: prior over actual feelings (1-5 hearts)
+var actual_feeling_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+};
+
+// Helper: whether someone wants to be nice
+var wanted_to_be_nice = function(person) {
+  return flip(0.5)
+};
+
+// Helper: how well a word describes a feeling at a given heart level
+var getLiteralMeaning = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+};
+
+// Speaker model: given actual feeling and niceness desire, what does the speaker say?
+var speaker_said = function(params) {
+  var speaker = params.speaker;
+  var listener = params.listener;
+  var question = params.question;
+  
+  var feeling = mem(actual_feeling_prior);
+  var nice = mem(wanted_to_be_nice(speaker));
+  
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  // For each word, compute how well it matches the true feeling
+  // and add a bonus for being nice (shifting toward positive words)
+  var scores = map(function(word) {
+    var lm = getLiteralMeaning(word, feeling);
+    // Niceness bonus: if the speaker wants to be nice, boost words that are more positive
+    // than the true feeling. The bonus is proportional to how much more positive
+    // the word is compared to the feeling.
+    var wordIndex = indexOf(word, words);
+    var nicenessBonus = nice ? 0.3 * Math.max(0, wordIndex - (feeling - 1)) : 0;
+    // Also a small penalty for words that are too negative when trying to be nice
+    var harshPenalty = nice ? 0.15 * Math.max(0, (feeling - 1) - wordIndex) : 0;
+    return lm + nicenessBonus - harshPenalty;
+  }, words);
+  
+  // Normalize to probabilities
+  var maxScore = max(function(x) {return x}, scores);
+  var expScores = map(function(s) {return Math.exp(s - maxScore)}, scores);
+  var total = sum(expScores);
+  var probs = map(function(s) {return s / total}, expScores);
+  
+  return categorical(probs, words);
+};
+
+var model = function() {
+  var feeling = actual_feeling_prior();
+  var nice = wanted_to_be_nice('matt');
+  
+  // Condition: Matt wanted to be nice
+  condition(nice);
+  
+  // Observe: Matt said "bad"
+  observe(speaker_said({speaker: 'matt', listener: 'larry', question: 'how_was_my_movie'}), 'bad');
+  
+  // Query: Matt's actual feeling
+  var matt_actual_feeling = feeling;
+  
+  return {matt_actual_feeling: matt_actual_feeling};
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp2sg3vsy2.wppl:94
+
+93|   // "Your song was terrible," George said to Henry.
+94|   observe(speaker_said({speaker: 'george', listener: 'henry', topic: 'song'}), "terrible")
+    --^
+95|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // George's honesty disposition: whether he wanted to be honest or not.
+  var honest = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // George's actual feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior reflects general expectations about reactions to newly composed songs — slightly skewed toward the middle.
+  var hearts_felt = mem(function({person, topic}) {
+    return categorical({
+      ps: [0.15, 0.2, 0.3, 0.2, 0.15],
+      vs: [1, 2, 3, 4, 5]
+    })
+  })
+
+  // The possible utterances George could use to describe the song.
+  var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given George's felt hearts and his honesty, what word would he say?
+  // If honest, he picks proportional to literal_meaning for his true hearts.
+  // If not honest, he distorts toward more positive words regardless of true feeling.
+  var speaker_said = function({speaker, listener, topic}) {
+    var h = hearts_felt({person: speaker, topic: topic})
+    var is_honest = honest(speaker)
+
+    if (is_honest) {
+      // Honest speaker: probability of each word proportional to its literal meaning for the true hearts value.
+      var probs = map(function(word) {
+        return Math.max(literal_meaning({word: word, hearts: h}), 0.01)
+      }, utterance_options)
+      return categorical({ps: probs, vs: utterance_options})
+    } else {
+      // Dishonest speaker: shifts distribution toward more positive words.
+      // He may soften negative feelings or exaggerate positive ones.
+      var dishonest_probs = map(function(word) {
+        var base = literal_meaning({word: word, hearts: h})
+        // Shift toward positive: boost "good" and "amazing", dampen "terrible" and "bad"
+        var shift = word === 'amazing' ? 2.0 :
+                    word === 'good' ? 1.5 :
+                    word === 'okay' ? 1.0 :
+                    word === 'bad' ? 0.3 :
+                    0.1
+        return Math.max(base * shift, 0.01)
+      }, utterance_options)
+      return categorical({ps: dishonest_probs, vs: utterance_options})
+    }
+  }
+
+  // CONDITIONS
+  // George wanted to be honest.
+  condition(honest('george'))
+  // "Your song was terrible," George said to Henry.
+  observe(speaker_said({speaker: 'george', listener: 'henry', topic: 'song'}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's song?
+  return {
+    query1: hearts_felt({person: 'george', topic: 'song'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

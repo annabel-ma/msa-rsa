@@ -1,0 +1,99 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp212o833l.wppl:106
+
+105|     // "Your cookie was okay," Larry said to Matt.
+106|     observe(larry_said_to_matt({speaker: 'larry', listener: 'matt'}), "okay")
+     ----^
+107|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Larry's true feeling about the cookie, on a 1-5 heart scale (1=worst, 5=best).
+    var larry_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior over Larry's communicative goal: honest, nice, or mean.
+    var larry_goal_prior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+    }
+
+    // Larry's goal is drawn from the prior.
+    var larry_goal = mem(function() {
+        return larry_goal_prior()
+    })
+
+    // The set of words Larry could use to describe the cookie.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Larry's true feeling and his communicative goal, what word does he say?
+    // An honest speaker picks the word that best matches his true feeling (with some noise).
+    // A nice speaker biases toward positive words to make the listener feel good.
+    // A mean speaker biases toward negative or misleading words.
+    var larry_said_to_matt = mem(function({speaker, listener}) {
+        var hearts = larry_hearts(speaker)
+        var goal = larry_goal()
+
+        if (goal == 'honest') {
+            // Honest speaker: choose word proportional to how well it describes the true feeling.
+            // Use literal_meaning to get match scores, then add a small base rate for noise.
+            var scores = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: hearts}), 3) + 0.01
+            }, words)
+            return categorical({vs: words, ps: scores})
+        } else if (goal == 'nice') {
+            // Nice speaker: wants to make the listener happy. Biases toward positive words.
+            // If the cookie is genuinely good, they might still pick a slightly understated
+            // positive word to seem modest, or pick a very positive word. They avoid negative words.
+            var scores = mapIndexed(function(i, word) {
+                // i=0: terrible, i=1: bad, i=2: okay, i=3: good, i=4: amazing
+                var positivity_bias = i >= 3 ? 0.3 : (i == 2 ? 0.15 : 0.01)
+                var match_score = Math.pow(literal_meaning({word: word, hearts: hearts}), 2) * 0.1
+                return match_score + positivity_bias
+            }, words)
+            return categorical({vs: words, ps: scores})
+        } else {
+            // Mean speaker: deliberately misleads or understates. Biases toward negative words
+            // regardless of true feeling, especially if the true feeling is positive.
+            var scores = mapIndexed(function(i, word) {
+                // i=0: terrible, i=1: bad, i=2: okay, i=3: good, i=4: amazing
+                var negativity_bias = i <= 1 ? 0.3 : (i == 2 ? 0.15 : 0.01)
+                // If the real feeling is high, a mean speaker would understate more strongly
+                var mismatch_bonus = hearts >= 4 && i <= 2 ? 0.2 : 0
+                return negativity_bias + mismatch_bonus
+            }, words)
+            return categorical({vs: words, ps: scores})
+        }
+    })
+
+    // CONDITIONS
+    // Larry actually felt that Matt's cookie deserved 5 out of 5 hearts.
+    condition(larry_hearts('larry') == 5)
+    // "Your cookie was okay," Larry said to Matt.
+    observe(larry_said_to_matt({speaker: 'larry', listener: 'matt'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: larry_goal() == "honest",
+        query2: larry_goal() == "nice",
+        query3: larry_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,70 @@
+<START_WEBPPL_MODEL>
+// Words Oliver could use, each associated with a heart level it represents
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var word_hearts = [1, 2, 3, 4, 5]
+
+// What Oliver actually felt about Robert's solo (scale: 1 heart = worst, 5 hearts = best)
+var olivers_hearts = mem(function({person}) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Oliver's goal when responding to Robert's question
+var olivers_goal = mem(function({person}) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+})
+
+// How likely Oliver is to say each word given his true feeling and goal.
+// Honest: picks word matching true feeling via literal_meaning.
+// Nice: shifts toward more positive words than warranted.
+// Mean: shifts toward more negative words than warranted.
+var olivers_speech = cache(function({person, hearts}) {
+  var goal = olivers_goal({person: person})
+  
+  // Compute log probabilities for each word based on goal
+  var log_probs = mapIndexed(function(i, w) {
+    var lm = literal_meaning({word: w, hearts: hearts})
+    
+    if (goal == 'honest') {
+      // Pick word that best matches true feeling
+      return Math.log(lm + 0.01)
+    } else if (goal == 'nice') {
+      // Shift toward positive words: weight by how positive the word is
+      var positivity_bonus = (word_hearts[i] - hearts) * 0.8
+      return Math.log(lm + 0.01) + positivity_bonus
+    } else {
+      // Mean: shift toward negative words: weight by how negative the word is
+      var negativity_bonus = (hearts - word_hearts[i]) * 0.8
+      return Math.log(lm + 0.01) + negativity_bonus
+    }
+  }, words)
+  
+  // Return a proper distribution using Infer so observe() works
+  return Infer({method: 'enumerate', model: function() {
+    var chosen_word = categorical({vs: words, logProbs: log_probs})
+    factor(0) // Normalize
+    return chosen_word
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Oliver actually felt that Robert's solo deserved 5 out of 5 hearts.
+  condition(olivers_hearts({person: 'oliver'}) == 5)
+  // "Your solo was bad," Oliver said to Robert.
+  observe(olivers_speech({person: 'oliver', hearts: 5}), 'bad')
+
+  // QUERIES
+  // Query 1: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: olivers_goal({person: 'oliver'}) == 'honest',
+    query2: olivers_goal({person: 'oliver'}) == 'nice',
+    query3: olivers_goal({person: 'oliver'}) == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

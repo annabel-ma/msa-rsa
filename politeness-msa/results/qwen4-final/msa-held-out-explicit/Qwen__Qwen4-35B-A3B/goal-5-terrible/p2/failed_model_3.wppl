@@ -1,0 +1,451 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 130: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 5144,
+  lineNumber: 130,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kevin's true feeling about Jake's cookie, measured in hearts (1 = worst, 5 = best).
+    var kevin_hearts = mem(function(speaker) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kevin's communicative goals and their relative weights. Each goal has a weight drawn from a prior.
+    // These weights differ from person to person and situation to situation.
+    var goal_weights = mem(function(speaker) {
+      // Weight for being honest: wanting to accurately convey how good the work was.
+      var honesty_weight = gamma({shape: 2, scale: 0.5})
+      // Weight for being nice: wanting to make the person feel good.
+      var niceness_weight = gamma({shape: 2, scale: 0.5})
+      // Weight for being mean: wanting to make the person feel bad.
+      var meanness_weight = gamma({shape: 2, scale: 0.5})
+      return {honest: honesty_weight, nice: niceness_weight, mean: meanness_weight}
+    })
+
+    // The set of words Kevin could use, each associated with a heart-level rating.
+    var literalMeanings = [
+      {word: 'terrible', hearts: 1},
+      {word: 'bad', hearts: 2},
+      {word: 'okay', hearts: 3},
+      {word: 'good', hearts: 4},
+      {word: 'amazing', hearts: 5}
+    ]
+
+    // Given Kevin's true feeling and his goal weights, compute the probability of each word.
+    var wordProbability = function(speaker) {
+      var hearts = kevin_hearts(speaker)
+      var weights = goal_weights(speaker)
+      var total_weight = weights.honest + weights.nice + weights.mean
+
+      // Compute unnormalized scores for each word.
+      var scores = map(function(wm) {
+        // How well this word describes the true feeling (0 to 1).
+        var honesty_score = literal_meaning(wm)
+
+        // Niceness score: higher for more positive words (regardless of truth).
+        var niceness_score = (wm.hearts - 1) / 4
+
+        // Meanness score: higher for more negative words (regardless of truth).
+        var meanness_score = 1 - (wm.hearts - 1) / 4
+
+        // Weighted combination of the three goal-driven tendencies.
+        return weights.honest * honesty_score +
+               weights.nice * niceness_score +
+               weights.mean * meanness_score
+      }, literalMeanings)
+
+      // Normalize to get probabilities.
+      var total = sum(scores)
+      return map(function(s) { return s / total }, scores)
+    }
+
+    // Kevin says something to Jake. We model this as sampling from the word distribution.
+    var kevin_said_to_jake = function() {
+      var probs = wordProbability('jake')
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      return categorical({ps: probs, vs: words})
+    }
+
+    // Determine which goal dominated based on the goal weights.
+    var kevin_goal = function() {
+      var weights = goal_weights('jake')
+      return argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+    }
+
+    // CONDITIONS
+    // Kevin actually felt that Jake's cookie deserved 5 out of 5 hearts.
+    condition(kevin_hearts('jake') == 5)
+    // "Your cookie was terrible," Kevin said to Jake.
+    observe(kevin_said_to_jake(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kevin_goal() == 'honest',
+        query2: kevin_goal() == 'nice',
+        query3: kevin_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — the core issue is that `observe` needs a distribution, but `kevin_said_to_jake()` returns a distribution whose parameters depend on random variables already sampled in the model. In WebPPL, `observe(dist, value)` should work if `dist` is a proper distribution object. Let me reconsider...
+
+Actually, the real problem might be that `categorical({ps: probs, vs: words})` where `probs` contains NaN or invalid values due to the gamma draws. Or perhaps the issue is simpler — let me look more carefully. The `observe` function expects its first argument to be a distribution. If `wordProbability` returns an array with zeros or NaNs, `categorical` might fail silently. But the error says `dist.score is not a function`, meaning the returned object isn't recognized as a distribution.
+
+Let me try a different approach — instead of using `observe`, I'll sample the word directly and use `factor`:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kevin's true feeling about Jake's cookie, measured in hearts (1 = worst, 5 = best).
+    var kevin_hearts = mem(function(speaker) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kevin's communicative goals and their relative weights.
+    // These weights differ from person to person and situation to situation.
+    var goal_weights = mem(function(speaker) {
+      var honesty_weight = gamma({shape: 2, scale: 0.5})
+      var niceness_weight = gamma({shape: 2, scale: 0.5})
+      var meanness_weight = gamma({shape: 2, scale: 0.5})
+      return {honest: honesty_weight, nice: niceness_weight, mean: meanness_weight}
+    })
+
+    // The set of words Kevin could use, each associated with a heart-level rating.
+    var literalMeanings = [
+      {word: 'terrible', hearts: 1},
+      {word: 'bad', hearts: 2},
+      {word: 'okay', hearts: 3},
+      {word: 'good', hearts: 4},
+      {word: 'amazing', hearts: 5}
+    ]
+
+    // Given Kevin's true feeling and his goal weights, compute the probability of each word.
+    var wordProbability = function(speaker) {
+      var hearts = kevin_hearts(speaker)
+      var weights = goal_weights(speaker)
+
+      var scores = map(function(wm) {
+        var honesty_score = literal_meaning(wm)
+        var niceness_score = (wm.hearts - 1) / 4
+        var meanness_score = 1 - (wm.hearts - 1) / 4
+
+        return weights.honest * honesty_score +
+               weights.nice * niceness_score +
+               weights.mean * meanness_score
+      }, literalMeanings)
+
+      var total = sum(scores)
+      return map(function(s) { return Math.max(s / total, 1e-10) }, scores)
+    }
+
+    // Kevin says something to Jake.
+    var kevin_said_to_jake = function() {
+      var probs = wordProbability('jake')
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      return categorical({ps: probs, vs: words})
+    }
+
+    // Determine which goal dominated based on the goal weights.
+    var kevin_goal = function() {
+      var weights = goal_weights('jake')
+      return argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+    }
+
+    // CONDITIONS
+    // Kevin actually felt that Jake's cookie deserved 5 out of 5 hearts.
+    condition(kevin_hearts('jake') == 5)
+    // "Your cookie was terrible," Kevin said to Jake.
+    observe(kevin_said_to_jake(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kevin_goal() == 'honest',
+        query2: kevin_goal() == 'nice',
+        query3: kevin_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Hmm, but the structure is essentially the same. Let me think about what actually causes `dist.score is not a function`. In WebPPL, `observe(dist, val)` calls `dist.score(val)`. For this to work, `dist` must be a distribution object created by functions like `categorical`, `gaussian`, etc. 
+
+The issue might be that `categorical({ps: probs, vs: words})` where `probs` are computed from random variables works fine in principle, but maybe there's a numerical issue. Let me try wrapping it differently — using `sample` and `factor` instead:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kevin's true feeling about Jake's cookie, measured in hearts (1 = worst, 5 = best).
+    var kevin_hearts = mem(function(speaker) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kevin's communicative goals and their relative weights.
+    // These weights differ from person to person and situation to situation.
+    var goal_weights = mem(function(speaker) {
+      var honesty_weight = gamma({shape: 2, scale: 0.5})
+      var niceness_weight = gamma({shape: 2, scale: 0.5})
+      var meanness_weight = gamma({shape: 2, scale: 0.5})
+      return {honest: honesty_weight, nice: niceness_weight, mean: meanness_weight}
+    })
+
+    // The set of words Kevin could use, each associated with a heart-level rating.
+    var literalMeanings = [
+      {word: 'terrible', hearts: 1},
+      {word: 'bad', hearts: 2},
+      {word: 'okay', hearts: 3},
+      {word: 'good', hearts: 4},
+      {word: 'amazing', hearts: 5}
+    ]
+
+    // Given Kevin's true feeling and his goal weights, compute the probability of each word.
+    var wordProbability = function(speaker) {
+      var hearts = kevin_hearts(speaker)
+      var weights = goal_weights(speaker)
+
+      var scores = map(function(wm) {
+        var honesty_score = literal_meaning(wm)
+        var niceness_score = (wm.hearts - 1) / 4
+        var meanness_score = 1 - (wm.hearts - 1) / 4
+
+        return weights.honest * honesty_score +
+               weights.nice * niceness_score +
+               weights.mean * meanness_score
+      }, literalMeanings)
+
+      var total = sum(scores)
+      return map(function(s) { return Math.max(s / total, 1e-10) }, scores)
+    }
+
+    // Kevin says something to Jake. Returns a distribution over words.
+    var kevin_said_to_jake = function() {
+      var probs = wordProbability('jake')
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      return categorical({ps: probs, vs: words})
+    }
+
+    // Determine which goal dominated based on the goal weights.
+    var kevin_goal = function() {
+      var weights = goal_weights('jake')
+      return argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+    }
+
+    // CONDITIONS
+    // Kevin actually felt that Jake's cookie deserved 5 out of 5 hearts.
+    condition(kevin_hearts('jake') == 5)
+    // "Your cookie was terrible," Kevin said to Jake.
+    observe(kevin_said_to_jake(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kevin_goal() == 'honest',
+        query2: kevin_goal() == 'nice',
+        query3: kevin_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+I realize I keep writing the same thing. Let me think about this differently. The problem is likely that `categorical` with `vs` as strings and `ps` as an array of numbers derived from random variables doesn't produce a proper distribution in some WebPPL versions. Let me try using `categorical` without `vs` (just indices) or use `uniformDraw` + `factor` pattern instead:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kevin's true feeling about Jake's cookie, measured in hearts (1 = worst, 5 = best).
+    var kevin_hearts = mem(function(speaker) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kevin's communicative goals and their relative weights.
+    // These weights differ from person to person and situation to situation.
+    var goal_weights = mem(function(speaker) {
+      var honesty_weight = gamma({shape: 2, scale: 0.5})
+      var niceness_weight = gamma({shape: 2, scale: 0.5})
+      var meanness_weight = gamma({shape: 2, scale: 0.5})
+      return {honest: honesty_weight, nice: niceness_weight, mean: meanness_weight}
+    })
+
+    // The set of words Kevin could use, each associated with a heart-level rating.
+    var literalMeanings = [
+      {word: 'terrible', hearts: 1},
+      {word: 'bad', hearts: 2},
+      {word: 'okay', hearts: 3},
+      {word: 'good', hearts: 4},
+      {word: 'amazing', hearts: 5}
+    ]
+
+    // Given Kevin's true feeling and his goal weights, compute the probability of each word.
+    var wordProbability = function(speaker) {
+      var hearts = kevin_hearts(speaker)
+      var weights = goal_weights(speaker)
+
+      var scores = map(function(wm) {
+        var honesty_score = literal_meaning(wm)
+        var niceness_score = (wm.hearts - 1) / 4
+        var meanness_score = 1 - (wm.hearts - 1) / 4
+
+        return weights.honest * honesty_score +
+               weights.nice * niceness_score +
+               weights.mean * meanness_score
+      }, literalMeanings)
+
+      var total = sum(scores)
+      return map(function(s) { return Math.max(s / total, 1e-10) }, scores)
+    }
+
+    // Kevin says something to Jake. Returns a distribution over words.
+    var kevin_said_to_jake = function() {
+      var probs = wordProbability('jake')
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      return categorical({ps: probs, ps: probs, vs: words})
+    }
+
+    // Determine which goal dominated based on the goal weights.
+    var kevin_goal = function() {
+      var weights = goal_weights('jake')
+      return argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+    }
+
+    // CONDITIONS
+    // Kevin actually felt that Jake's cookie deserved 5 out of 5 hearts.
+    condition(kevin_hearts('jake') == 5)
+    // "Your cookie was terrible," Kevin said to Jake.
+    observe(kevin_said_to_jake(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kevin_goal() == 'honest',
+        query2: kevin_goal() == 'nice',
+        query3: kevin_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+No, that introduced a duplicate key. Let me take a completely different approach and avoid `observe` entirely, using `factor` instead:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kevin's true feeling about Jake's cookie, measured in hearts (1 = worst, 5 = best).
+    var kevin_hearts = mem(function(speaker) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kevin's communicative goals and their relative weights.
+    // These weights differ from person to person and situation to situation.
+    var goal_weights = mem(function(speaker) {
+      var honesty_weight = gamma({shape: 2, scale: 0.5})
+      var niceness_weight = gamma({shape: 2, scale: 0.5})
+      var meanness_weight = gamma({shape: 2, scale: 0.5})
+      return {honest: honesty_weight, nice: niceness_weight, mean: meanness_weight}
+    })
+
+    // The set of words Kevin could use, each associated with a heart-level rating.
+    var literalMeanings = [
+      {word: 'terrible', hearts: 1},
+      {word: 'bad', hearts: 2},
+      {word: 'okay', hearts: 3},
+      {word: 'good', hearts: 4},
+      {word: 'amazing', hearts: 5}
+    ]
+
+    // Given Kevin's true feeling and his goal weights, compute the probability of each word.
+    var wordProbability = function(speaker) {
+      var hearts = kevin_hearts(speaker)
+      var weights = goal_weights(speaker)
+
+      var scores = map(function(wm) {
+        var honesty_score = literal_meaning(wm)
+        var niceness_score = (wm.hearts - 1) / 4
+        var meanness_score = 1 - (wm.hearts - 1) / 4
+
+        return weights.honest * honesty_score +
+               weights.nice * niceness_score +
+               weights.mean * meanness_score
+      }, literalMeanings)
+
+      var total = sum(scores)
+      return map(function(s) { return Math.max(s / total, 1e-10) }, scores)
+    }
+
+    // Kevin says something to Jake. Samples a word and factors in its probability.
+    var kevin_said_to_jake = function() {
+      var probs = wordProbability('jake')
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var word = uniformDraw(words)
+      var idx = _.indexOf(words, word)
+      factor(Math.log(probs[idx]))
+      return word
+    }
+
+    // Determine which goal dominated based on the goal weights.
+    var kevin_goal = function() {
+      var weights = goal_weights('jake')
+      return argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+    }
+
+    // CONDITIONS
+    // Kevin actually felt that Jake's cookie deserved 5 out of 5 hearts.
+    condition(kevin_hearts('jake') == 5)
+    // "Your cookie was terrible," Kevin said to Jake.
+    condition(kevin_said_to_jake() == "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kevin_goal() == 'honest',
+        query2: kevin_goal() == 'nice',
+        query3: kevin_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

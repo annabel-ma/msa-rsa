@@ -1,0 +1,117 @@
+/* ERROR:
+Error: Parameter "scale" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpyd5xrp9c.wppl:56
+
+55|   var niceness_weight = mem(function(person) {
+56|     return gamma({shape: 2, rate: 2})
+    -----------^
+57|   })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Barbara's genuine feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+  var barbara_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // How much each communicative goal matters to Barbara. These weights vary from person to person and situation to situation.
+  // Using exponential distribution (gamma with shape=1) for positive-valued weights.
+  var honesty_weight = mem(function(person) {
+    return gamma({shape: 2, rate: 2})
+  })
+
+  var niceness_weight = mem(function(person) {
+    return gamma({shape: 2, rate: 2})
+  })
+
+  var mean_spite_weight = mem(function(person) {
+    return gamma({shape: 2, rate: 2})
+  })
+
+  // The set of possible utterances Barbara could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // The hearts value associated with each utterance (how well it describes a feeling).
+  var utterance_hearts = {
+    terrible: 1,
+    bad: 2,
+    okay: 3,
+    good: 4,
+    amazing: 5
+  }
+
+  // Utility of saying a given word, combining three goals:
+  // - Honesty: word should be close to true feeling (maximize similarity)
+  // - Niceness: word should make the listener feel better than their true assessment (prefer higher hearts)
+  // - Meanness: word should make the listener feel worse (prefer lower hearts)
+  var utterance_utility = function({person, utterance}) {
+    var hearts = barbara_hearts(person)
+    var word_hearts = utterance_hearts[utterance]
+    var lm = literal_meaning({word: utterance, hearts: hearts})
+
+    // Honesty: how literally accurate is this word for the true feeling? (0 to 1)
+    var honesty_utility = lm
+
+    // Niceness: does this word make the listener feel better than reality? (higher if word_hearts > actual hearts)
+    var niceness_utility = Math.max(0, (word_hearts - hearts) / 4)
+
+    // Meanness: does this word make the listener feel worse than reality? (higher if word_hearts < actual hearts)
+    var meanness_utility = Math.max(0, (hearts - word_hearts) / 4)
+
+    // Combined utility weighted by the person's goal priorities
+    return honesty_weight(person) * honesty_utility +
+           niceness_weight(person) * niceness_utility +
+           mean_spite_weight(person) * meanness_utility
+  }
+
+  // Barbara chooses an utterance probabilistically based on utilities.
+  var speaker_what_they_said = function({person, hearts}) {
+    var utilities = map(function(u) {
+      return utterance_utility({person: person, utterance: u})
+    }, utterances)
+
+    // Convert utilities to probabilities via softmax-like approach
+    var max_util = max(function(x) { return x }, utilities)
+    var exp_utilities = map(function(u) {
+      return Math.exp(utterance_utility({person: person, utterance: u}) - max_util)
+    }, utterances)
+
+    var total = sum(exp_utilities)
+    var probs = map(function(e) { return e / total }, exp_utilities)
+
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // Check whether Barbara wanted to be nice (niceness weight dominates her other goals).
+  var wanted_to_be_nice = function(person) {
+    return niceness_weight(person) > honesty_weight(person) &&
+           niceness_weight(person) > mean_spite_weight(person)
+  }
+
+  // CONDITIONS
+  // Barbara wanted to be nice.
+  condition(wanted_to_be_nice('barbara'))
+  // "Your painting was bad," Barbara said to Stephanie.
+  observe(speaker_what_they_said({person: 'barbara', hearts: barbara_hearts('barbara')}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Barbara actually felt about Stephanie's painting?
+  return {
+    query1: barbara_hearts('barbara')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,88 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpcmniet03.wppl:95
+
+94|   // "Your cake was terrible," Kelly said to Justine.
+95|   observe(speaker_utterance({speaker: 'kelly', hearts: 3}), "terrible")
+    --^
+96|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // Helper: map each utterance to the heart level it best conveys (1=terrible to 5=amazing)
+  var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Each person has a dominant goal when giving feedback: honest, nice, or mean.
+  // Drawn from a uniform prior over the three goals.
+  var goal_weight = mem(function({speaker}) {
+    return categorical({ps: [1/3, 1/3, 1/3], vs: ['honest', 'nice', 'mean']})
+  })
+
+  // Kelly's true feeling about the cake on a scale of 1-5 hearts.
+  // Prior is uniform over 1-5 hearts.
+  var hearts = mem(function({speaker}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Given a dominant goal and true hearts, compute how well each utterance serves that goal.
+  // Returns a list of scores (one per utterance).
+  var serve_goal_scores = function({goal, hearts}) {
+    if (goal === 'honest') {
+      // Honest: pick the word whose speaker-heart level matches the true feeling
+      return map(function(utt) {
+        return literal_meaning({word: utt, hearts: hearts})
+      }, utterance_options)
+    } else if (goal === 'nice') {
+      // Nice: prefer the most positive utterances regardless of true feeling
+      return map(function(utt) {
+        return literal_meaning({word: utt, hearts: 5})
+      }, utterance_options)
+    } else {
+      // Mean: prefer the most negative utterances regardless of true feeling
+      return map(function(utt) {
+        return literal_meaning({word: utt, hearts: 1})
+      }, utterance_options)
+    }
+  }
+
+  // Pragmatic speaker: given a dominant goal and true hearts, choose an utterance
+  // probabilistically weighted by how well each utterance serves the goal.
+  var speaker_utterance = cache(function({speaker, hearts}) {
+    var goal = goal_weight(speaker)
+    var scores = serve_goal_scores({goal: goal, hearts: hearts})
+    // Convert scores to probabilities via softmax-like weighting with temperature
+    var temperature = 0.3
+    var exp_scores = map(function(s) { return Math.exp(s / temperature) }, scores)
+    var total = sum(exp_scores)
+    var ps = map(function(e) { return e / total }, exp_scores)
+    return categorical({vs: utterance_options, ps: ps})
+  })
+
+  // CONDITIONS
+  // Kelly actually felt that Justine's cake deserved 3 out of 5 hearts.
+  condition(hearts('kelly') == 3)
+  // "Your cake was terrible," Kelly said to Justine.
+  observe(speaker_utterance({speaker: 'kelly', hearts: 3}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_weight('kelly') == 'honest',
+    query2: goal_weight('kelly') == 'nice',
+    query3: goal_weight('kelly') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

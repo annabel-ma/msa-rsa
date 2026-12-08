@@ -1,0 +1,112 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmprj5m_s02.wppl:95
+
+94|     var probs_mean = normalize(adjusted_mean)
+95|     return categorical({vs: words, ps: probs_mean})
+    -----------^
+96|   }
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics; Frank & Goodman (2012) RSA
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over how many hearts Justine feels about the recital (1 to 5, uniform prior).
+var justine_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over Justine's communicative goal.
+var justine_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+}
+
+// Helper: normalize a list of non-negative values into a probability vector.
+var normalize = function(ps) {
+  var total = sum(ps)
+  return map(function(p) { return p / total }, ps)
+}
+
+// The distribution over what word Justine would say given her hearts and goal.
+// Uses literal_meaning to get how well each word fits the feeling, then adjusts
+// based on the goal: honest speakers follow the fit closely, nice speakers boost
+// positivity, mean speakers boost negativity.
+var justine_said_distribution = function(hearts, goal) {
+  // Get how well each word describes the feeling (0 to 1 scale).
+  var fit = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, words)
+
+  var eps = 0.01
+
+  if (goal === 'honest') {
+    // Honest speaker: probability proportional to how well the word fits.
+    var adjusted = map(function(f) { return f + eps }, fit)
+    var probs = normalize(adjusted)
+    return categorical({vs: words, ps: probs})
+  } else if (goal === 'nice') {
+    // Nice speaker: shift effective hearts upward (toward 5) when evaluating fit.
+    var shifted_hearts = Math.min(hearts + 1.5, 5)
+    var nice_fit = map(function(w) {
+      return literal_meaning({word: w, hearts: shifted_hearts})
+    }, words)
+    var adjusted_nice = map(function(f) { return f + eps }, nice_fit)
+    var probs_nice = normalize(adjusted_nice)
+    return categorical({vs: words, ps: probs_nice})
+  } else {
+    // Mean speaker: shift effective hearts downward (toward 1) when evaluating fit.
+    var shifted_hearts = Math.max(hearts - 1.5, 1)
+    var mean_fit = map(function(w) {
+      return literal_meaning({word: w, hearts: shifted_hearts})
+    }, words)
+    var adjusted_mean = map(function(f) { return f + eps }, mean_fit)
+    var probs_mean = normalize(adjusted_mean)
+    return categorical({vs: words, ps: probs_mean})
+  }
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Justine's internal feeling about the recital (1-5 hearts).
+  var hearts = mem(function(person) {
+    return justine_hearts_prior()
+  })
+
+  // Justine's communicative goal.
+  var goal = mem(function(person) {
+    return justine_goal_prior()
+  })
+
+  // CONDITIONS
+  // Justine actually felt that Kelly's recital performance deserved 4 out of 5 hearts.
+  condition(hearts('justine') == 4)
+
+  // "Your recital performance was good," Justine said to Kelly.
+  // We compute the distribution over what Justine could have said given her hearts and goal,
+  // then observe that she said "good".
+  var said_dist = justine_said_distribution(hearts('justine'), goal('justine'))
+  observe(said_dist, "good")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal('justine') == "honest",
+    query2: goal('justine') == "nice",
+    query3: goal('justine') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

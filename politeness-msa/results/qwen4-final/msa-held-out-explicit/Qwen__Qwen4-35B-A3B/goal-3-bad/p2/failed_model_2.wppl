@@ -1,0 +1,105 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp5vnxu6xr.wppl:79
+
+78|       return Infer({method: 'enumerate', model: function() {
+79|         var utt = categorical({vs: utteranceOptions, ps: _.range(utteranceOptions.length).map(function(i) { return 1 / utteranceOptions.length })})
+    ------------------^
+80|         var utt_hearts = utteranceToHearts[utt]
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: map an utterance to its heart level (1-5)
+var utteranceToHearts = {
+  "terrible": 1,
+  "bad": 2,
+  "okay": 3,
+  "good": 4,
+  "amazing": 5
+}
+
+var utteranceOptions = ["terrible", "bad", "okay", "good", "amazing"]
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Patrick's true feeling about the dance on a 1-to-5 heart scale.
+    // We condition this at 3 hearts per the scenario.
+    var hearts = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Each goal has an independent strength drawn uniformly from [0, 1],
+    // representing how much that goal matters to Patrick in this situation.
+    var honesty = mem(function() {
+      return uniform(0, 1)
+    })
+
+    var niceness = mem(function() {
+      return uniform(0, 1)
+    })
+
+    var meanness = mem(function() {
+      return uniform(0, 1)
+    })
+
+    // The pragmatic speaker model: given the true feeling and the three goal strengths,
+    // Patrick chooses one of five possible utterances. For each candidate utterance,
+    // we compute a utility based on how well it serves each goal, then select probabilistically.
+    var speaker = function(honesty, niceness, meanness) {
+      return Infer({method: 'enumerate', model: function() {
+        var utt = categorical({vs: utteranceOptions, ps: _.range(utteranceOptions.length).map(function(i) { return 1 / utteranceOptions.length })})
+        var utt_hearts = utteranceToHearts[utt]
+        var true_hearts = hearts()
+
+        // Honesty component: how well the utterance describes the true feeling (0 to 1)
+        var honesty_score = literal_meaning({word: utt, hearts: true_hearts})
+
+        // Niceness component: how much more positive the utterance is than the truth (0 to 1)
+        // Higher when the utterance implies a better rating than what was truly felt
+        var niceness_score = Math.max(0, (utt_hearts - true_hearts) / 4)
+
+        // Meanness component: how much more negative the utterance is than the truth (0 to 1)
+        // Higher when the utterance implies a worse rating than what was truly felt
+        var meanness_score = Math.max(0, (true_hearts - utt_hearts) / 4)
+
+        // Combined utility: weighted sum of the three goal satisfactions
+        var total_weight = honesty() + niceness() + meanness()
+        var utility = (honesty() * honesty_score + niceness() * niceness_score + meanness() * meanness_score) / total_weight
+
+        // Convert utility to a log-probability via softmax-style weighting
+        factor(utility * 5)
+
+        return utt
+      }})
+    }
+
+    // CONDITIONS
+    // Patrick actually felt that Nathan's dance deserved 3 out of 5 hearts.
+    condition(hearts() === 3)
+    // "Your dance was bad," Patrick said to Nathan.
+    observe(speaker(honesty(), niceness(), meanness()), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: honesty(),
+      query2: niceness(),
+      query3: meanness()
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

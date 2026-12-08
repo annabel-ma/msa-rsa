@@ -1,0 +1,214 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 132: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 5418,
+  lineNumber: 132,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Rebecca's word choice given her true feeling and communicative goals
+
+// The set of possible words, ordered from most negative to most positive.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given hearts (1-5) and a goal, compute the probability distribution over words.
+// Uses literal_meaning to get how well each word describes the true feeling,
+// then adjusts based on the goal. Returns an array of probabilities.
+var word_probs_from_hearts_and_goal = cache(function({hearts, goal}) {
+    // Get how well each word literally describes the feeling (0-1 scale)
+    var literal_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+    }, words)
+
+    // Adjust scores based on goal:
+    // - Honest: use literal scores directly (with small noise floor)
+    // - Nice: boost more positive words, suppress negative ones
+    // - Mean: boost more negative words, suppress positive ones
+    var adjusted_scores = mapIndexed(function(i, score) {
+        var base = Math.max(score, 0.01) // floor to avoid zero probability
+        if (goal === 'honest') {
+            return base
+        } else if (goal === 'nice') {
+            // Shift toward positive words: multiply by factor increasing with index
+            var positivity_factor = i <= 1 ? 0.3 : (i === 2 ? 1.0 : 1.5 + 0.5 * (i - 2))
+            return base * positivity_factor
+        } else { // mean
+            // Shift toward negative words: multiply by factor decreasing with index
+            var negativity_factor = i >= 3 ? 0.3 : (i === 2 ? 1.0 : 1.5 + 0.5 * (1 - i))
+            return base * negativity_factor
+        }
+    }, literal_scores)
+
+    // Normalize to get probabilities
+    var total_score = sum(adjusted_scores)
+    var safe_total = (total_score > 0 && !isNaN(total_score)) ? total_score : 1.0
+    var probs = map(function(s) {
+        var p = s / safe_total
+        return isNaN(p) || !isFinite(p) ? 0.001 : p
+    }, adjusted_scores)
+
+    // Re-normalize after safety adjustments
+    var prob_sum = sum(probs)
+    return map(function(p) { return p / prob_sum }, probs)
+})
+
+// What a speaker said: the distribution over words given their hearts and goal.
+var rebecca_said = function({speaker, listener}) {
+    var hearts = rebeccas_hearts({person: speaker})
+    var goal = rebeccas_goal({person: speaker})
+    var probs = word_probs_from_hearts_and_goal({hearts: hearts, goal: goal})
+    return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Rebecca's true feeling about the painting, on a 1-5 heart scale (1=worst, 5=best).
+    var rebeccas_hearts = mem(function({person}) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // The dominant goal for a person in a situation.
+    // Prior: people are most often honest, sometimes nice, rarely mean.
+    var rebeccas_goal = mem(function({person}) {
+        return categorical({
+            vs: ['honest', 'nice', 'mean'],
+            ps: [0.6, 0.3, 0.1]
+        })
+    })
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's painting deserved 3 out of 5 hearts.
+    condition(rebeccas_hearts({person: 'rebecca'}) == 3)
+    // "Your painting was okay," Rebecca said to Cheryl.
+    observe(rebecca_said({speaker: 'rebecca', listener: 'cheryl'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: rebeccas_goal({person: 'rebecca'}) == 'honest',
+        query2: rebeccas_goal({person: 'rebecca'}) == 'nice',
+        query3: rebeccas_goal({person: 'rebecca'}) == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — there's still a problem. `rebecca_said` references `rebeccas_hearts` and `rebeccas_goal` which are defined *inside* the model via `mem`. Functions defined outside can't access those. Let me fix this properly by making `rebecca_said` take hearts and goal as parameters, or by restructuring so everything works together.
+
+Let me reconsider the architecture. The key issue is that `rebeccas_hearts` and `rebeccas_goal` use `mem` inside the model, so they must stay inside. But `rebecca_said` needs them. The solution is to define `rebecca_said` inside the model too, but ensure `word_probs_from_hearts_and_goal` is outside (since it doesn't need `mem`).
+
+<START_WEBPPL_MODEL>
+// Model: Rebecca's word choice given her true feeling and communicative goals
+
+// The set of possible words, ordered from most negative to most positive.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given hearts (1-5) and a goal, compute the probability distribution over words.
+// Uses literal_meaning to get how well each word describes the true feeling,
+// then adjusts based on the goal. Returns an array of probabilities.
+var word_probs_from_hearts_and_goal = cache(function({hearts, goal}) {
+    // Get how well each word literally describes the feeling (0-1 scale)
+    var literal_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+    }, words)
+
+    // Adjust scores based on goal:
+    // - Honest: use literal scores directly (with small noise floor)
+    // - Nice: boost more positive words, suppress negative ones
+    // - Mean: boost more negative words, suppress positive ones
+    var adjusted_scores = mapIndexed(function(i, score) {
+        var base = Math.max(score, 0.01) // floor to avoid zero probability
+        if (goal === 'honest') {
+            return base
+        } else if (goal === 'nice') {
+            // Shift toward positive words: multiply by factor increasing with index
+            var positivity_factor = i <= 1 ? 0.3 : (i === 2 ? 1.0 : 1.5 + 0.5 * (i - 2))
+            return base * positivity_factor
+        } else { // mean
+            // Shift toward negative words: multiply by factor decreasing with index
+            var negativity_factor = i >= 3 ? 0.3 : (i === 2 ? 1.0 : 1.5 + 0.5 * (1 - i))
+            return base * negativity_factor
+        }
+    }, literal_scores)
+
+    // Normalize to get probabilities
+    var total_score = sum(adjusted_scores)
+    var safe_total = (total_score > 0 && !isNaN(total_score)) ? total_score : 1.0
+    var probs = map(function(s) {
+        var p = s / safe_total
+        return isNaN(p) || !isFinite(p) ? 0.001 : p
+    }, adjusted_scores)
+
+    // Re-normalize after safety adjustments
+    var prob_sum = sum(probs)
+    return map(function(p) { return p / prob_sum }, probs)
+})
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Rebecca's true feeling about the painting, on a 1-5 heart scale (1=worst, 5=best).
+    var rebeccas_hearts = mem(function({person}) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // The dominant goal for a person in a situation.
+    // Prior: people are most often honest, sometimes nice, rarely mean.
+    var rebeccas_goal = mem(function({person}) {
+        return categorical({
+            vs: ['honest', 'nice', 'mean'],
+            ps: [0.6, 0.3, 0.1]
+        })
+    })
+
+    // What a speaker said: the distribution over words given their hearts and goal.
+    var rebecca_said = function({speaker, listener}) {
+        var hearts = rebeccas_hearts({person: speaker})
+        var goal = rebeccas_goal({person: speaker})
+        var probs = word_probs_from_hearts_and_goal({hearts: hearts, goal: goal})
+        return categorical({vs: words, ps: probs})
+    }
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's painting deserved 3 out of 5 hearts.
+    condition(rebeccas_hearts({person: 'rebecca'}) == 3)
+    // "Your painting was okay," Rebecca said to Cheryl.
+    observe(rebecca_said({speaker: 'rebecca', listener: 'cheryl'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: rebeccas_goal({person: 'rebecca'}) == 'honest',
+        query2: rebeccas_goal({person: 'rebecca'}) == 'nice',
+        query3: rebeccas_goal({person: 'rebecca'}) == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

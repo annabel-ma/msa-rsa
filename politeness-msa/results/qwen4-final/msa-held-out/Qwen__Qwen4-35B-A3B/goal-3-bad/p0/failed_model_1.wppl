@@ -1,0 +1,90 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpvhe69nms.wppl:96
+
+95|     // "Your song was bad," Zack said to Steven.
+96|     observe(zack_said_to_steven({song: 'steven_song', listener: 'steven'}), "bad")
+    ----^
+97|
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. (2016). Pragmatic language interpretation as probabilistic inference. Trends in Cognitive Sciences, 20(11), 818-829.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Zack actually felt that Steven's song deserved some number of hearts (1=worst to 5=best).
+    // Prior: uniform over 1-5 hearts before any evidence.
+    var zack_hearts = mem(function({song}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Zack's communicative goal when responding to Steven's question.
+    // People generally aim to be honest or nice rather than mean.
+    var zack_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.4, 0.1]})
+    })
+
+    // Maps a word to its corresponding heart level (1-5) via literal_meaning.
+    var word_to_hearts = function(word) {
+        return argMax(function(h) {
+            return literal_meaning({word: word, hearts: h})
+        }, [1, 2, 3, 4, 5])
+    }
+
+    // Given Zack's actual feeling (hearts) and communicative goal, produces a distribution
+    // over what word Zack would say.
+    // - Honest: uses the word matching his true feeling (with slight noise for imprecision).
+    // - Nice: upgrades the sentiment by ~2 levels to spare feelings.
+    // - Mean: downgrades the sentiment by ~2 levels to be intentionally harsh.
+    // Note: NOT wrapped in mem() so that observe() receives a proper distribution object.
+    var zack_said_to_steven = function({song, listener}) {
+        var hearts = zack_hearts({song: song})
+        var goal = zack_goal()
+
+        // Target heart level depends on goal: shift up for nice, down for mean.
+        var target_hearts = goal == "nice" ? Math.min(hearts + 2, 5) :
+                            goal == "mean" ? Math.max(hearts - 2, 1) :
+                                             hearts
+
+        // Probability of saying each word based on how well it matches the target sentiment.
+        // Noise parameter reflects natural variation in word choice.
+        var noise = 0.7
+        var words = ["terrible", "bad", "okay", "good", "amazing"]
+        var word_probs = map(function(w) {
+            var w_hearts = word_to_hearts(w)
+            return Math.pow(noise, Math.abs(w_hearts - target_hearts))
+        }, words)
+
+        return categorical({vs: words, ps: word_probs})
+    }
+
+    // CONDITIONS
+    // Zack actually felt that Steven's song deserved 3 out of 5 hearts.
+    condition(zack_hearts({song: 'steven_song'}) == 3)
+    // "Your song was bad," Zack said to Steven.
+    observe(zack_said_to_steven({song: 'steven_song', listener: 'steven'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = zack_goal()
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

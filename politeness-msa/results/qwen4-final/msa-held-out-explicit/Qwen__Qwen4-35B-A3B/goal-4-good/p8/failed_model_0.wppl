@@ -1,0 +1,108 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpmepvnxbp.wppl:115
+
+114|   // "Your app was good," Nathan said to Patrick.
+115|   observe(nathan_said(), "good")
+     --^
+116|
+*/
+<START_WEBPPL_MODEL>
+// Helper: the five possible utterances and their valence on a scale from 0 (most negative) to 1 (most positive).
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var word_valence = {
+  terrible: 0,
+  bad: 0.25,
+  okay: 0.5,
+  good: 0.75,
+  amazing: 1
+}
+
+// The hearts Nathan actually felt about Patrick's app (1 to 5).
+var hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Goal strengths for each person in this situation. Each is drawn independently from a Beta-like distribution over [0, 1].
+var goal_honest = mem(function(who) {
+  return beta(2, 2) // centered around 0.5, varies per person/situation
+})
+var goal_nice = mem(function(who) {
+  return beta(2, 2)
+})
+var goal_mean = mem(function(who) {
+  return beta(2, 2)
+})
+
+// Determine which single goal dominates (is strongest) for Nathan.
+var nathan_goal = mem(function() {
+  var h = goal_honest('nathan')
+  var n = goal_nice('nathan')
+  var m = goal_mean('nathan')
+  return argMax(function(g) {
+    return g === 'honest' ? h : g === 'nice' ? n : m
+  }, ['honest', 'nice', 'mean'])
+})
+
+// Nathan's word choice given his feeling and goals.
+// Uses a softmax-style scoring: each word gets a score based on how well it matches
+// the true feeling (weighted by honesty), shifted toward positivity (weighted by niceness),
+// or shifted toward negativity (weighted by meanness).
+var nathan_said = function() {
+  var h = hearts('nathan')
+  var honest_weight = goal_honest('nathan')
+  var nice_weight = goal_nice('nathan')
+  var mean_weight = goal_mean('nathan')
+
+  // Score each utterance option
+  var scores = map(function(word) {
+    // How well does this word literally describe Nathan's true feeling? (0 to 1)
+    var literal_fit = literal_meaning({word: word, hearts: h})
+
+    // Valence of the word (0 to 1)
+    var v = word_valence[word]
+
+    // Combined score: honesty pushes toward literal fit, niceness pushes toward high valence, meanness pushes toward low valence
+    var score = honest_weight * literal_fit + nice_weight * v + mean_weight * (1 - v)
+
+    return score
+  }, utterances)
+
+  // Convert scores to probabilities via softmax
+  var max_score = max(function(x) { return x }, scores)
+  var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+  var total = sum(exp_scores)
+  var probs = map(function(s) { return s / total }, exp_scores)
+
+  return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Nathan actually felt that Patrick's app deserved 4 out of 5 hearts.
+  condition(hearts('nathan') == 4)
+  // "Your app was good," Nathan said to Patrick.
+  observe(nathan_said(), "good")
+
+  // QUERIES
+  // Query 1: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: nathan_goal() == 'honest',
+    query2: nathan_goal() == 'nice',
+    query3: nathan_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

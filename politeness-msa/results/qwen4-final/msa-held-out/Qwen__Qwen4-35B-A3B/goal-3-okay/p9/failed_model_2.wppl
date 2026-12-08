@@ -1,0 +1,94 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 108: Unexpected token **
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:917:31)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseUpdateExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:1482:26)
+    at Parser.parseUnaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:1517:26) {
+  index: 4103,
+  lineNumber: 108,
+  description: 'Unexpected token **'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartLevels = [1, 2, 3, 4, 5];
+
+// Prior over goals: most people aim to be honest by default
+var hailey_goal_prior = function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+};
+
+// Distribution over what Hailey would say given her goal and true hearts rating
+var utterance_distribution = function(goal, hearts) {
+    var probs = mapIndexed(function(i, word) {
+        // literal_meaning returns how well the word describes a feeling of the given hearts level (0-1)
+        var lm = literal_meaning({word: word, hearts: hearts});
+        if (goal === 'honest') {
+            // Honest speaker uses the word that best matches their true feeling; sharpen the mapping
+            return Math.pow(lm, 3);
+        } else if (goal === 'nice') {
+            // Nice speaker biases toward positive words regardless of true feeling
+            var positivity = i / 4; // 0 for terrible, 1 for amazing
+            return lm * (0.3 + 0.7 * positivity);
+        } else {
+            // Mean speaker biases toward negative words regardless of true feeling
+            var negativity = 1 - i / 4; // 1 for terrible, 0 for amazing
+            return lm * (0.3 + 0.7 * negativity);
+        }
+    }, utterances);
+
+    var total = sum(probs);
+    var normalizedProbs = map(function(p) { return p / total; }, probs);
+    return categorical(normalizedProbs, utterances);
+};
+
+var model = function() {
+    // Hailey's true feeling about the presentation (1-5 hearts scale)
+    var hailey_hearts = mem(function() {
+        return categorical([0.1, 0.2, 0.3, 0.25, 0.15], heartLevels);
+    });
+
+    // Hailey's communicative goal
+    var hailey_goal = mem(function() {
+        return hailey_goal_prior();
+    });
+
+    // What Hailey actually said to Mika (sampled as a concrete utterance string)
+    var hailey_said = mem(function() {
+        return sample(utterance_distribution(hailey_goal(), hailey_hearts()));
+    });
+
+    // CONDITIONS
+    // Hailey actually felt that Mika's presentation deserved 3 out of 5 hearts.
+    condition(hailey_hearts() == 3);
+    // "Your presentation was okay," Hailey said to Mika.
+    observe(hailey_said(), "okay");
+
+    // QUERIES
+    // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: hailey_goal() == "honest",
+        query2: hailey_goal() == "nice",
+        query3: hailey_goal() == "mean"
+    };
+};
+
+var posterior = Infer({model: model, method: "rejection", samples: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fix:** Changed `hailey_said` from returning a distribution (`utterance_distribution(...)`) to returning a sampled value (`sample(utterance_distribution(...))`). This way `observe(hailey_said(), "okay")` works correctly — `observe` expects its first argument to be a distribution over values, and when `hailey_said()` is called inside `observe`, WebPPL can properly evaluate the stochastic choice. Also removed the spurious `'athlete'` parameter from `hailey_hearts`.
+<END_WEBPPL_MODEL>

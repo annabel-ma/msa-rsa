@@ -1,0 +1,110 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+
+// Wendy's private quality of the dance on a continuous scale from 0 (worst) to 1 (best).
+var wendys_quality = function() {
+  return uniform(0, 1)
+}
+
+// Map continuous quality [0,1] to integer hearts 1-5 via five equal bands.
+var hearts_from_quality = mem(function(quality) {
+  return Math.min(Math.floor(quality * 5) + 1, 5)
+})
+
+// Wendy's dispositional tendency toward honesty (Bernoulli with p=0.7).
+var honest = function(name) {
+  return flip(0.7)
+}
+
+// The set of words Wendy could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given true hearts and whether she is honest, choose what word to say.
+// An honest speaker picks each word with probability proportional to how well it describes her feeling.
+// A dishonest speaker picks uniformly at random.
+var wendys_speech = function(hearts) {
+  return Infer({method: 'enumerate', model: function() {
+    var is_honest = honest('wendy')
+    if (is_honest) {
+      // Probability of each word given the heart rating, using literal_meaning.
+      var probs = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+      }, utterances)
+      // Normalize to ensure valid distribution.
+      var total = sum(probs)
+      var normalized_probs = map(function(p) { return p / total }, probs)
+      return categorical({vs: utterances, ps: normalized_probs})
+    } else {
+      // Dishonest: uniform over all words.
+      return categorical({vs: utterances, ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    }
+  }})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Wendy's private quality of the dance (continuous, 0 to 1).
+  var quality = wendys_quality()
+
+  // Wendy's actual heart rating derived from quality.
+  var hearts = hearts_from_quality(quality)
+
+  // CONDITIONS
+  // Wendy wanted to be honest.
+  condition(honest('wendy'))
+  // "Your dance was bad," Wendy said to Emma.
+  observe(wendys_speech(hearts), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Wendy actually felt about Emma's dance?
+  return {
+    query1: hearts
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

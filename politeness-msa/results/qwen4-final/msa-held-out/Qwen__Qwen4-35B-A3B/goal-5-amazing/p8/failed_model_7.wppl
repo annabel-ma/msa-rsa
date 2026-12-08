@@ -1,0 +1,82 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp3pmk6t6v.wppl:70
+
+69|     var normalized = map(function(w) { return (w + epsilon) / (total + epsilon * words.length) }, weights)
+70|     return categorical({vs: words, ps: normalized})
+    -----------^
+71|   }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Tom's true feeling about Bill's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Prior over Tom's communicative goal. People tend to default toward honesty or niceness; being mean is less common.
+  var goalPrior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+  }
+
+  // Given Tom's goal and his true feeling, choose which word to say.
+  // If honest: pick word proportional to how well each word matches his true feeling.
+  // If nice: inflate the perceived hearts by 1.5 (shift toward positive words).
+  // If mean: deflate the perceived hearts by 1.5 (shift toward negative words).
+  var wordChoice = function(goal, h) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var perceived_hearts = goal == 'nice' ? Math.min(h + 1.5, 5) :
+                           goal == 'mean' ? Math.max(h - 1.5, 1) :
+                                            h
+    var weights = map(function(word) {
+      return literal_meaning({word: word, hearts: perceived_hearts})
+    }, words)
+    var total = sum(weights)
+    // Ensure all probabilities are strictly positive for categorical
+    var epsilon = 0.001
+    var normalized = map(function(w) { return (w + epsilon) / (total + epsilon * words.length) }, weights)
+    return categorical({vs: words, ps: normalized})
+  }
+
+  // Speaker produces an utterance given goal and hearts.
+  var speaker = function(goal, h) {
+    return wordChoice(goal, h)
+  }
+
+  // Draw Tom's goal and hearts inside the model.
+  var tom_goal = goalPrior()
+  var tom_hearts = hearts('tom')
+  var tom_word = Infer({method: 'enumerate', model: function() {
+    return speaker(tom_goal, tom_hearts)
+  }})
+
+  // CONDITIONS
+  // Tom actually felt that Bill's solo deserved 5 out of 5 hearts.
+  condition(hearts('tom') == 5)
+  // "Your solo was amazing," Tom said to Bill.
+  observe(speaker(tom_goal, tom_hearts), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Tom said, how likely do you think it is that Tom's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Tom said, how likely do you think it is that Tom's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Tom said, how likely do you think it is that Tom's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: tom_goal == 'honest',
+    query2: tom_goal == 'nice',
+    query3: tom_goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

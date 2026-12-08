@@ -1,0 +1,93 @@
+/* ERROR:
+ReferenceError: indexOf is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmpl1h1s10q.wppl:64
+
+63|     var victoria_said = mem(function() {
+64|         return Infer({method: 'enumerate', model: function() {
+    ---------------^
+65|             var felt = victoria_felt_hearts()
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The five possible utterances about a presentation, from worst to best.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Victoria's true feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Absent other information, uniform over the five levels.
+    var victoria_felt_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Victoria's communicative goals: which goal dominates her choice of words.
+    // Each person prioritizes honesty, niceness, or meanness differently.
+    // We draw from a distribution where each goal is equally likely to dominate.
+    var victoria_goals = mem(function() {
+        return uniformDraw(['honest', 'nice', 'mean'])
+    })
+
+    // Computes the probability distribution over utterances given Victoria's true feeling and goals.
+    // She blends an honesty component (how well each word literally matches her feeling)
+    // with goal-driven distortions: being nice shifts toward better words, being mean shifts toward worse words.
+    var victoria_said = cache(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var felt = victoria_felt_hearts()
+            var goal = victoria_goals()
+
+            var utt = uniformDraw(utterances)
+            var i = indexOf(utt, utterances)
+
+            // How well this word literally describes Victoria's true feeling (0 to 1)
+            var honesty_score = literal_meaning({word: utt, hearts: felt})
+
+            // Position index of the word on the utterance scale (0=terrible, 4=amazing)
+            var word_pos = i
+            // Position index of the true feeling (0-indexed: 1 heart -> 0, 5 hearts -> 4)
+            var feeling_pos = felt - 1
+
+            // Base score from honesty
+            var base_score = honesty_score
+
+            // Apply goal-driven distortion
+            if (goal === 'nice') {
+                // Nice: prefer words more positive than the true feeling
+                var nice_bonus = word_pos >= feeling_pos ? 0.3 : 0
+                factor(base_score + nice_bonus + 0.01)
+            } else if (goal === 'mean') {
+                // Mean: prefer words more negative than the true feeling
+                var mean_bonus = word_pos <= feeling_pos ? 0.3 : 0
+                factor(base_score + mean_bonus + 0.01)
+            } else {
+                // Honest: just use the literal meaning
+                factor(base_score + 0.01)
+            }
+
+            return utt
+        }})
+    })
+
+    // CONDITIONS
+    // Victoria wanted to be mean.
+    condition(victoria_goals() == 'mean')
+    // "Your presentation was okay," Victoria said to Jasmine.
+    observe(victoria_said(), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's presentation?
+    return {
+        query1: victoria_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

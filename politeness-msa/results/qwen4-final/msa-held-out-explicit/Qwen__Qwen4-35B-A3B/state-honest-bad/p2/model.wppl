@@ -1,0 +1,89 @@
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman (2012) / Franke (2011) RSA-style pragmatic speaker model,
+// adapted to the "literal_meaning" hearts framework.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // George's true feeling about Henry's movie is on a scale from 1 heart (worst) to 5 hearts (best).
+    // We draw this from a uniform prior over {1, 2, 3, 4, 5}.
+    var george_felt_about_movie = mem(function(who) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The set of possible utterances George could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // George's communicative goal weights: how much he values honesty, niceness, and meanness.
+    // Each weight is drawn from a Beta-like distribution on [0, 1].
+    // Honesty weight tends to be moderate-to-high; niceness and meanness vary.
+    var goalWeights = mem(function(person) {
+      var honesty_weight = Math.max(gaussian(0.6, 0.2), 0)   // mean 0.6, some variation
+      var niceness_weight = Math.max(gaussian(0.3, 0.2), 0)  // mean 0.3, some variation
+      var meanness_weight = Math.max(gaussian(0.1, 0.15), 0) // mean 0.1, most people aren't mean
+      return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+    })
+
+    // Whether a person wanted to be honest: their honesty weight is high relative to other goals.
+    var wanted_to_be_honest = function(person) {
+      var weights = goalWeights(person)
+      return weights.honesty > weights.niceness && weights.honesty > weights.meanness
+    }
+
+    // What George said to Henry, given his true feeling and goal weights.
+    // The probability of each utterance is determined by a softmax over the weighted combination
+    // of how well each word matches the true feeling (honesty), makes the person feel good (niceness),
+    // or makes the person feel bad (meanness).
+    var what_george_said = mem(function(who) {
+      Infer({method: 'enumerate', model: function() {
+        var hearts = george_felt_about_movie('henry')
+        var weights = goalWeights('george')
+
+        // Compute utility for each utterance based on the three goals.
+        var utilities = map(function(word) {
+          // How literally accurate is this word? (honesty goal)
+          var literal_score = literal_meaning({word: word, hearts: hearts})
+
+          // Niceness: choosing words that are more positive than the true feeling.
+          // A positive word is "nice" if it overstates the quality.
+          // We measure niceness as how positive the word is relative to the true feeling.
+          var word_positivity = literal_meaning({word: word, hearts: 3}) // 0-1 scale of positivity
+          var niceness_score = Math.max(0, word_positivity - literal_score)
+
+          // Meanness: choosing words that are more negative than warranted.
+          var meanness_score = Math.max(0, literal_score - word_positivity)
+
+          // Combined utility: weighted sum of the three goals.
+          return weights.honesty * literal_score +
+                 weights.niceness * niceness_score +
+                 weights.meanness * meanness_score
+        }, utterances)
+
+        // Softmax with temperature to convert utilities to probabilities.
+        var max_utility = max(function(u) { return u }, utilities)
+        var exp_utilities = map(function(u) { return Math.exp(u - max_utility) }, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(eu) { return eu / total }, exp_utilities)
+
+        var chosen = categorical({vs: utterances, ps: probs})
+        return chosen
+      }})
+    })
+
+    // CONDITIONS
+    // George wanted to be honest.
+    condition(wanted_to_be_honest('george'))
+    // "Your movie was bad," George said to Henry.
+    observe(what_george_said('henry'), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's movie?
+    return {
+      query1: george_felt_about_movie('henry')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

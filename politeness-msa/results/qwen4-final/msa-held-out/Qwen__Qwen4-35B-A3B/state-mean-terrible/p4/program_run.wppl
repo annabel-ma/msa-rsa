@@ -1,0 +1,94 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // Jake's true feeling about Kevin's recital performance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var jakes_true_feeling = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Jake had a dispositional tendency to be mean in this interaction.
+    var wanted_to_be_mean = mem(function(person) {
+        return flip(0.3)
+    })
+
+    // Jake's choice of utterance given his true feeling and whether he wanted to be mean.
+    // When not mean, utterances center around his true feeling using literal_meaning.
+    // When mean, the distribution shifts toward more negative utterances.
+    var jakes_speech = function(hearts) {
+        return Infer({method: 'enumerate', model: function() {
+            var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+            // If mean, evaluate words against a shifted-down hearts value to exaggerate negativity
+            var effective_hearts = wanted_to_be_mean('jake') ? Math.max(hearts - 2, 1) : hearts
+
+            // Compute unnormalized probabilities using literal_meaning for each word
+            var probs = mapIndexed(function(i, u) {
+                return literal_meaning({word: u, hearts: effective_hearts}) + 0.01
+            }, utterances)
+
+            // Normalize probabilities
+            var total = sum(probs)
+            var normalized_probs = map(function(p) { return p / total }, probs)
+
+            return categorical({vs: utterances, ps: normalized_probs})
+        }})
+    }
+
+    // CONDITIONS
+    // Jake wanted to be mean.
+    condition(wanted_to_be_mean('jake'))
+    // "Your recital performance was terrible," Jake said to Kevin.
+    observe(jakes_speech(jakes_true_feeling('jake')), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's recital performance?
+    return {
+        query1: jakes_true_feeling('jake')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

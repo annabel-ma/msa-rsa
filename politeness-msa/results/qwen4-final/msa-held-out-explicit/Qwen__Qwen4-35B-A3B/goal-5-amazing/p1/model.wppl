@@ -1,0 +1,129 @@
+<START_WEBPPL_MODEL>
+// Model: George's utterance about Henry's cookie, using a pragmatic speaker model
+// with honesty, niceness, and meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words George could use to describe the cookie.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // George's feeling about the cookie on a 1-5 heart scale.
+    // Prior: roughly uniform over the five levels.
+    var hearts = mem(function(person) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Goal weights: how much each goal (honest, nice, mean) matters to this person
+    // in this situation. Drawn from a Dirichlet-like distribution over three components.
+    // Each weight is between 0 and 1, representing the strength of that goal.
+    var goal_weights = mem(function(person) {
+        var honest_weight = beta(3, 2)  // prior favoring some honesty
+        var nice_weight = beta(2, 3)    // prior favoring less niceness
+        var mean_weight = beta(1, 4)    // prior strongly against meanness
+        return {honest: honest_weight, nice: nice_weight, mean: mean_weight}
+    })
+
+    // Noise/temperature parameter controlling how deterministically George follows his goals.
+    // Higher values = more noise in word choice.
+    var temperature = 0.5
+
+    // George's utterance distribution given his hearts and goal weights.
+    // For each candidate word, compute a utility combining:
+    //   - Honesty: literal_meaning of the word for the actual hearts level
+    //   - Niceness: how positive the word is (prefers positive words regardless of truth)
+    //   - Meanness: how negative the word is (prefers negative words)
+    // Then apply softmax with temperature.
+    var said = cache(function(person) {
+        var h = hearts(person)
+        var weights = goal_weights(person)
+
+        // Compute utilities for each word
+        var utilities = map(function(word) {
+            // How well does this word literally match the true feeling? (0 to 1)
+            var honesty_score = literal_meaning({word: word, hearts: h})
+
+            // Niceness score: how positive is this word? (higher = more positive)
+            // We map words to their valence position: terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1.0
+            var word_valence = {terrible: 0, bad: 0.25, okay: 0.5, good: 0.75, amazing: 1.0}
+            var niceness_score = word_valence[word]
+
+            // Meanness score: how negative is this word? (higher = more negative)
+            var meanness_score = 1 - niceness_score
+
+            // Combined utility weighted by goal strengths
+            return weights.honest * honesty_score +
+                   weights.nice * niceness_score +
+                   weights.mean * meanness_score
+        }, words)
+
+        // Softmax over utilities with temperature
+        return categoricalFromSamples(map(function(u) {
+            return sample('word', exponential(1))
+        }, utilities), words)
+    })
+
+    // Actually, let me implement said properly as an Infer-based distribution
+    // so we can use observe() on it. Let me redo this.
+
+    // Redefine said as a proper distribution
+    var said_dist = cache(function(person) {
+        var h = hearts(person)
+        var weights = goal_weights(person)
+
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+
+            // How well does this word literally match the true feeling? (0 to 1)
+            var honesty_score = literal_meaning({word: word, hearts: h})
+
+            // Word valence mapping
+            var word_valence = {terrible: 0, bad: 0.25, okay: 0.5, good: 0.75, amazing: 1.0}
+            var niceness_score = word_valence[word]
+            var meanness_score = 1 - niceness_score
+
+            // Combined utility weighted by goal strengths
+            var utility = weights.honest * honesty_score +
+                          weights.nice * niceness_score +
+                          weights.mean * meanness_score
+
+            // Apply temperature-scaled factor
+            factor(utility / temperature)
+
+            return word
+        }})
+    })
+
+    // The goal function returns which single goal is dominant for this person/situation.
+    // This represents "what was George's primary goal?"
+    var goal = mem(function(person) {
+        var weights = goal_weights(person)
+        // Return the goal with the highest weight
+        var goals = ['honest', 'nice', 'mean']
+        var wts = [weights.honest, weights.nice, weights.mean]
+        return argMax(function(i) { return i; }, wts) === 0 ? 'honest' :
+               argMax(function(i) { return i; }, wts) === 1 ? 'nice' : 'mean'
+    })
+
+    // CONDITIONS
+    // George actually felt that Henry's cookie deserved 5 out of 5 hearts.
+    condition(hearts('george') == 5)
+    // "Your cookie was amazing," George said to Henry.
+    observe(said_dist('george'), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what George said, how likely do you think it is that George's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what George said, how likely do you think it is that George's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what George said, how likely do you think it is that George's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal('george') == 'honest',
+        query2: goal('george') == 'nice',
+        query3: goal('george') == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

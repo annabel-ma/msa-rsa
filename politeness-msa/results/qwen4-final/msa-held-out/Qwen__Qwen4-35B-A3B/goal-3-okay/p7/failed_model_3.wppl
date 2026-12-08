@@ -1,0 +1,92 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpdyyri99b.wppl:99
+
+ 98|     // "Your app was okay," James said to Kyle.
+ 99|     observe(james_said_to_kyle({speaker: 'james', listener: 'kyle'}), "okay")
+     ----^
+100|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // James's intrinsic feeling about the app: 1 heart (worst) to 5 hearts (best).
+    // Kyle had no idea what people thought, so we use a uniform prior over heart ratings.
+    var james_hearts = mem(function({speaker}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior distribution over communicative goals.
+    // People are generally more likely to be honest or nice than mean.
+    var goalPrior = function() {
+        return categorical({
+            ps: [0.6, 0.3, 0.1],
+            vs: ["honest", "nice", "mean"]
+        })
+    }
+
+    // James's communicative goal for this utterance.
+    var james_goal = mem(function({speaker}) {
+        return goalPrior()
+    })
+
+    // Maps (hearts, goal) to a distribution over words {terrible, bad, okay, good, amazing}.
+    // Uses literal_meaning to compute how well each word matches the true feeling,
+    // then adjusts the match based on the speaker's goal:
+    //   - Honest: uses the literal meaning directly (minimal distortion).
+    //   - Nice: shifts toward positive words (upward distortion).
+    //   - Mean: shifts toward negative words (downward distortion).
+    var wordFromHeartsAndGoal = function({hearts, goal}) {
+        var words = ["terrible", "bad", "okay", "good", "amazing"]
+        var rawScores = mapIndexed(function(i, word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+            var wordHeartLevel = i + 1
+            var shift = goal == "nice" ? wordHeartLevel - hearts :
+                        goal == "mean" ? hearts - wordHeartLevel : 0
+            var base = goal == "honest" ? Math.pow(lm, 8) + 0.001 :
+                                     Math.pow(lm, 3) * Math.exp(0.5 * shift)
+            return base
+        }, words)
+        // Normalize scores to ensure they form a valid probability distribution
+        var totalScore = sum(rawScores)
+        var normalizedScores = map(function(s) { return s / totalScore }, rawScores)
+        return categorical({ps: normalizedScores, vs: words})
+    }
+
+    // Returns a distribution over what the speaker would say to the listener,
+    // marginalizing over the speaker's goal given their true feeling.
+    var james_said_to_kyle = function({speaker, listener}) {
+        var hearts = james_hearts({speaker: speaker})
+        var goal = james_goal({speaker: speaker})
+        return wordFromHeartsAndGoal({hearts: hearts, goal: goal})
+    }
+
+    // CONDITIONS
+    // James actually felt that Kyle's app deserved 3 out of 5 hearts.
+    condition(james_hearts({speaker: 'james'}) == 3)
+    // "Your app was okay," James said to Kyle.
+    observe(james_said_to_kyle({speaker: 'james', listener: 'kyle'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: james_goal({speaker: 'james'}) == "honest",
+        query2: james_goal({speaker: 'james'}) == "nice",
+        query3: james_goal({speaker: 'james'}) == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

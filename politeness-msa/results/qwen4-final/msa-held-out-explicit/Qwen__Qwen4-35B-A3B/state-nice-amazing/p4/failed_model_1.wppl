@@ -1,0 +1,94 @@
+/* ERROR:
+dist { params: { mu: 0, sigma: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA framework with honesty/niceness/meanness goals
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Maps each word to its corresponding heart level (1=worst to 5=best)
+var wordToHearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+// Prior over how someone actually felt about something (1 to 5 hearts)
+var actualFeelingPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Goal weights for honesty, niceness, and meanness.
+// These vary from person to person and situation to situation.
+// Returns [honesty_weight, niceness_weight, meanness_weight] summing to 1.
+var goalWeights = function() {
+  var raw = map(function(x) {return Math.max(gaussian(0, 1), 0.01)}, [0, 1, 2])
+  var total = sum(raw)
+  return map(function(x) {return x / total}, raw)
+}
+
+// Whether a person prioritized being nice (niceness weight is highest among their goals)
+var wanted_to_be_nice = cache(function(person) {
+  return Infer({method: 'enumerate', model: function() {
+    var w = goalWeights()
+    factor(Math.exp(w[1] - max(function(x){return x}, w)))
+    return true
+  }}).score(true) > -Infinity
+})
+
+// How much saying a word would make the listener feel good (niceness utility).
+// Higher when the word is more positive than the speaker's true feeling.
+var nicenessUtility = function(word, hearts) {
+  return Math.max(0, wordToHearts[word] - hearts) / 4
+}
+
+// How much saying a word would make the listener feel bad (meanness utility).
+// Higher when the word is less positive than the speaker's true feeling.
+var meannessUtility = function(word, hearts) {
+  return Math.max(0, hearts - wordToHearts[word]) / 4
+}
+
+// A speaker's utterance model: chooses a word balancing honesty, niceness, and meanness.
+// Uses literal_meaning for the honesty component of utility.
+var said = cache(function({speaker, hearts, words}) {
+  return Infer({method: 'enumerate', model: function() {
+    var w = goalWeights()
+    var utilities = map(function(word) {
+      var honesty = literal_meaning({word: word, hearts: hearts})
+      var niceness = nicenessUtility(word, hearts)
+      var meanness = meannessUtility(word, hearts)
+      return w[0] * honesty + w[1] * niceness + w[2] * meanness
+    }, words)
+    // Convert utilities to probabilities via softmax
+    var maxU = max(function(x){return x}, utilities)
+    var ps = map(function(u) {return Math.exp(u - maxU)}, utilities)
+    var utt = categorical({vs: words, ps: ps})
+    factor(Math.exp(maxU))
+    return utt
+  }})
+})
+
+var model = function() {
+  // Draw Molly's actual feeling (1 to 5 hearts)
+  var molly_hearts = actualFeelingPrior()
+
+  // CONDITIONS
+  // Molly wanted to be nice.
+  condition(wanted_to_be_nice('molly'))
+
+  // "Your review was amazing," Molly said to Kara.
+  observe(said({speaker: 'molly', hearts: molly_hearts, words: 'amazing'}), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Molly actually felt about Kara's review?
+  return {
+    query1: molly_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

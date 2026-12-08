@@ -1,0 +1,99 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpy6n5oyz6.wppl:106
+
+105|     // "Your presentation was terrible," Jenny said to Karen.
+106|     observe(jenny_utterance({hearts: jenny_hearts('jenny'), honesty: jenny_honesty(), niceness: jenny_niceness(), meanness: jenny_meanness()}), "terrible")
+     ----^
+107|
+*/
+<START_WEBPPL_MODEL>
+// Model: Jenny's communicative goals when describing Karen's presentation
+
+var model = function() {
+    // Jenny's actual feeling about the presentation (1-5 hearts scale)
+    var jenny_hearts = mem(function(who) {
+        return categorical({ps: [0.1, 0.15, 0.25, 0.3, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Jenny's goal weights: how much she cares about being honest, nice, or mean (each 0 to 1)
+    var jenny_honesty = mem(function() {
+        return beta(2, 2)
+    })
+
+    var jenny_niceness = mem(function() {
+        return beta(2, 2)
+    })
+
+    var jenny_meanness = mem(function() {
+        return beta(2, 2)
+    })
+
+    // The set of possible utterances Jenny could use
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Jenny picks an utterance based on her goals and true feeling.
+    // For each candidate word, compute a utility that is the weighted sum of:
+    //   - honesty: how well the word literally matches her true feeling
+    //   - niceness: how positive the word sounds (literal_meaning with 5 hearts)
+    //   - meanness: how negative the word sounds (1 - literal_meaning with 1 heart)
+    // She then samples from a softmax over these utilities.
+    var jenny_utterance = mem(function({hearts, honesty, niceness, meanness}) {
+        var utilities = map(function(word) {
+            // How accurately does this word describe her true feeling? (honesty goal)
+            var honest_score = literal_meaning({word: word, hearts: hearts})
+
+            // How positive does this word sound? (niceness goal)
+            // A very positive word scores high when evaluated at 5 hearts
+            var nice_score = literal_meaning({word: word, hearts: 5})
+
+            // How negative does this word sound? (meanness goal)
+            // A very negative word scores low at 5 hearts but we want "how mean does it feel"
+            // so we use 1 minus the score at 1 heart (a terrible-sounding word has low meaning at 1 heart... 
+            // actually let's think: literal_meaning({word:'terrible', hearts:1}) should be high ~1,
+            // and literal_meaning({word:'amazing', hearts:1}) should be low ~0.
+            // So meanness score = literal_meaning({word: word, hearts: 1}) captures how negatively the word sounds.
+            var mean_score = literal_meaning({word: word, hearts: 1})
+
+            return honesty * honest_score + niceness * nice_score + meanness * mean_score
+        }, utterances)
+
+        // Softmax selection with temperature parameter
+        var temperature = 0.3
+        var max_utility = max(function(x){return x}, utilities)
+        var log_probs = map(function(u) { return (u - max_utility) / temperature }, utilities)
+        var probs = map(function(lp) { return Math.exp(lp) }, log_probs)
+        var prob_sum = sum(probs)
+        var normalized_probs = map(function(p) { return p / prob_sum }, probs)
+
+        return categorical({vs: utterances, ps: normalized_probs})
+    })
+
+    // CONDITIONS
+    // Jenny actually felt that Karen's presentation deserved 4 out of 5 hearts.
+    condition(jenny_hearts('jenny') == 4)
+    // "Your presentation was terrible," Jenny said to Karen.
+    observe(jenny_utterance({hearts: jenny_hearts('jenny'), honesty: jenny_honesty(), niceness: jenny_niceness(), meanness: jenny_meanness()}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: jenny_honesty(),
+        query2: jenny_niceness(),
+        query3: jenny_meanness()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

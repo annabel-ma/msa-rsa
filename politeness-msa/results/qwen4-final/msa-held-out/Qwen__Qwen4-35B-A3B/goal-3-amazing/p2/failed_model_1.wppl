@@ -1,0 +1,85 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpb1o12jv8.wppl:91
+
+90|     // "Your dance was amazing," Barbara said to Stephanie.
+91|     observe(speaker_said(), "amazing")
+    ----^
+92|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Barbara's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Barbara's communicative goal prior. People are generally more likely to be nice or honest than mean.
+    var goalPrior = function() {
+        return categorical({
+            vs: ['honest', 'nice', 'mean'],
+            ps: [0.4, 0.4, 0.2]
+        })
+    }
+
+    // The set of possible utterances Barbara could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Barbara's goal and her true feeling, she selects an utterance.
+    // - Honest: picks the word that best matches her actual feeling.
+    // - Nice:   picks a word that is more positive than her actual feeling (shifts target up).
+    // - Mean:   picks a word that is more negative than her actual feeling (shifts target down).
+    var speaker_said = function() {
+        var my_hearts = hearts('barbara')
+        var my_goal = goalPrior()
+
+        // Determine the "target hearts" based on goal
+        var target_hearts = my_goal == 'honest' ? my_hearts :
+                            my_goal == 'nice' ? Math.min(my_hearts + 2, 5) :
+                            Math.max(my_hearts - 2, 1)
+
+        // Compute how well each word matches the target feeling using literal_meaning
+        var word_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: target_hearts})
+        }, utterances)
+
+        // Normalize scores into probabilities (add small epsilon to avoid zeros)
+        var epsilon = 0.01
+        var adjusted_scores = map(function(s) { return s + epsilon }, word_scores)
+        var total = sum(adjusted_scores)
+        var probs = map(function(s) { return s / total }, adjusted_scores)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's dance deserved 3 out of 5 hearts.
+    condition(hearts('barbara') == 3)
+    // "Your dance was amazing," Barbara said to Stephanie.
+    observe(speaker_said(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = goalPrior()
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

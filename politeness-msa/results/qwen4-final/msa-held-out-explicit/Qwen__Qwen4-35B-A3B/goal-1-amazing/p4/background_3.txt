@@ -1,0 +1,147 @@
+# score: 3.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Karen) has observed a performance and must communicate her evaluation to the performer (Jenny). The underlying model involves several latent variables that interact causally.
+
+**Causal Structure:**
+
+1. **True feeling (hearts):** Karen's actual assessment of the solo is drawn from a scale of 1 to 5 hearts. This represents her genuine internal evaluation before any social considerations. In this case, it is conditioned to be 1 heart (the worst).
+
+2. **Speaker goals:** Before choosing words, Karen has internal goals that differ by person and situation. These goals are modeled as three competing motivations: being honest (conveying the truth), being nice (making Jenny feel good), and being mean (making Jenny feel bad). Each goal has an associated weight or strength that varies across people and situations. The dominant goal influences word choice.
+
+3. **Word selection:** Given the true feeling (hearts) and the active goals, Karen selects one of five possible utterances: "terrible," "bad," "okay," "good," or "amazing." A pragmatic speaker chooses an utterance by balancing how accurately it reflects the true feeling (honesty) against how much it makes the hearer feel good or bad (niceness/meanness). The `literal_meaning` function maps each word-heart combination to a probability indicating how well that word describes that level of feeling. For example, "amazing" with 1 heart would have a very low literal meaning score, while "terrible" with 1 heart would have a high literal meaning score.
+
+The speaker's utility for saying a particular word combines:
+- Honesty component: how well the word literally matches the true feeling (via `literal_meaning`)
+- Niceness component: how positive the word makes the hearer feel relative to the truth
+- Meanness component: how negative the word makes the hearer feel relative to the truth
+
+The speaker chooses the word that maximizes expected utility given these weighted goals.
+
+4. **Listener inference:** Jenny (or an outside observer) hears the utterance and reasons backward about what Karen must have been thinking. Since saying "amazing" when the solo deserved only 1 heart is extremely unlikely under honesty, the listener infers that non-honest goals must have dominated. The listener marginalizes over possible goal configurations to determine which goals were most likely active.
+
+**Key relationships:**
+- Hearts → Word choice (true feeling influences what words are appropriate)
+- Goals → Word choice (goals modulate how heavily honesty vs. niceness vs. meanness weighs in selection)
+- Hearts + Goals jointly determine the utterance distribution
+- Observing the utterance allows inference about which goals were dominant
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- goalWeights
+- literalMeanings
+- speakerUtility
+  - depends on: literalMeanings, goalWeights
+- speaker
+  - depends on: heartsPrior, speakerUtility
+- karen_hearts
+  - depends on: heartsPrior
+- karen_goal
+  - depends on: goalWeights
+- karen_said
+  - depends on: heartsPrior, speakerUtility
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: prior over hearts (1-5), uniform
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+};
+
+// Helper: goal weights drawn from Dirichlet-like distribution over {honest, nice, mean}
+// Returns a categorical choice of dominant goal
+var goalWeights = function() {
+  // Each goal has some probability of being dominant
+  // Prior: roughly equal chance for each
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+};
+
+// Helper: get the literal meaning of a word for a given number of hearts
+// Uses the provided literal_meaning function
+var literalMeanings = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+};
+
+// Helper: compute the utility of saying a particular word given hearts and goal
+var speakerUtility = function(word, hearts, goal) {
+  var lm = literalMeanings(word, hearts);
+  if (goal === 'honest') {
+    // Utility is just how accurate the word is
+    return lm;
+  } else if (goal === 'nice') {
+    // Utility is how positive the word makes things feel
+    // Saying something better than reality is nice
+    // Map: if word's typical hearts > actual hearts, that's nice
+    // We approximate niceness by how positively the word lands regardless of truth
+    var wordValence = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1.0};
+    return wordValence[word];
+  } else { // mean
+    // Utility is how negatively the word makes things feel
+    var wordValence = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1.0};
+    return 1 - wordValence[word];
+  }
+};
+
+// Helper: the speaker model - chooses a word given hearts and goal
+var speaker = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var utilities = map(function(w) { return speakerUtility(w, hearts, goal); }, words);
+  // Use softmax-style selection: sample proportional to utility
+  // Add small epsilon to avoid zero probabilities
+  var eps = 0.01;
+  var probs = map(function(u) { return u + eps; }, utilities);
+  var total = sum(probs);
+  var normProbs = map(function(p) { return p / total; }, probs);
+  return categorical(normProbs, words);
+};
+
+// Function to get Karen's hearts (for conditioning)
+var karen_hearts = function(name) {
+  return mem('karen_hearts');
+};
+
+// Function to get Karen's goal (for querying)
+var karen_goal = function(name) {
+  return mem('karen_goal');
+};
+
+// Function to get what Karen said (for observing)
+var karen_said = function(args) {
+  return mem('karen_said');
+};
+
+var model = function() {
+  // Draw Karen's true feeling
+  var hearts = heartsPrior();
+  mem('karen_hearts', hearts);
+  
+  // Draw Karen's dominant goal
+  var goal = goalWeights();
+  mem('karen_goal', goal);
+  
+  // Determine what Karen says based on hearts and goal
+  var utterance = speaker(hearts, goal);
+  mem('karen_said', utterance);
+  
+  return {hearts: hearts, goal: goal, utterance: utterance};
+};
+
+// CONDITIONS
+// Karen actually felt that Jenny's solo deserved 1 out of 5 hearts.
+condition(karen_hearts('karen') == 1);
+
+// "Your solo was amazing," Karen said to Jenny.
+observe(karen_said({speaker: 'karen', hearer: 'jenny'}), "amazing");
+
+// QUERIES
+// Query 1: Based on what Karen said, how likely do you think it is that Karen's goal was to be honest?
+karen_goal('karen') == 'honest';
+
+// Query 2: Based on what Karen said, how likely do you think it is that Karen's goal was to be nice?
+karen_goal('karen') == 'nice';
+
+// Query 3: Based on what Karen said, how likely do you think it is that Karen's goal was to be mean?
+karen_goal('karen') == 'mean';
+```
+<END_SCRATCHPAD>

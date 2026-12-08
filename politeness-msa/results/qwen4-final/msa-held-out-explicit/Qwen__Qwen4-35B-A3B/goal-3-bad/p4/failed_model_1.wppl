@@ -1,0 +1,122 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpiylx88j5.wppl:128
+
+127|     // "Your painting was bad," Wendy said to Emma.
+128|     observe(wendy_said(), "bad")
+     ----^
+129|
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act framework for modeling feedback utterances.
+
+// Helper: the set of words Wendy could use
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Mapping words to their inherent "niceness" (0 = very mean, 1 = very nice)
+var word_niceness = function(word) {
+    var map = {
+        'terrible': 0.0,
+        'bad': 0.25,
+        'okay': 0.5,
+        'good': 0.75,
+        'amazing': 1.0
+    }
+    return map[word]
+}
+
+// Calculate the total utility of saying a specific word given hearts and goals
+var word_utility = function(word, hearts, goals) {
+    // Honesty component: how literally true is the word for these hearts?
+    var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+    // Niceness component: how nice is the word?
+    var niceness_score = word_niceness(word)
+
+    // Meanness component: inverse of niceness
+    var meanness_score = 1 - niceness_score
+
+    // Total utility is the weighted sum of goal-aligned scores
+    return (goals.honest * honesty_score) +
+           (goals.nice * niceness_score) +
+           (goals.mean * meanness_score)
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // How many hearts (1-5) Wendy actually felt the painting deserved.
+    var actual_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: continuous values in [0, 1] representing how much each goal matters.
+    var goal_weights = mem(function() {
+        return {
+            honest: beta(2, 2),
+            nice:   beta(2, 2),
+            mean:   beta(2, 2)
+        }
+    })
+
+    // Softmax helper: convert utilities to proper probabilities
+    var softmax = function(utilities) {
+        var maxU = Math.max.apply(null, utilities)
+        var exps = map(function(u) { return Math.exp(u - maxU) }, utilities)
+        var total = sum(exps)
+        return map(function(e) { return e / total }, exps)
+    }
+
+    // The distribution over what Wendy says, given her feelings and goals.
+    var wendy_said = function() {
+        var hearts = actual_hearts('wendy')
+        var goals = goal_weights()
+
+        var utilities = map(function(w) {
+            return word_utility(w, hearts, goals)
+        }, words)
+
+        // Softmax with temperature controlling randomness
+        var temperature = 0.5
+        var scaled_utilities = map(function(u) { return u / temperature }, utilities)
+
+        var probs = softmax(scaled_utilities)
+
+        return categorical({vs: words, ps: probs})
+    }
+
+    // Query helper: retrieve a single goal weight by name.
+    var goal_weight = function({goal}) {
+        return goal_weights()[goal]
+    }
+
+    // CONDITIONS
+    // Wendy actually felt that Emma's painting deserved 3 out of 5 hearts.
+    condition(actual_hearts('wendy') == 3)
+
+    // "Your painting was bad," Wendy said to Emma.
+    observe(wendy_said(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal_weight({goal: 'honest'}),
+        query2: goal_weight({goal: 'nice'}),
+        query3: goal_weight({goal: 'mean'})
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

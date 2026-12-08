@@ -1,0 +1,148 @@
+# score: 2.0
+<START_SCRATCHPAD>
+Jake wrote a poem and asked Kevin what he thought of it. Kevin had read the poem and formed a genuine feeling about it, rated on a hearts scale from 1 (worst) to 5 (best). Kevin's true feeling is 2 hearts in this case.
+
+Kevin then needs to choose a word to communicate his assessment to Jake. The available words are: terrible, bad, okay, good, amazing. Each word maps most naturally to a particular heart level — "terrible" fits best with 1 heart, "bad" with 2 hearts, "okay" with 3 hearts, "good" with 4 hearts, and "amazing" with 5 hearts. However, speakers don't always pick the perfectly matching word; they balance multiple goals that vary by person and situation.
+
+Three goals influence Kevin's word choice:
+- Honesty: the desire to accurately convey how good or bad the work truly was. When honesty is high, Kevin is more likely to pick the word that best matches his actual feeling.
+- Niceness: the desire to make Jake feel good about his work. When niceness is high, Kevin is more likely to upgrade the word to something more positive than his true feeling warrants.
+- Meanness: the desire to make Jake feel bad. When meanness is high, Kevin is more likely to downgrade the word to something more negative than his true feeling warrants.
+
+Each goal has an intensity drawn independently for this situation, varying from person to person and context to context. Kevin combines these goals to select one of the five words. The selection process weighs how well each candidate word serves each goal given Kevin's true feeling.
+
+We observe that Kevin said "bad." From this observation, we want to reason backward about which goals were most likely driving Kevin's choice. If Kevin's true feeling was 2 hearts and he said "bad," that word actually matches his feeling quite well, so it's consistent with high honesty. But it could also be consistent with other combinations of goals depending on the interplay.
+
+The model uses the literal_meaning function to determine how well each word describes a feeling at a given heart level. For each candidate word, we compute a utility score that reflects how much it serves honesty (matching the true feeling), niceness (being more positive than warranted), and meanness (being more negative than warranted), weighted by the respective goal intensities. Kevin then samples from a softmax over these utilities to pick his word.
+
+Given the evidence that Kevin felt 2 hearts and said "bad," we infer the posterior distribution over the three goal intensities.
+
+Key causal structure:
+- Kevin's true feeling (observed as 2 hearts) → influences word choice through all three goals
+- Goal intensities (honesty, niceness, meanness) → influence word choice
+- Word choice → observed as "bad"
+- Queries ask about the posterior over each goal intensity given the observations
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- honestGoal
+- niceGoal
+- meanGoal
+- kevinFeeling
+- wordForFeeling
+- speaker
+  - depends on: honestGoal, niceGoal, meanGoal, kevinFeeling, wordForFeeling
+- feeling
+  - depends on: kevinFeeling
+- utterance
+  - depends on: speaker
+</CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// CONDITIONS
+Kevin actually felt that Jake's poem deserved 2 out of 5 hearts.
+  condition(kevinFeeling() == 2)
+"Your poem was bad," Kevin said to Jake.
+  observe(speaker(), "bad")
+
+// QUERIES
+Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  honestGoal()
+Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  niceGoal()
+Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  meanGoal()
+</START_LANGUAGE_TO_WEBPPL_CODE>
+
+Now let me write the full WebPPL model:
+
+```javascript
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartLevels = [1, 2, 3, 4, 5];
+
+// Helper: map each word to its "ideal" heart level index (0-based)
+// terrible=1, bad=2, okay=3, good=4, amazing=5
+var wordIdealHeart = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var model = function() {
+  // Kevin's true feeling: conditioned externally to 2 hearts
+  var feeling = mem(function() {
+    return categorical([1/5, 1/5, 1/5, 1/5, 1/5], heartLevels);
+  });
+
+  // Goal intensities: each drawn from a Beta-like distribution on [0,1]
+  // Using discretized uniform-ish distributions
+  var honest = mem(function() {
+    return beta(2, 2);
+  });
+
+  var nice = mem(function() {
+    return beta(2, 2);
+  });
+
+  var mean = mem(function() {
+    return beta(2, 2);
+  });
+
+  // Speaker chooses a word based on goals and feeling
+  var said = memoize(function() {
+    var f = feeling();
+    var h = honest();
+    var n = nice();
+    var m = mean();
+
+    // Compute utility for each word
+    var utilities = map(function(word) {
+      var idealHeart = wordIdealHeart[word];
+      // How literally accurate is this word for the true feeling?
+      var accuracy = literal_meaning({word: word, hearts: f});
+      
+      // How much does this word serve honesty? (high accuracy = good for honesty)
+      var honestyUtility = h * accuracy;
+      
+      // How much does this word serve niceness? 
+      // A word is "nice" if it's more positive than the true feeling
+      // Measure: how much higher the word's ideal heart is compared to true feeling
+      var nicenessDelta = Math.max(0, (idealHeart - f) / 4.0);
+      var nicenessUtility = n * nicenessDelta;
+      
+      // How much does this word serve meanness?
+      // A word is "mean" if it's more negative than the true feeling
+      var meannessDelta = Math.max(0, (f - idealHeart) / 4.0);
+      var meannessUtility = m * meannessDelta;
+      
+      return honestyUtility + nicenessUtility + meannessUtility;
+    }, words);
+
+    // Softmax over utilities
+    var maxUtil = max(function(w) { return w; }, utilities);
+    var expUtilities = map(function(u) { return Math.exp(u - maxUtil); }, utilities);
+    var totalExp = sum(expUtilities);
+    var probs = map(function(e) { return e / totalExp; }, expUtilities);
+
+    return categorical(probs, words);
+  })();
+
+  // Return values for queries
+  return {
+    honestGoal: honest,
+    niceGoal: nice,
+    meanGoal: mean
+  };
+};
+
+var inference = Infer({method: 'importance', samples: 5000, model: model});
+
+// Query results
+console.log('Honest goal:', mean(map(function(s) { return s.honestGoal(); }, inference.samples())));
+console.log('Nice goal:', mean(map(function(s) { return s.niceGoal(); }, inference.samples())));
+console.log('Mean goal:', mean(map(function(s) { return s.meanGoal(); }, inference.samples())));
+```
+<END_SCRATCHPAD>

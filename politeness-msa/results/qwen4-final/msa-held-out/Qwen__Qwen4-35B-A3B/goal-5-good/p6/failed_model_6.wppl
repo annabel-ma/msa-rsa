@@ -1,0 +1,90 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmplp9aoc6_.wppl:96
+
+95|   // "Your presentation was good," Heather said to Grace.
+96|   observe(speaker_said({speaker: 'heather', hearts: 5}), "good")
+    --^
+97|
+*/
+<START_WEBPPL_MODEL>
+// Heather's true feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+var heathers_hearts = function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Heather's communicative goal: honest, nice, or mean. Drawn independently of her true feelings.
+var heathers_goal = function(who) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+}
+
+// Given Heather's true hearts and her goal, she picks a word to describe the presentation.
+// The available words are "terrible", "bad", "okay", "good", "amazing".
+// literal_meaning maps each word to how well it describes a given heart level (0 to 1).
+var speaker_said = function({speaker, hearts}) {
+  var goal = heathers_goal(speaker)
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Compute the effective hearts based on the goal.
+  // For honest: use actual hearts directly.
+  // For nice: inflate by ~1 level (say something more positive than truth warrants).
+  // For mean: deflate by ~1 level (say something more negative than truth warrants).
+  var effective_hearts = goal === 'honest' ? hearts :
+                         goal === 'nice' ? Math.min(hearts + 1, 5) :
+                                           Math.max(hearts - 1, 1)
+
+  // Use literal_meaning to get scores for each word given the effective hearts.
+  // Raise to a high power to sharpen the distribution around the best-matching word,
+  // while still allowing some probability on adjacent words (noise/variability).
+  var temperature = 6
+  var raw_scores = map(function(word) {
+    var base_score = literal_meaning({word: word, hearts: effective_hearts})
+    return Math.pow(base_score + 0.001, temperature)
+  }, words)
+
+  // Normalize scores into a probability distribution over words.
+  var total = sum(raw_scores)
+  var probs = map(function(s) { return s / total }, raw_scores)
+
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Memoize so that repeated calls within one sample return the same value.
+  var heathers_hearts_memo = mem(function(who) {
+    return heathers_hearts(who)
+  })
+
+  var heathers_goal_memo = mem(function(who) {
+    return heathers_goal(who)
+  })
+
+  // CONDITIONS
+  // Heather actually felt that Grace's presentation deserved 5 out of 5 hearts.
+  condition(heathers_hearts_memo('heather') == 5)
+  // "Your presentation was good," Heather said to Grace.
+  observe(speaker_said({speaker: 'heather', hearts: 5}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: heathers_goal_memo('heather') == "honest",
+    query2: heathers_goal_memo('heather') == "nice",
+    query3: heathers_goal_memo('heather') == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

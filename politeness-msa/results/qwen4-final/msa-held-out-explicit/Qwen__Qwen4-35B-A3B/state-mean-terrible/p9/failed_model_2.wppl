@@ -1,0 +1,108 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 117: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4119,
+  lineNumber: 117,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// Barbara's actual feeling about the review (1-5 hearts)
+var statePrior = function() {
+  // Uniform prior over heart levels 1 through 5
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Barbara's communicative goals: honesty, niceness, and meanness
+// Each drawn from a discrete set of possible strength levels
+var goals = function() {
+  var goal_levels = [0.1, 0.3, 0.5, 0.7, 0.9]
+  return {
+    honesty: uniformDraw(goal_levels),
+    niceness: uniformDraw(goal_levels),
+    meanness: uniformDraw(goal_levels)
+  }
+}
+
+// Whether someone wanted to be mean: their meanness goal is high relative to other goals
+var wanted_to_be_mean = function(person, g) {
+  return g.meanness > g.honesty && g.meanness > g.niceness && g.meanness >= 0.7
+}
+
+// The set of possible utterances and their corresponding heart values
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_hearts = [1, 2, 3, 4, 5]
+
+// Utility that Barbara gets from saying a given utterance, depending on her true feeling and goals
+// Higher utility = more likely to be chosen
+var utterance_utility = function(state, utt, g) {
+  // How literally accurate this word is for her true feeling (honesty component)
+  var honesty_utility = literal_meaning({word: utt, hearts: state})
+  // Niceness: how positive the word makes things seem (higher heart word = nicer)
+  var niceness_utility = utterance_hearts[utterances.indexOf(utt)] / 5
+  // Meanness: how negative the word makes things seem (lower heart word = meaner)
+  var meanness_utility = 1 - utterance_hearts[utterances.indexOf(utt)] / 5
+
+  // Weighted combination of goals
+  var total_goal_weight = g.honesty + g.niceness + g.meanness
+  return (g.honesty * honesty_utility + g.niceness * niceness_utility + g.meanness * meanness_utility) / total_goal_weight
+}
+
+// Pragmatic speaker model: Barbara chooses an utterance based on her state and goals
+// Returns a distribution over utterances
+var said = function(speaker_name, listener_name) {
+  return Infer({method: 'enumerate', model: function() {
+    var state = mem(statePrior)
+    var g = mem(goals)
+    condition(wanted_to_be_mean(speaker_name, g))
+    // Choose utterance with probability proportional to exp(alpha * utility)
+    var alphas = map(function(utt) {
+      return Math.exp(5 * utterance_utility(state, utt, g))
+    }, utterances)
+    categorical({vs: utterances, ps: alphas})
+  }})
+}
+
+var model = function() {
+  var state = mem(statePrior)
+  var g = mem(goals)
+
+  // CONDITIONS
+  // Barbara wanted to be mean.
+  condition(wanted_to_be_mean('barbara', g))
+  // "Your review was terrible," Barbara said to Stephanie.
+  observe(said('barbara', 'stephanie'), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Barbara actually felt about Stephanie's review?
+  return {
+    query1: state
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+
+Key fixes:
+1. **Replaced `beta(2, 2)`** with `uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9])` — beta is not available in WebPPL; discrete draws are valid and keep the nested enumeration tractable.
+2. **Fixed `wanted_to_be_mean`** to accept goals as a parameter instead of drawing its own independent goals (which would have been inconsistent with the model's goals).
+3. **Used `mem()` consistently** so that `state` and `goals` are shared between the main model and the nested `said` inference, ensuring coherent reasoning about what Barbara would say given her actual feelings and goals.
+<END_WEBPPL_MODEL>

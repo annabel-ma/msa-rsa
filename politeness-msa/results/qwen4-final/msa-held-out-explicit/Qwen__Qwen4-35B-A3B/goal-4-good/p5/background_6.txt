@@ -1,0 +1,179 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, Justine attended Kelly's piano recital and was asked for her opinion. We need to model how Justine's internal evaluation translates into an utterance through the lens of competing social goals.
+
+First, we establish the ground truth of Justine's feeling. The prompt explicitly states that Justine felt the performance deserved 4 out of 5 hearts. This is a fixed condition in our model.
+
+Next, we must model Justine's motivations. People speaking to others often balance three primary goals: being **honest** (reporting their true feeling), being **nice** (exaggerating or maintaining a positive vibe), and being **mean** (downplaying or criticizing). These goals are not mutually exclusive; Justine might value honesty highly but also want to be nice. We model these as independent weights (priorities) for Justine, drawn from a distribution (e.g., uniform between 0 and 1) representing how much she cares about each goal in this specific situation.
+
+Then, we map her actual feeling (4 hearts) to the available linguistic options: "terrible" (1 heart), "bad" (2 hearts), "okay" (3 hearts), "good" (4 hearts), and "amazing" (5 hearts). We use the `literal_meaning` helper function to determine how well each word describes the actual feeling of 4 hearts. For example, "good" should have a high literal meaning score (close to 1), while "terrible" would be very low.
+
+Finally, we model the speaker's choice. Justine chooses the word that maximizes the utility derived from her goals. 
+- If she prioritizes **honesty**, she chooses the word with the highest `literal_meaning` relative to her 4 hearts.
+- If she prioritizes **niceness**, she prefers words that imply a higher rating than the truth (flattery).
+- If she prioritizes **meanness**, she prefers words that imply a lower rating than the truth.
+The probability of her saying a specific word is determined by a softmax (or similar probabilistic choice) over these calculated utilities. We observe that she said "good". The listener (us) then infers the posterior probabilities of her goals (honest, nice, mean) given this observation.
+
+<START_CONCEPT_TRACE>
+- justine_hearts
+- justine_goals_prior
+- literal_meaning_scores
+- utility_of_word
+- justine_said
+- goal_posterior
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper to calculate the utility of saying a word given the goals and the true feeling.
+// Utility = (Honesty * LiteralMeaning) + (Niceness * FlatteryScore) - (Meanness * InsultScore)
+// Note: Niceness implies preferring words better than reality. Meanness implies preferring words worse than reality.
+var calculate_utility = function(word, true_hearts, goals) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var word_hearts_map = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+  
+  // How accurate is this word regarding the truth? (0 to 1)
+  var accuracy = literal_meaning({word: word, hearts: true_hearts});
+  
+  var word_valence = word_hearts_map[word];
+  var diff = word_valence - true_hearts;
+  
+  // Flattery: Word is better than truth (diff > 0)
+  // Normalized to roughly 0..1 range. Max diff is 4.
+  var flattery_score = Math.max(0, diff) / 4; 
+  
+  // Insult: Word is worse than truth (diff < 0)
+  var insult_score = Math.max(0, -diff) / 4;
+  
+  // Combine based on goals
+  // We assume the goals act as weights on these components.
+  var utility = (goals.honest * accuracy) + 
+                (goals.nice * flattery_score) - 
+                (goals.mean * insult_score);
+                
+  return utility;
+};
+
+var model = function() {
+  
+  // CONDITIONS
+  // Justine actually felt that Kelly's recital performance deserved 4 out of 5 hearts.
+  var justine_hearts = 4;
+  condition(justine_hearts == 4);
+
+  // Model Justine's Goals
+  // We sample her priorities for Honesty, Niceness, and Meanness.
+  // Using Uniform(0,1) to represent varying degrees of importance for each goal.
+  var goals = mem(function() {
+    return {
+      honest: flip(0.5) ? Uniform(0, 1) : 0, // Sometimes honesty isn't a factor at all
+      nice: flip(0.8) ? Uniform(0, 1) : 0,   // Niceness is common
+      mean: flip(0.2) ? Uniform(0, 1) : 0    // Meanness is rare
+    };
+  });
+
+  // Model the Utterance
+  // Justine chooses the word that maximizes her utility.
+  // We use a softmax-like approach where probability is proportional to exp(utility * temperature).
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  var utilities = map(function(w) {
+    return calculate_utility(w, justine_hearts, goals('honest') !== undefined ? goals : undefined); 
+    // Note: calling goals() inside map requires care if it wasn't memoized properly in scope, 
+    // but here we rely on the structure. Let's fix the access pattern for clarity:
+  }, words);
+  
+  // Re-implementing utility calculation loop safely with explicit variable access
+  var get_utilities = function() {
+     var g = goals();
+     return mapIndexed(function(i, w) {
+       return calculate_utility(w, justine_hearts, g);
+     }, words);
+  };
+
+  var utils = get_utilities();
+  
+  // Convert utilities to probabilities using Softmax
+  // Find max to stabilize exponentiation
+  var max_util = max(function(x){return x}, utils);
+  var exp_utils = map(function(u) { return Math.exp((u - max_util) * 10); }, utils); // Temperature 10
+  var sum_exp = sum(exp_utils);
+  var probs = map(function(e) { return e / sum_exp; }, exp_utils);
+  
+  var justine_said = categorical(probs, words);
+  
+  // Observation
+  // "Your recital performance was good," Justine said to Kelly.
+  observe(justine_said, "good");
+  
+  // QUERIES
+  
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest?
+  // We check if the 'honest' weight is significant (e.g., > 0.5) or simply report the distribution of the weight.
+  // Given the query asks for "likelihood", we can infer the probability that her honesty drive was the dominant factor 
+  // or simply return the sampled value of the honesty goal. 
+  // Interpreting "Likely... goal was to be honest" as "What is the probability distribution of her honesty priority?"
+  // However, usually in these Bayesian inference tasks, we look at the parameter values.
+  var goal_honest = Infer({method: 'importance', samples: 1000}, function() {
+     // We need to re-run the model logic to get the posterior of the parameters
+     // But since we are inside the main model block which is already being inferred by the caller,
+     // we just expose the variable.
+     return goals().honest;
+  });
+  
+  // Actually, standard WebPPL practice for "Query" sections in this format implies we just define the variables 
+  // we want to inspect. The environment handles the conditioning.
+  
+  // To answer "How likely is it that her goal was to be honest", we can treat the goal as a random variable.
+  // If the question implies a binary state (Did she prioritize honesty?), we might threshold it.
+  // But usually, it asks for the value of the parameter.
+  // Let's provide the distribution of the 'honest' parameter.
+  
+  return {
+    q1_goal_honest: goals().honest,
+    q2_goal_nice: goals().nice,
+    q3_goal_mean: goals().mean
+  };
+};
+
+// Inference to answer queries
+// Since the user wants specific probabilities/likelihoods, we might want to summarize the result.
+// For example, P(Honesty > Niceness AND Honesty > Meanness | Evidence).
+var results = Infer({method: 'rejection', samples: 5000}, model);
+
+var print_result = function(key) {
+  var vals = map(function(r) { return r[key]; }, results);
+  return mean(vals);
+};
+
+console.log("Q1 Mean Honesty Goal:", print_result('q1_goal_honest'));
+console.log("Q2 Mean Niceness Goal:", print_result('q2_goal_nice'));
+console.log("Q3 Mean Meanness Goal:", print_result('q3_goal_mean'));
+
+// Alternative interpretation of "How likely...": 
+// Perhaps the goals are categorical? "Her goal was X". 
+// If so, we'd define: var dominant_goal = argMax(...)
+// Given the phrasing "differs from person to person... depends on which goals mattered", continuous weights are appropriate.
+// But if forced to choose a single label for the "Goal", we could pick the max weight.
+```
+<END_SCRATCHPAD>

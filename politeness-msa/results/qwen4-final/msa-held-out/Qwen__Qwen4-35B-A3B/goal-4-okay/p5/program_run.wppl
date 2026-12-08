@@ -1,0 +1,118 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: RSA-style pragmatic speaker model for politeness/honesty in communication
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Ed could use to describe the dance
+    var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Ed's true feeling about the dance, measured in hearts (1 = worst, 5 = best)
+    var ed_hearts = mem(function(who) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Ed's prior over communicative goals before choosing what to say
+    var ed_goal_prior = mem(function(who) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+    })
+
+    // Given a goal and true feeling, how likely is each utterance?
+    // - honest: pick the word whose literal meaning best matches the true feeling
+    // - nice: bias toward words more positive than the true feeling warrants
+    // - mean: bias toward words more negative than the true feeling warrants
+    var speaker_said = function({speaker, feeling}) {
+        return Infer({method: 'enumerate', model: function() {
+            var goal = ed_goal_prior(speaker)
+            var hearts = ed_hearts(speaker)
+
+            // Compute how well each word describes the true feeling (0 to 1 scale)
+            var lm_scores = map(function(word) {
+                return literal_meaning({word: word, hearts: hearts})
+            }, utterance_options)
+
+            // Adjust scores based on communicative goal
+            var adjusted_scores = mapIndexed(function(i, score) {
+                if (goal == 'honest') {
+                    // Honest: report accurately, small noise around true match
+                    return Math.pow(score + 0.01, 2)
+                } else if (goal == 'nice') {
+                    // Nice: boost words that are more positive than the true feeling
+                    var positivity_bias = i / (utterance_options.length - 1)
+                    return Math.pow(score * 0.3 + positivity_bias * 0.7 + 0.01, 2)
+                } else {
+                    // Mean: boost words that are more negative than the true feeling
+                    var negativity_bias = 1 - i / (utterance_options.length - 1)
+                    return Math.pow(score * 0.3 + negativity_bias * 0.7 + 0.01, 2)
+                }
+            }, lm_scores)
+
+            var word = categorical({vs: utterance_options, ps: adjusted_scores})
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Ed actually felt that Peter's dance deserved 4 out of 5 hearts.
+    condition(ed_hearts('ed') == 4)
+    // "Your dance was okay," Ed said to Peter.
+    observe(speaker_said({speaker: 'ed', feeling: 'okay'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Ed said, how likely do you think it is that Ed's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ed said, how likely do you think it is that Ed's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ed said, how likely do you think it is that Ed's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var ed_goal = ed_goal_prior('ed')
+    return {
+        query1: ed_goal == "honest",
+        query2: ed_goal == "nice",
+        query3: ed_goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

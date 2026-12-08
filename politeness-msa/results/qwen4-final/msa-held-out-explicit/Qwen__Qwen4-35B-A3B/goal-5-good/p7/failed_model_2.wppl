@@ -1,0 +1,87 @@
+/* ERROR:
+Error: Parameter "alpha" should be of type "vector (0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmphskq05mr.wppl:51
+
+50| var kyles_goal_weights = mem(function() {
+51|   var w = dirichlet(1, 1, 1)
+    ----------^
+52|   return {honest: w[0], nice: w[1], mean: w[2]}
+*/
+<START_WEBPPL_MODEL>
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Kyle's actual feeling about the app, in hearts (1=worst to 5=best)
+var kyles_hearts = mem(function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Kyle's goal weights: how much each goal matters.
+// We use a Dirichlet distribution with alpha parameter for each component.
+var kyles_goal_weights = mem(function() {
+  var w = dirichlet(1, 1, 1)
+  return {honest: w[0], nice: w[1], mean: w[2]}
+})
+
+// Kyle's dominant goal is whichever goal weight is highest
+var kyles_goal = function() {
+  var weights = kyles_goal_weights()
+  return argMax(function(goal) { return weights[goal] }, ['honest', 'nice', 'mean'])
+}
+
+// Kyle's speech: chooses a word based on a mixture of three communication strategies,
+// weighted by their respective goal importance.
+//   Honest strategy: pick word proportional to literal_match(hearts, word)
+//   Nice strategy:   pick word proportional to literal_match(5, word) (always say best)
+//   Mean strategy:   pick word proportional to literal_match(1, word) (always say worst)
+var kyles_speech = function() {
+  var hearts = kyles_hearts()
+  var weights = kyles_goal_weights()
+  var total_weight = weights.honest + weights.nice + weights.mean
+
+  // Probability distributions for each strategy over the five words
+  var honest_probs = map(function(word) { return literal_meaning({word: word, hearts: hearts}) }, words)
+  var nice_probs   = map(function(word) { return literal_meaning({word: word, hearts: 5}) }, words)
+  var mean_probs   = map(function(word) { return literal_meaning({word: word, hearts: 1}) }, words)
+
+  // Mixture distribution: weighted combination of the three strategies
+  var mixture_probs = mapIndexed(function(i, word) {
+    return (weights.honest * honest_probs[i] +
+            weights.nice   * nice_probs[i]   +
+            weights.mean   * mean_probs[i]) / total_weight
+  }, words)
+
+  return categorical({vs: words, ps: mixture_probs})
+}
+
+var model = function() {
+  var hearts = kyles_hearts()
+  var goal = kyles_goal()
+
+  // CONDITIONS
+  // Kyle actually felt that James's app deserved 5 out of 5 hearts.
+  condition(kyles_hearts() == 5)
+  // "Your app was good," Kyle said to James.
+  observe(kyles_speech(), "good")
+
+  // QUERIES
+  // Query 1: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

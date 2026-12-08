@@ -1,0 +1,135 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpofm6rv6b.wppl:115
+
+114|             var hearts = karas_hearts({speaker: speaker})
+115|             observe(word_given_goal_and_hearts({goal: goal, speaker: speaker, hearts: hearts}), utterance)
+     ------------^
+116|             return goal
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+    // Kara's true feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+    var karas_hearts = mem(function({speaker}) {
+        return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Prior over goals: honest, nice, or mean.
+    var kara_goal_prior = function({speaker}) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    }
+
+    // The set of words Kara could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word literally describes a given number of hearts, using the empirical literal_meaning function.
+    var wordLiteralMeanings = function({hearts}) {
+        return map(function(word) {
+            return literal_meaning({word: word, hearts: hearts})
+        }, words)
+    }
+
+    // Given a goal and true hearts, compute the probability distribution over words.
+    // Under 'honest': pick the word that best matches her true feeling (use literal meanings as choice probabilities).
+    // Under 'nice': shift toward more positive words than warranted by her true feeling.
+    // Under 'mean': shift toward more negative words than warranted by her true feeling.
+    var word_given_goal_and_hearts = function({goal, speaker, hearts}) {
+        var baseMeanings = wordLiteralMeanings({hearts: hearts})
+
+        if (goal == 'honest') {
+            // Use literal meanings directly as the probability of saying each word.
+            // Normalize so they sum to 1.
+            var total = sum(baseMeanings) + 0.001
+            var probs = map(function(m) { return m / total }, baseMeanings)
+            return categorical({vs: words, ps: probs})
+        } else if (goal == 'nice') {
+            // Shift toward more positive words: boost the meaning scores for later words (more positive).
+            // We add a bonus that increases with word index (position in positivity order).
+            var shiftedMeanings = mapIndexed(function(i, m) {
+                // i=0 is terrible, i=4 is amazing. Add bonus proportional to position.
+                var bonus = i * 0.15
+                return m + bonus
+            }, baseMeanings)
+            var total = sum(shiftedMeanings) + 0.001
+            var probs = map(function(m) { return Math.max(m, 0.01) / total }, shiftedMeanings)
+            return categorical({vs: words, ps: probs})
+        } else {
+            // goal == 'mean': shift toward more negative words.
+            var shiftedMeanings = mapIndexed(function(i, m) {
+                // i=0 is terrible, i=4 is amazing. Add bonus inversely proportional to position.
+                var bonus = (4 - i) * 0.15
+                return m + bonus
+            }, baseMeanings)
+            var total = sum(shiftedMeanings) + 0.001
+            var probs = map(function(m) { return Math.max(m, 0.01) / total }, shiftedMeanings)
+            return categorical({vs: words, ps: probs})
+        }
+    }
+
+    // The full utterance distribution: marginalize over goal, then pick a word.
+    var kara_said_to_molly = function({speaker, listener}) {
+        Infer({method: 'enumerate', model: function() {
+            var goal = kara_goal_prior({speaker: speaker})
+            var hearts = karas_hearts({speaker: speaker})
+            return word_given_goal_and_hearts({goal: goal, speaker: speaker, hearts: hearts})
+        }})
+    }
+
+    // Pragmatic listener inference: infer the posterior over goals given the observed utterance.
+    // We do this by running an inference over the same generative model, conditioned on what was said.
+    var goalPosterior = function({speaker, listener, utterance}) {
+        return Infer({method: 'enumerate', model: function() {
+            var goal = kara_goal_prior({speaker: speaker})
+            var hearts = karas_hearts({speaker: speaker})
+            observe(word_given_goal_and_hearts({goal: goal, speaker: speaker, hearts: hearts}), utterance)
+            return goal
+        }})
+    }
+
+    // Query functions: return the posterior probability of each goal type.
+    var probability_karas_goal_is_honest = function({speaker}) {
+        var dist = goalPosterior({speaker: speaker, listener: 'molly', utterance: "amazing"})
+        return dist.score('honest') >= 0 ? Math.exp(dist.logp('honest')) : 0
+    }
+
+    var probability_karas_goal_is_nice = function({speaker}) {
+        var dist = goalPosterior({speaker: speaker, listener: 'molly', utterance: "amazing"})
+        return dist.score('nice') >= 0 ? Math.exp(dist.logp('nice')) : 0
+    }
+
+    var probability_karas_goal_is_mean = function({speaker}) {
+        var dist = goalPosterior({speaker: speaker, listener: 'molly', utterance: "amazing"})
+        return dist.score('mean') >= 0 ? Math.exp(dist.logp('mean')) : 0
+    }
+
+    // CONDITIONS
+    // Kara actually felt that Molly's review deserved 4 out of 5 hearts.
+    condition(karas_hearts({speaker: 'kara'}) == 4)
+
+    // "Your review was amazing," Kara said to Molly.
+    observe(kara_said_to_molly({speaker: 'kara', listener: 'molly'}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_karas_goal_is_honest({speaker: 'kara'}),
+        query2: probability_karas_goal_is_nice({speaker: 'kara'}),
+        query3: probability_karas_goal_is_mean({speaker: 'kara'})
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

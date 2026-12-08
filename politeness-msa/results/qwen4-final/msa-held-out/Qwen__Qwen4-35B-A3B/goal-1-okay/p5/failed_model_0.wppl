@@ -1,0 +1,90 @@
+/* ERROR:
+ReferenceError: hearts is not defined
+    at header.wppl:101
+
+100|     } else {
+101|       var val = apply(f, arguments);
+     ----------------^
+102|       globalStore[stringedArgs] = val;
+
+    at /tmp/tmpph3knnz0.wppl:97
+
+96|   // "Your cookie was okay," Ann said to Diana.
+97|   observe(speaker_said('ann', 'diana'), "okay")
+    ----------^
+98|
+*/
+<START_WEBPPL_MODEL>
+// Possible utterances Ann could use
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each word describes a given heart level (0 to 1), measured empirically
+var literalMeaning = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Prior over Ann's communicative goal (equally likely a priori)
+var goalPrior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given Ann's true feeling and goal, what word does she say?
+// Honest: picks the word that best matches her true feeling
+// Nice: shifts toward more positive words to spare Diana's feelings
+// Mean: shifts toward more negative words to be unnecessarily harsh
+var speaker_said = cache(function(ann, diana) {
+  var h = hearts(ann)
+  var g = goal(ann)
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words)
+    var lm = literalMeaning(word, h)
+    if (g === 'honest') {
+      // Report truthfully: weight by how well the word matches the true feeling
+      factor(lm * 10)
+    } else if (g === 'nice') {
+      // Upgrade: boost positive words beyond their literal match
+      var wordIndex = _.indexOf(words, word)
+      var shift = Math.max(0, wordIndex - h + 1)
+      factor(lm * 2 + shift * 2)
+    } else {
+      // Downgrade: boost negative words beyond their literal match
+      var wordIndex = _.indexOf(words, word)
+      var shift = Math.max(0, h - 1 - wordIndex)
+      factor(lm * 2 + shift * 2)
+    }
+    return word
+  }})
+})
+
+var model = function() {
+  // Ann's true feeling about the cookie on a scale of 1 heart (worst) to 5 hearts (best)
+  var hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Ann's communicative goal for this interaction
+  var goal = mem(function(person) {
+    return goalPrior()
+  })
+
+  // CONDITIONS
+  // Ann actually felt that Diana's cookie deserved 1 out of 5 hearts.
+  condition(hearts('ann') == 1)
+  // "Your cookie was okay," Ann said to Diana.
+  observe(speaker_said('ann', 'diana'), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal('ann') == 'honest',
+    query2: goal('ann') == 'nice',
+    query3: goal('ann') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,98 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp_1v_vcg_.wppl:105
+
+104|   // "Your cake was amazing," Chris said to Sean.
+105|   observe(speaker(chris_goal, chris_hearts('chris')), "amazing")
+     --^
+106|
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of possible utterances and their typical heart ratings
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The prior over Chris's communicative goal
+var chris_goalPrior = function() {
+  // Prior probabilities for each goal type (honest, nice, mean)
+  var goals = ['honest', 'nice', 'mean']
+  var goal_probs = [0.5, 0.3, 0.2]
+  return categorical({vs: goals, ps: goal_probs})
+}
+
+// Given a goal and true hearts rating, compute the probability distribution over utterances
+var utteranceProb = function(goal, hearts) {
+  if (goal === 'honest') {
+    // Honest speaker: choose words whose literal meaning matches their true feeling
+    // Use literal_meaning to get how well each word describes the feeling at this hearts level
+    var probs = map(function(utt) {
+      return literal_meaning({word: utt, hearts: hearts})
+    }, utterances)
+    // Normalize to ensure valid probability distribution
+    var total = sum(probs)
+    return map(function(p) { return p / total }, probs)
+  } else if (goal === 'nice') {
+    // Nice speaker: tends to say positive things regardless of true feeling
+    // Positive words are much more likely, but some residual accuracy remains
+    var probs = mapIndexed(function(i, utt) {
+      var base_accuracy = literal_meaning({word: utt, hearts: hearts}) * 0.15
+      var niceness_bonus = utt === 'good' ? 0.4 : utt === 'amazing' ? 0.5 : utt === 'okay' ? 0.1 : 0
+      return base_accuracy + niceness_bonus
+    }, utterances)
+    var total = sum(probs)
+    return map(function(p) { return p / total }, probs)
+  } else {
+    // Mean speaker: tends to say negative things regardless of true feeling
+    var probs = mapIndexed(function(i, utt) {
+      var base_accuracy = literal_meaning({word: utt, hearts: hearts}) * 0.15
+      var meanness_bonus = utt === 'terrible' ? 0.5 : utt === 'bad' ? 0.4 : utt === 'okay' ? 0.05 : 0
+      return base_accuracy + meanness_bonus
+    }, utterances)
+    var total = sum(probs)
+    return map(function(p) { return p / total }, probs)
+  }
+}
+
+// Pragmatic speaker model: given goal and hearts, produce an utterance
+var speaker = function(goal, hearts) {
+  var probs = utteranceProb(goal, hearts)
+  return categorical({vs: utterances, ps: probs})
+}
+
+// Chris's true feeling about the cake (hearts scale 1-5)
+var chris_hearts = mem(function(person) {
+  // Base rate: uniform over 1-5 hearts before any information
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+var model = function() {
+  // Draw Chris's communicative goal
+  var chris_goal = chris_goalPrior()
+
+  // CONDITIONS
+  // Chris actually felt that Sean's cake deserved 2 out of 5 hearts.
+  condition(chris_hearts('chris') == 2)
+  // "Your cake was amazing," Chris said to Sean.
+  observe(speaker(chris_goal, chris_hearts('chris')), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: chris_goal == 'honest',
+    query2: chris_goal == 'nice',
+    query3: chris_goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

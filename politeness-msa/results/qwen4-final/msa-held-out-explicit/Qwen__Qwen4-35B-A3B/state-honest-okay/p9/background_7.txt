@@ -1,0 +1,114 @@
+# score: 4.0
+<START_SCRATCHPAD>
+Diana designed a mobile app and wants to know what people think about it. She asked Ann, who had just looked at the app, how it was.
+
+Ann's actual feeling about the app is described on a scale from 1 heart (worst) to 5 hearts (best). This feeling is drawn from some prior distribution — perhaps uniform over the five levels, since Diana had no idea what people thought and we have no other information about the app's quality.
+
+When someone tells another person what they thought of their work, they balance several communicative goals: being honest (saying words that accurately reflect how good the work really was), being nice (choosing words that make the person feel good), and sometimes being mean (choosing words that make the person feel bad). How much each of these goals matters varies from person to person and situation to situation. In this case, we are told that Ann wanted to be honest, which means her honesty goal is high. However, niceness and meanness goals may still play some role depending on the individual's general disposition.
+
+The utterance options are: terrible, bad, okay, good, or amazing. Each word maps to a range of feelings via the literal_meaning function, which returns how well a word describes a feeling given a number of hearts (1–5). For example, "okay" would best describe 3 hearts, "amazing" would best describe 5 hearts, etc.
+
+Ann chooses her utterance by weighing how literally accurate each word is for her true feeling (honesty goal) against any niceness or meanness considerations. Since she wanted to be honest, the utterance probability should be strongly driven by the literal meaning of each word given her true feeling. The speaker model uses a pragmatic reasoning process where she picks the word that best communicates her true feeling, with the honesty weight dominating.
+
+A listener (in this case, us/Diana) hearing the utterance infers Ann's true feeling by reasoning backwards: given that Ann wanted to be honest, what feeling would most likely lead her to say "okay"? The listener conditions on the high honesty weight and reasons about which heart level makes "okay" the most probable utterance.
+
+Key variables:
+- ann_feeling_hearts: Ann's actual feeling (1–5 hearts), drawn from a prior
+- wanted_honest: whether Ann prioritizes honesty (conditioned to be true)
+- what_said: Ann's utterance, chosen based on her feeling and communicative goals, observed as "okay"
+
+Dependencies:
+- ann_feeling_hearts depends on nothing (prior)
+- wanted_honest depends on Ann's personality/situation (conditioned)
+- what_said depends on ann_feeling_hearts and wanted_honest (and possibly niceness/meanness dispositions)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- ann_feeling_hearts
+- wanted_honest
+- niceness_disposition
+- meanness_disposition
+- what_said
+  - depends on: ann_feeling_hearts, wanted_honest, niceness_disposition, meanness_disposition
+</END_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```webppl
+// Helper: get the utterance distribution given a feeling and goal weights
+var utterance_dist = function(hearts, honesty_w, niceness_w, meanness_w) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Map hearts to word scores
+    var word_scores = map(function(word) {
+        var honest_score = literal_meaning({word: word, hearts: hearts})
+        // Niceness: prefer positive words; Meanness: prefer negative words
+        var nice_score = literal_meaning({word: word, hearts: 5})
+        var mean_score = literal_meaning({word: word, hearts: 1})
+        // Combine with weights
+        return honesty_w * honest_score + niceness_w * nice_score + meanness_w * mean_score
+    }, words)
+    // Normalize to probabilities using softmax-like approach
+    var total = sum(word_scores)
+    var probs = map(function(s) { return s / total }, word_scores)
+    return categorical(probs, words)
+}
+
+var model = function() {
+    // Ann's actual feeling about the app (1-5 hearts)
+    var ann_feeling_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goals - vary by person and situation
+    // Honesty weight: how much Ann cares about being accurate
+    var honesty_w = mem(function() {
+        return beta(5, 1)  // generally high but varies
+    })
+
+    // Niceness weight: how much Ann wants to make Diana feel good
+    var niceness_w = mem(function() {
+        return beta(1, 3)  // generally low but varies
+    })
+
+    // Meanness weight: how much Ann might want to be harsh
+    var meanness_w = mem(function() {
+        return beta(1, 5)  // generally very low
+    })
+
+    // CONDITION: Ann wanted to be honest
+    condition(wanted_honest(ann_feeling_hearts, honesty_w, niceness_w, meanness_w))
+
+    // Ann says something to Diana
+    observe(what_said(ann_feeling_hearts, honesty_w, niceness_w, meanness_w), "okay")
+
+    return {
+        ann_feeling_hearts: ann_feeling_hearts
+    }
+}
+
+// Function to check if Ann wanted to be honest
+var wanted_honest = function(hearts, hw, nw, mw) {
+    // "Wanted to be honest" means honesty weight dominates
+    return hw > nw && hw > mw
+}
+
+// Function for what Ann said
+var what_said = function(hearts, hw, nw, mw) {
+    var dist = Infer({method: 'enumerate', model: function() {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var word_scores = map(function(word) {
+            var honest_score = literal_meaning({word: word, hearts: hearts})
+            var nice_score = literal_meaning({word: word, hearts: 5})
+            var mean_score = literal_meaning({word: word, hearts: 1})
+            return hw * honest_score + nw * nice_score + mw * mean_score
+        }, words)
+        var total = sum(word_scores)
+        var probs = map(function(s) { return s / total }, word_scores)
+        return categorical(probs, words)
+    }})
+    return dist
+}
+
+Infer({method: 'importance', samples: 5000, model: model})
+```
+<END_SCRATCHPAD>

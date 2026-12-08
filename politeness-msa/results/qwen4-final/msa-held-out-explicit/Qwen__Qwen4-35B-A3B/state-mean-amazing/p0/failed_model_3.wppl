@@ -1,0 +1,98 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 112: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3989,
+  lineNumber: 112,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C., & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+
+var model = function() {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Prior over John's true feeling about the song (1 heart = worst, 5 hearts = best)
+  // Most songs are moderate quality, so we use a roughly uniform prior.
+  var heartsPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  }
+
+  // Goal weights for honesty, niceness, and meanness.
+  // Each weight is drawn from a Beta distribution (values between 0 and 1),
+  // reflecting how much each goal matters to this person in this situation.
+  var goalWeights = mem(function() {
+    return {
+      honesty: beta(2, 2),
+      niceness: beta(2, 2),
+      meanness: beta(2, 2)
+    }
+  })
+
+  // Whether John wanted to be mean: his meanness weight is the highest among all three goals.
+  var wanted_to_be_mean = function(weights) {
+    return weights.meanness >= weights.honesty && weights.meanness >= weights.niceness
+  }
+
+  // Given John's true feeling (hearts) and communicative goal weights,
+  // compute the probability of each possible utterance.
+  // - Honesty: literal_meaning measures how well each word matches the true feeling.
+  // - Niceness: higher-rated words make Bob feel better than the truth.
+  // - Meanness: lower-rated words make Bob feel worse than the truth.
+  var what_john_said = function({hearts, mean}) {
+    var weights = goalWeights()
+    var scores = map(function(utt) {
+      var utt_hearts = _.indexOf(utterances, utt) + 1
+      var honest_score = literal_meaning({word: utt, hearts: hearts})
+      var nice_score = utt_hearts / 5
+      var mean_score = 1 - utt_hearts / 5
+      var combined = weights.honesty * honest_score +
+                     weights.niceness * nice_score +
+                     weights.mean * mean_score
+      // Ensure combined is non-negative before raising to a power
+      return Math.pow(Math.max(combined, 0), 3)
+    }, utterances)
+    var total = sum(scores)
+    // Add a small epsilon to every score to ensure strictly positive probabilities
+    var eps = 0.01
+    var probs = map(function(s) { return s + eps }, scores)
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // Sample John's true feeling about the song
+  var hearts = heartsPrior()
+
+  // CONDITIONS
+  // John wanted to be mean.
+  condition(wanted_to_be_mean(goalWeights()))
+  // "Your song was amazing," John said to Bob.
+  observe(what_john_said({hearts: hearts, mean: goalWeights().meanness}), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's song?
+  return {
+    query1: hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+The key fix: Instead of normalizing scores by dividing by total (which could produce zero or near-zero values when total is very small), I simply add a small epsilon (`0.01`) directly to each raw score. Since `categorical` internally normalizes the probabilities anyway, adding a constant to all scores preserves their relative ordering while guaranteeing all values are strictly positive. This avoids the "Parameter 'ps' should be of type vector or real array [0, Infinity)" error.
+<END_WEBPPL_MODEL>

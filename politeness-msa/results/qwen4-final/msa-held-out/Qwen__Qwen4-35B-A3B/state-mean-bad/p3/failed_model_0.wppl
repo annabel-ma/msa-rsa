@@ -1,0 +1,97 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp7cql3o9v.wppl:108
+
+107|     // "Your song was bad," George said to Henry.
+108|     observe(sayAboutSong({person: 'george', hearts: hearts}), "bad")
+     ----^
+109|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // George's true feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is centered around a middle value with some spread, reflecting general uncertainty.
+    var heartsPrior = function() {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    }
+
+    // George's baseline tendency toward meanness when giving feedback.
+    var meanDispositionPrior = function() {
+      return flip(0.3) // base rate probability of wanting to be mean
+    }
+
+    // The set of words George could use to describe the song.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The heart levels each word corresponds to for literal_meaning.
+    var wordHearts = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+
+    // Given George's true feeling and whether he wanted to be mean,
+    // compute the distribution over what he would say.
+    // If not mean: speak honestly, proportional to how well each word matches his feeling.
+    // If mean: distort downward, choosing more negative words than warranted.
+    var sayAboutSong = function({person, hearts}) {
+      var wanted_mean = wanted_to_be_mean(person)
+      if (!wanted_mean) {
+        // Honest speaker: probability proportional to literal meaning match.
+        var probs = map(function(word) {
+          return literal_meaning({word: word, hearts: hearts})
+        }, utterances)
+        // Normalize to ensure valid distribution.
+        var total = sum(probs)
+        var normalized_probs = map(function(p) { return p / total }, probs)
+        return categorical({vs: utterances, ps: normalized_probs})
+      } else {
+        // Mean speaker: shift weight toward more negative words.
+        // Use a shifted version of literal_meaning that favors lower-rated words.
+        // We model this by using a "perceived hearts" that is lower than actual,
+        // making negative words more likely even if the true feeling was higher.
+        var mean_shift = 2 // how many heart levels downward the mean person shifts perception
+        var perceived_hearts = Math.max(hearts - mean_shift, 1)
+        var probs = mapIndexed(function(i, word) {
+          // Blend between the honest rating and a downward-shifted rating.
+          var honest_prob = literal_meaning({word: word, hearts: hearts})
+          var mean_prob = literal_meaning({word: word, hearts: perceived_hearts})
+          // Weight heavily toward the mean (downward-shifted) interpretation.
+          return 0.2 * honest_prob + 0.8 * mean_prob
+        }, utterances)
+        var total = sum(probs)
+        var normalized_probs = map(function(p) { return p / total }, probs)
+        return categorical({vs: utterances, ps: normalized_probs})
+      }
+    }
+
+    // Whether George wanted to be mean.
+    var wanted_to_be_mean = function(person) {
+      return meanDispositionPrior()
+    }
+
+    // George's true feeling about Henry's song.
+    var hearts = heartsPrior()
+
+    // CONDITIONS
+    // George wanted to be mean.
+    condition(wanted_to_be_mean('george'))
+    // "Your song was bad," George said to Henry.
+    observe(sayAboutSong({person: 'george', hearts: hearts}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's song?
+    return {
+      query1: hearts
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

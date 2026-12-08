@@ -1,0 +1,86 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpj1f8p7v0.wppl:93
+
+92|     // "Your recital performance was amazing," Molly said to Kara.
+93|     observe(molly_said(), "amazing")
+    ----^
+94|
+*/
+<START_WEBPPL_MODEL>
+// Model: Molly's communicative goal inference given her utterance about Kara's recital.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Molly's true feeling about the recital, on a scale of 1 to 5 hearts.
+    var molly_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Molly's communicative goal: honest (report truthfully), nice (inflate positivity), or mean (deflate).
+    var molly_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    })
+
+    // The set of possible utterances Molly could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Molly's hearts and goal, she picks an utterance.
+    // This function returns a DISTRIBUTION over utterances (not a cached sample).
+    // An honest speaker picks the word whose literal meaning best matches her hearts.
+    // A nice speaker inflates: she adds a bonus to the hearts before mapping to words.
+    // A mean speaker deflates: she subtracts from the hearts before mapping to words.
+    var molly_said = function() {
+        var hearts = molly_hearts()
+        var goal = molly_goal()
+
+        // Adjusted hearts based on goal: nice inflates, mean deflates, honest stays the same.
+        var adjusted_hearts = goal == 'nice' ? Math.min(hearts + 1.5, 5) :
+                              goal == 'mean' ? Math.max(hearts - 1.5, 1) :
+                                              hearts
+
+        // For each utterance, compute how well it describes the adjusted feeling.
+        // Use a softmax-like selection: probability proportional to exp(alpha * literal_meaning).
+        var alpha = 5 // sharpness of word choice
+        var scores = map(function(word) {
+            return alpha * literal_meaning({word: word, hearts: adjusted_hearts})
+        }, utterances)
+
+        // Normalize scores into probabilities via softmax.
+        var max_score = max(function(s) { return s }, scores)
+        var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+        var sum_exp = sum(exp_scores)
+        var probs = map(function(s) { return s / sum_exp }, exp_scores)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Molly actually felt that Kara's recital performance deserved 4 out of 5 hearts.
+    condition(molly_hearts() == 4)
+    // "Your recital performance was amazing," Molly said to Kara.
+    observe(molly_said(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: molly_goal() == 'honest',
+        query2: molly_goal() == 'nice',
+        query3: molly_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

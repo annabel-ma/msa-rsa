@@ -1,0 +1,81 @@
+/* ERROR:
+TypeError: _result11 is not a function
+    at /tmp/tmppwqi90fn.wppl:92
+
+91|     // Ed actually felt that Peter's solo deserved 3 out of 5 hearts.
+92|     condition(function(hearts) { return hearts === 3; })(felt_hearts('ed'))
+    ----^
+93|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Ed could use, ordered from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Ed's felt hearts about Peter's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var felt_hearts = mem(function(person) {
+      return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Ed's communicative goal: honest (tell the truth), nice (make Peter feel good), or mean (make Peter feel bad).
+    // Varies from person to person and situation to situation; modeled as roughly uniform prior.
+    var goal = mem(function(person) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Speaker model: Ed chooses a word based on his felt hearts and his communicative goal.
+    // For each candidate word, computes how well it literally describes the feeling via literal_meaning,
+    // then adjusts the log-probability depending on whether the word is more positive or negative than the feeling,
+    // weighted by how much the goal favors honesty, niceness, or meanness.
+    var speaker = function({hearts}) {
+      return Infer({method: 'enumerate', model: function() {
+        var ed_goal = goal('ed')
+        var utterance = uniformDraw(words)
+        var lm = literal_meaning({word: utterance, hearts: hearts})
+
+        // Direction of the word relative to the true feeling:
+        //   +1 = word is more positive than the feeling
+        //   -1 = word is more negative than the feeling
+        //    0 = word matches the feeling exactly
+        var direction = Math.sign(lm - (hearts / 5))
+
+        // Adjust log-probability based on goal and word direction
+        if (ed_goal === 'honest') {
+          // Honest speakers prefer words that accurately describe their feeling
+          factor(2 * lm)
+        } else if (ed_goal === 'nice') {
+          // Nice speakers boost positive words and suppress negative ones
+          factor(direction > 0 ? 3 : (direction < 0 ? -3 : 0))
+        } else {
+          // Mean speakers boost negative words and suppress positive ones
+          factor(direction < 0 ? 3 : (direction > 0 ? -3 : 0))
+        }
+
+        return utterance
+      }})
+    }
+
+    // CONDITIONS
+    // Ed actually felt that Peter's solo deserved 3 out of 5 hearts.
+    condition(function(hearts) { return hearts === 3; })(felt_hearts('ed'))
+
+    // "Your solo was okay," Ed said to Peter.
+    observe(speaker({hearts: felt_hearts('ed')}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Ed said, how likely do you think it is that Ed's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ed said, how likely do you think it is that Ed's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ed said, how likely do you think it is that Ed's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: goal('ed') === 'honest',
+      query2: goal('ed') === 'nice',
+      query3: goal('ed') === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

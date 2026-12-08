@@ -1,0 +1,190 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 118: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 4355,
+  lineNumber: 118,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Bill's honest assessment of Tom's presentation
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Bill's true feeling about the presentation, on a 1–5 heart scale (1=worst, 5=best).
+    // We use a slightly bell-shaped prior centered around 3 hearts.
+    var presentation_hearts_prior = function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.15, 0.2, 0.3, 0.2, 0.15]})
+    }
+
+    // Whether Bill wants to be honest in this situation.
+    // Prior: most people generally want to be honest.
+    var wanted_to_be_honest = function(who) {
+        return flip(0.8)
+    }
+
+    // The set of possible utterances Bill could make.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Bill's true feeling (hearts) and whether he is honest,
+    // compute the distribution over what he would say.
+    // If honest, use literal_meaning to map hearts to word probabilities.
+    // If not honest, shift the distribution away from his true feeling
+    // (e.g., toward more positive language, since social pressure tends to inflate).
+    var utterance_distribution = function(hearts, honest) {
+        if (honest) {
+            // Use literal_meaning for each word given the hearts rating.
+            var probs = map(function(word) {
+                return literal_meaning({word: word, hearts: hearts})
+            }, utterances)
+            // Normalize to ensure valid probability distribution.
+            var total = sum(probs)
+            return categorical(function() {
+                return uniformDraw(utterances)
+                factor(map(function(p) { return p / total }, probs))
+            })
+        } else {
+            // Dishonest: shift toward more positive language.
+            // Inflate by shifting hearts up by 1 (capped at 5).
+            var inflated_hearts = Math.min(hearts + 1, 5)
+            var probs = map(function(word) {
+                return literal_meaning({word: word, hearts: inflated_hearts})
+            }, utterances)
+            var total = sum(probs)
+            return categorical(function() {
+                return uniformDraw(utterances)
+                factor(map(function(p) { return p / total }, probs))
+            })
+        }
+    }
+
+    // Speaker model: returns the distribution over what Bill could have said,
+    // given his true feelings and honesty disposition.
+    var speaker = function(hearts, honest) {
+        return utterance_distribution(hearts, honest)
+    }
+
+    // Draw Bill's true feeling about the presentation.
+    var presentation_hearts = presentation_hearts_prior()
+
+    // CONDITIONS
+    // Bill wanted to be honest.
+    condition(wanted_to_be_honest('bill'))
+    // "Your presentation was terrible," Bill said to Tom.
+    observe(speaker(presentation_hearts, true), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's presentation?
+    return {
+        query1: presentation_hearts
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+Wait — let me reconsider the `categorical` usage. In WebPPL, `categorical(vs, ps)` with positional args returns a sample, while `Infer` or returning a distribution requires using the right pattern. Let me look at how distributions are properly returned for `observe`. The correct approach is to build the distribution inside an `Infer` block or use `categorical` with the callback style properly.
+
+Actually, looking more carefully at WebPPL semantics: `categorical({vs: [...], ps: [...]})` *samples* from the distribution. To get a distribution object back, I should use `categorical(vs, ps)` which also samples... The real issue is that `observe(dist, value)` expects `dist` to be a distribution (the result of calling `Infer`). Let me restructure:
+
+<START_WEBPPL_MODEL>
+// Model: Bill's honest assessment of Tom's presentation
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Bill's true feeling about the presentation, on a 1–5 heart scale (1=worst, 5=best).
+    // We use a slightly bell-shaped prior centered around 3 hearts.
+    var presentation_hearts_prior = function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.15, 0.2, 0.3, 0.2, 0.15]})
+    }
+
+    // Whether Bill wants to be honest in this situation.
+    // Prior: most people generally want to be honest.
+    var wanted_to_be_honest = function(who) {
+        return flip(0.8)
+    }
+
+    // The set of possible utterances Bill could make.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Bill's true feeling (hearts) and whether he is honest,
+    // compute the distribution over what he would say.
+    // If honest, use literal_meaning to map hearts to word probabilities.
+    // If not honest, shift the distribution away from his true feeling
+    // (e.g., toward more positive language, since social pressure tends to inflate).
+    var utterance_distribution = function(hearts, honest) {
+        if (honest) {
+            // Use literal_meaning for each word given the hearts rating.
+            var probs = map(function(word) {
+                return literal_meaning({word: word, hearts: hearts})
+            }, utterances)
+            // Normalize to ensure valid probability distribution.
+            var total = sum(probs)
+            var normalized_probs = map(function(p) { return p / total }, probs)
+            return categorical(function() {
+                var choice = uniformDraw(utterances)
+                factor(normalized_probs[_.indexOf(utterances, choice)])
+                return choice
+            })
+        } else {
+            // Dishonest: shift toward more positive language.
+            // Inflate by shifting hearts up by 1 (capped at 5).
+            var inflated_hearts = Math.min(hearts + 1, 5)
+            var probs = map(function(word) {
+                return literal_meaning({word: word, hearts: inflated_hearts})
+            }, utterances)
+            var total = sum(probs)
+            var normalized_probs = map(function(p) { return p / total }, probs)
+            return categorical(function() {
+                var choice = uniformDraw(utterances)
+                factor(normalized_probs[_.indexOf(utterances, choice)])
+                return choice
+            })
+        }
+    }
+
+    // Speaker model: returns the distribution over what Bill could have said,
+    // given his true feelings and honesty disposition.
+    var speaker = function(hearts, honest) {
+        return utterance_distribution(hearts, honest)
+    }
+
+    // Draw Bill's true feeling about the presentation.
+    var presentation_hearts = presentation_hearts_prior()
+
+    // CONDITIONS
+    // Bill wanted to be honest.
+    condition(wanted_to_be_honest('bill'))
+    // "Your presentation was terrible," Bill said to Tom.
+    observe(speaker(presentation_hearts, true), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's presentation?
+    return {
+        query1: presentation_hearts
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

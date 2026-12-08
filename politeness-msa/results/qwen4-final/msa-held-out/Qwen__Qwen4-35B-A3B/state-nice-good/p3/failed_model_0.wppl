@@ -1,0 +1,90 @@
+/* ERROR:
+ReferenceError: indexOf is not defined
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     ----------------------------------------------------------^
+203| }
+
+    at /tmp/tmpazts7upe.wppl:72
+
+71|         // For each candidate word, compute log-probability combining literal fit and niceness bonus
+72|         var ps = map(function(word) {
+    -----------------^
+73|             // Literal meaning: how well the word describes the true feeling (0 to 1)
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Words available for describing the song
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Heart levels corresponding to each word's ideal rating (1=worst to 5=best)
+    var heart_levels = [1, 2, 3, 4, 5]
+
+    // Stephanie's true feeling about Barbara's song, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Uniform prior since we have no information about the song quality.
+    var stephanie_true_feeling = mem(function() {
+        return uniformDraw(heart_levels)
+    })
+
+    // Whether Stephanie wants to be nice, a binary social trait varying across people and situations.
+    var niceness_motivation = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // Stephanie's utterance distribution over possible words, depending on her true feeling and niceness.
+    // A pragmatic speaker combines the literal meaning fit of each word with a niceness bonus.
+    // The niceness bonus favors saying kind/positive things, especially when the person wants to be nice.
+    var stephanie_utterance_distribution = function() {
+        var hearts = stephanie_true_feeling()
+        var is_nice = niceness_motivation('stephanie')
+
+        // Niceness strength parameter: how much niceness influences word choice
+        var niceness_strength = is_nice ? 2 : 0
+
+        // For each candidate word, compute log-probability combining literal fit and niceness bonus
+        var ps = map(function(word) {
+            // Literal meaning: how well the word describes the true feeling (0 to 1)
+            var lm = literal_meaning({word: word, hearts: hearts})
+
+            // Niceness bonus: higher for more positive words, scaled by niceness motivation
+            // Word positivity index: terrible=0, bad=1, okay=2, good=3, amazing=4
+            var positivity_index = indexOf(word, words) / (words.length - 1)
+            var niceness_bonus = niceness_strength * positivity_index
+
+            // Combine: exponential of literal fit times exp of niceness bonus
+            return Math.exp(lm + niceness_bonus)
+        }, words)
+
+        // Normalize to get a proper distribution
+        var total = sum(ps)
+        var normalized_ps = map(function(p) { return p / total }, ps)
+
+        return categorical({vs: words, ps: normalized_ps})
+    }
+
+    // What Stephanie actually said to Barbara
+    var stephanie_said = function() {
+        return stephanie_utterance_distribution()
+    }
+
+    // CONDITIONS
+    // Stephanie wanted to be nice.
+    condition(niceness_motivation('stephanie'))
+    // "Your song was good," Stephanie said to Barbara.
+    observe(stephanie_said(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt about Barbara's song?
+    return {
+        query1: stephanie_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

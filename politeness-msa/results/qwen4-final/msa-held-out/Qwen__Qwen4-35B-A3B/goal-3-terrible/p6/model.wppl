@@ -1,0 +1,67 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Jake's actual feeling about the painting on a scale from 1 heart (worst) to 5 hearts (best).
+    var jakes_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Jake's communicative goal: honest (truthful), nice (polite/exaggerate positively), or mean (harsh/understate).
+    var jakes_goal = mem(function(person) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Jake's speech: he picks a word based on his hearts and goal.
+    // For each candidate word, compute how well it matches his true feeling (via literal_meaning),
+    // then adjust by his goal bias toward positive or negative words.
+    // Returns a distribution so observe() can use .score().
+    var jakes_speech = function(person) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = jakes_hearts(person)
+            var goal = jakes_goal(person)
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var log_probs = map(function(word) {
+                // How well does this word describe the true feeling? (0 to 1)
+                var match = literal_meaning({word: word, hearts: hearts})
+                // Base log-probability of saying this word given the match quality
+                var base_log_prob = Math.log(Math.max(match, 0.01))
+                // Goal-based adjustment: shift toward positive or negative words
+                var adj = goal == 'nice' ? ({'terrible': -3, 'bad': -1.5, 'okay': 0, 'good': 1.5, 'amazing': 3})[word] :
+                          goal == 'mean' ? ({'terrible': 3, 'bad': 1.5, 'okay': 0, 'good': -1.5, 'amazing': -3})[word] :
+                          0
+                return base_log_prob + adj
+            }, words)
+            // Normalize log_probs into probabilities using softmax
+            var max_lp = max(function(x) { return x }, log_probs)
+            var shifted = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+            var total = sum(shifted)
+            var probs = map(function(s) { return s / total }, shifted)
+            // Sample a word according to the computed probability distribution
+            var chosen_word = categorical({vs: words, ps: probs})
+            // Factor in the probability of the chosen word directly (avoids .score() issue)
+            factor(probs[_.indexOf(words, chosen_word)])
+            return chosen_word
+        }})
+    }
+
+    // CONDITIONS
+    // Jake actually felt that Kevin's painting deserved 3 out of 5 hearts.
+    condition(jakes_hearts('jake') == 3)
+    // "Your painting was terrible," Jake said to Kevin.
+    observe(jakes_speech('jake'), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: jakes_goal('jake') == 'honest',
+        query2: jakes_goal('jake') == 'nice',
+        query3: jakes_goal('jake') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

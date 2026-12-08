@@ -1,0 +1,201 @@
+# score: 4.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Ed) has observed a performance and is asked for their opinion by the performer (Peter). Ed forms an internal assessment of the quality of the work, which can be modeled as a "hearts" rating from 1 to 5. When communicating this assessment, Ed must choose a word from a set of options: terrible, bad, okay, good, or amazing.
+
+The causal structure involves three competing goals that influence Ed's choice of words:
+1. **Honesty**: The desire to accurately reflect the true quality (hearts) using the corresponding word.
+2. **Niceness**: The desire to make Peter feel good, pushing Ed to choose words higher than the actual hearts rating might suggest.
+3. Meanness: The desire to make Peter feel bad, pushing Ed to choose words lower than the actual hearts rating might suggest.
+
+Each goal has an associated weight or importance for Ed in this specific situation. These weights are drawn from a distribution representing how much people generally care about being honest, nice, or mean.
+
+Ed's utterance is determined by a utility function. For each possible word Ed could say, he calculates a score based on:
+- How well the word matches his internal hearts rating (using `literal_meaning` to check alignment with honesty).
+- How much the word makes Peter feel (valence), weighted by Ed's niceness and meanness motivations.
+- The weights of the specific goals (honest, nice, mean) active in Ed's mind.
+
+Finally, Ed selects the word probabilistically based on these scores (SoftMax or similar), balancing the trade-offs between the truth, kindness, and cruelty.
+
+Peter, upon hearing the word, does not know Ed's internal hearts rating or the specific goal weights. He must infer them. However, the queries ask about the *likelihood* of the goals given the evidence (the statement "okay" and the knowledge of the hearts rating provided in the conditions).
+
+The model requires:
+- A prior over Goal Weights (Honesty, Niceness, Meanness).
+- A mechanism to map Hearts + Goals -> Word Choice.
+- Conditioning on the specific Hearts value (4) and the observed Word ("okay").
+- Inferring the posterior probability of the dominant goal (the goal with the highest weight).
+
+<START_CONCEPT_TRACE>
+- goal_weights_prior
+- hearts_earned
+- literal_meaning_map
+- utility_of_word
+- speaker_said
+- dominant_goal
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+Here is the WebPPL code implementing the model described above.
+
+```javascript
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+// Helper to get the valence of a word (how good/bad it makes the listener feel)
+// Terrible (-2), Bad (-1), Okay (0), Good (1), Amazing (2)
+var word_valence = function(word) {
+    var mapping = {
+        'terrible': -2,
+        'bad': -1,
+        'okay': 0,
+        'good': 1,
+        'amazing': 2
+    }
+    return mapping[word]
+}
+
+// Helper to determine which goal is dominant based on weights
+var dominant_goal = function(weights) {
+    // weights is an object {honest: x, nice: y, mean: z}
+    var goals = ['honest', 'nice', 'mean']
+    return argMax(function(g) { return weights[g] }, goals)
+}
+
+var model = function() {
+    
+    // 1. Sample Ed's goals (weights for honesty, niceness, meanness)
+    // Dirichlet distribution ensures they sum to 1 and represent relative importance.
+    // Using a symmetric prior as we have no info on Ed's personality yet.
+    var goal_weights = mem(function() {
+        return dirichlet([1, 1, 1], ['honest', 'nice', 'mean'])
+    })
+
+    // 2. Determine Ed's actual feeling (Hearts)
+    // This is conditioned in the main block, but defined here for structure.
+    var ed_hearts = mem(function() {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+    })
+
+    // 3. Simulate Ed's speech act
+    // Ed chooses a word based on a utility function combining his goals.
+    var ed_utterance = mem(function() {
+        var possible_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        
+        // Calculate utility for each word
+        var utilities = map(function(word) {
+            var w_val = word_valence(word)
+            
+            // Honesty component: How close is this word's valence to the actual hearts?
+            // Convert hearts (1-5) to comparable scale (-2 to 2) roughly: (hearts - 3)
+            var actual_valence = ed_hearts() - 3 
+            
+            // Cost of dishonesty: absolute difference between word and reality
+            var honesty_cost = Math.abs(w_val - actual_valence)
+            
+            // Nice component: Higher valence is better (w_val)
+            // Mean component: Lower valence is better (-w_val)
+            
+            var utility = (goal_weights.honest * (-honesty_cost)) + 
+                          (goal_weights.nice * w_val) + 
+                          (goal_weights.mean * (-w_val))
+            
+            return utility
+            
+        }, possible_words)
+        
+        // Softmax selection to add some stochasticity/noise to the decision
+        // Temperature parameter controls randomness. 
+        // Note: Utilities can be negative, so we shift them or use standard softmax logic.
+        // Here we assume standard Gibbs distribution.
+        var temp = 0.5 
+        
+        // Find max utility for stability
+        var max_util = max(function(u) { return u }, utilities)
+        
+        // Calculate exponentiated utilities
+        var exp_utils = map(function(u) { return Math.exp((u - max_util) / temp) }, utilities)
+        var sum_exp = sum(exp_utils)
+        var probs = map(function(u) { return u / sum_exp }, exp_utils)
+        
+        return categorical(probs, possible_words)
+    })
+
+    // CONDITIONS
+    // "Ed actually felt that Peter's dance deserved 4 out of 5 hearts."
+    condition(ed_hearts() == 4)
+    
+    // "Your dance was okay," Ed said to Peter.
+    observe(ed_utterance(), 'okay')
+
+    // QUERIES
+    
+    // Query 1: Based on what Ed said, how likely do you think it is that Ed's goal was to be honest?
+    // We check if 'honest' is the argmax of the sampled weights.
+    var q1 = dominant_goal(goal_weights) == 'honest'
+    
+    // Query 2: Based on what Ed said, how likely do you think it is that Ed's goal was to be nice?
+    var q2 = dominant_goal(goal_weights) == 'nice'
+    
+    // Query 3: Based on what Ed said, how likely do you think it is that Ed's goal was to be mean?
+    var q3 = dominant_goal(goal_weights) == 'mean'
+
+    return {
+        honest_likelihood: q1,
+        nice_likelihood: q2,
+        mean_likelihood: q3
+    }
+}
+
+var inference = Infer({method: 'importance', samples: 5000, model: model})
+
+// Display results
+var res = Map.infer(inference, function(r) { return r }) // Just to ensure we handle the distribution correctly if needed, though Infer returns dist of objects.
+
+// Actually, let's process the results to get probabilities
+var honest_count = 0
+var nice_count = 0
+var mean_count = 0
+var total = 0
+
+inference.map(function(sample) {
+    if (sample.honest_likelihood) honest_count++
+    if (sample.nice_likelihood) nice_count++
+    if (sample.mean_likelihood) mean_count++
+    total++
+})
+
+print("Query 1 (Honest): " + (honest_count / total))
+print("Query 2 (Nice): " + (nice_count / total))
+print("Query 3 (Mean): " + (mean_count / total))
+```
+<END_SCRATCHPAD>

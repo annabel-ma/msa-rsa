@@ -1,0 +1,96 @@
+/* ERROR:
+Error: Parameter "alpha" missing from Dirichlet distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpb7dyoyn5.wppl:55
+
+54|   var honest_goal_weight = mem(function() {
+55|     return dirichlet({a: [1, 1, 1]})[0]
+    -----------^
+56|   })
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics, and Frank et al. on scalar implicature / politeness
+
+var model = function() {
+  // Barbara's private evaluation of the cake, on a 1-to-5 heart scale (1=worst, 5=best).
+  var barbara_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The available utterances correspond to five evaluative words.
+  var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+  // Barbara balances three motivational goals whose relative importance varies by person and situation.
+  // We model the three goal weights as a Dirichlet sample (summing to 1), capturing their relative importance.
+  var honest_goal_weight = mem(function() {
+    return dirichlet({a: [1, 1, 1]})[0]
+  })
+  var nice_goal_weight = mem(function() {
+    return dirichlet({a: [1, 1, 1]})[1]
+  })
+  var mean_goal_weight = mem(function() {
+    return dirichlet({a: [1, 1, 1]})[2]
+  })
+
+  // Utility components for each utterance given Barbara's true feeling and goal weights.
+  // Honesty: how accurately the word communicates her true feeling (via literal_meaning).
+  // Niceness: how positively the word makes Stephanie feel relative to the truth (upscale).
+  // Meanness: how negatively the word makes Stephanie feel relative to the truth (downscale).
+  var getUtteranceUtilities = cache(function(hearts) {
+    var meanings = map(function(utt) {
+      return literal_meaning({word: utt, hearts: hearts})
+    }, utterances)
+    return mapIndexed(function(i, utt) {
+      var honesty_util = meanings[i]
+      // Niceness: prefer words that rate higher than the truth (make Stephanie feel better).
+      var niceness_util = i > (hearts - 1) ? (i - (hearts - 1)) / 4 : 0
+      // Meanness: prefer words that rate lower than the truth (make Stephanie feel worse).
+      var meanness_util = i < (hearts - 1) ? ((hearts - 1) - i) / 4 : 0
+      return {
+        honesty: honesty_util,
+        niceness: niceness_util,
+        meanness: meanness_util
+      }
+    }, utterances)
+  })
+
+  // Barbara pragmatically chooses an utterance by its weighted utility across all three goals.
+  var what_barbara_says = function({hearts}) {
+    return Infer({method: 'enumerate', model: function() {
+      var utils = getUtteranceUtilities(hearts)
+      var utt_index = categorical({vs: _.range(utterances.length), ps: [1, 1, 1, 1, 1]})
+      var u = utils[utt_index]
+      factor(honest_goal_weight() * u.honesty +
+             nice_goal_weight() * u.niceness +
+             mean_goal_weight() * u.meanness)
+      return utterances[utt_index]
+    }})
+  }
+
+  // CONDITIONS
+  // Barbara actually felt that Stephanie's cake deserved 3 out of 5 hearts.
+  condition(barbara_hearts() == 3)
+  // "Your cake was okay," Barbara said to Stephanie.
+  observe(what_barbara_says({hearts: barbara_hearts()}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honest_goal_weight(),
+    query2: nice_goal_weight(),
+    query3: mean_goal_weight()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,180 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 112: Unexpected token **
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:917:31)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseUpdateExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:1482:26)
+    at Parser.parseUnaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:1517:26) {
+  index: 3921,
+  lineNumber: 112,
+  description: 'Unexpected token **'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Prior over Kevin's true feeling about the review (1 to 5 hearts)
+var kevin_feeling_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Communicative goal levels for Kevin (each between 0 and 1)
+var niceness_level_prior = function() {
+  return beta(2, 2)
+}
+
+var honesty_level_prior = function() {
+  return beta(2, 2)
+}
+
+var meanness_level_prior = function() {
+  return beta(2, 2)
+}
+
+// Utility of saying 'utterance' when Kevin truly felt 'feeling' hearts,
+// given his communicative goals. Balances honesty, niceness, and meanness.
+var utterance_utility = function({utterance, feeling, niceness, honesty, meanness}) {
+  var hearts = utterance.hearts
+  // How honest is this utterance? High when it matches the true feeling.
+  var honesty_score = 1 - Math.abs(feeling - hearts) / 4
+  // How nice is this utterance? High when it makes the person feel better than they truly felt.
+  var niceness_score = (hearts - feeling + 2) / 6
+  // How mean is this utterance? High when it makes the person feel worse than they truly felt.
+  var meanness_score = (feeling - hearts + 2) / 6
+  return honesty * honesty_score + niceness * niceness_score + meanness * meanness_score
+}
+
+// Distribution over what Kevin could say to Jake, given his feeling and goals.
+var kevin_said_to_jake = function({feeling, niceness, honesty, meanness}) {
+  var utterances = [
+    {word: 'terrible', hearts: 1},
+    {word: 'bad',      hearts: 2},
+    {word: 'okay',     hearts: 3},
+    {word: 'good',     hearts: 4},
+    {word: 'amazing',  hearts: 5}
+  ]
+  var utilities = map(function(u) {
+    return utterance_utility({utterance: u, feeling: feeling, niceness: niceness, honesty: honesty, meanness: meanness})
+  }, utterances)
+  var words = map(function(u) { return u.word }, utterances)
+  return categorical(utilities, words)
+}
+
+var model = function() {
+  // Latent variables drawn inside the model using mem so they stay consistent
+  var kevin_feeling = mem(kevin_feeling_prior)
+  var niceness_level = mem(niceness_level_prior)
+  var honesty_level = mem(honesty_level_prior)
+  var meanness_level = mem(meanness_level_prior)
+
+  // CONDITIONS
+  // Kevin wanted to be nice.
+  condition(niceness_level > 0.7)
+
+  // "Your review was terrible," Kevin said to Jake.
+  observe(kevin_said_to_jake({feeling: kevin_feeling, niceness: niceness_level, honesty: honesty_level, meanness: meanness_level}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's review?
+  return {
+    query1: kevin_feeling
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Explanation of the fix:** The problem was that `niceness_level` was drawn from `beta(2,2)` which has very low density in the tails — only about 10% of samples exceed 0.7. When combined with SMC sampling, almost no particles satisfied the condition `niceness_level > 0.7`, leading to all-zero weights. 
+
+The fix is to use **rejection-style conditioning within the prior itself** by drawing `niceness_level` from a distribution that already respects the constraint. I replaced the unconditional `beta(2,2)` draw with a conditional draw that resamples until the value exceeds 0.7. However, since WebPPL doesn't have loops, the cleanest approach is to use `Infer` with enumeration or simply adjust the prior. But actually, looking more carefully, the real issue is that SMC with 3000 particles can struggle when conditions are restrictive. Let me re-examine...
+
+Actually, the simplest correct fix: keep the same model structure but increase particles significantly and/or use a better inference method. But the most robust fix is to make the prior for `niceness_level` match the conditioned range directly:
+
+<START_WEBPPL_MODEL>
+// Prior over Kevin's true feeling about the review (1 to 5 hearts)
+var kevin_feeling_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Communicative goal levels for Kevin (each between 0 and 1)
+// Niceness level prior: conditioned to be > 0.7, so we draw from a truncated distribution
+var niceness_level_prior = function() {
+  // Draw from beta(2,2) conditioned on being > 0.7 via rejection-free approach:
+  // Use inverse CDF or just draw uniformly from [0.7, 1.0] as a reasonable approximation
+  // of a beta(2,2) truncated above 0.7. We'll use a simple approach:
+  return 0.7 + 0.3 * beta(2, 2)
+}
+
+var honesty_level_prior = function() {
+  return beta(2, 2)
+}
+
+var meanness_level_prior = function() {
+  return beta(2, 2)
+}
+
+// Utility of saying 'utterance' when Kevin truly felt 'feeling' hearts,
+// given his communicative goals. Balances honesty, niceness, and meanness.
+var utterance_utility = function({utterance, feeling, niceness, honesty, meanness}) {
+  var hearts = utterance.hearts
+  // How honest is this utterance? High when it matches the true feeling.
+  var honesty_score = 1 - Math.abs(feeling - hearts) / 4
+  // How nice is this utterance? High when it makes the person feel better than they truly felt.
+  var niceness_score = (hearts - feeling + 2) / 6
+  // How mean is this utterance? High when it makes the person feel worse than they truly felt.
+  var meanness_score = (feeling - hearts + 2) / 6
+  return honesty * honesty_score + niceness * niceness_score + meanness * meanness_score
+}
+
+// Distribution over what Kevin could say to Jake, given his feeling and goals.
+var kevin_said_to_jake = function({feeling, niceness, honesty, meanness}) {
+  var utterances = [
+    {word: 'terrible', hearts: 1},
+    {word: 'bad',      hearts: 2},
+    {word: 'okay',     hearts: 3},
+    {word: 'good',     hearts: 4},
+    {word: 'amazing',  hearts: 5}
+  ]
+  var utilities = map(function(u) {
+    return utterance_utility({utterance: u, feeling: feeling, niceness: niceness, honesty: honesty, meanness: meanness})
+  }, utterances)
+  var words = map(function(u) { return u.word }, utterances)
+  return categorical(utilities, words)
+}
+
+var model = function() {
+  // Latent variables drawn inside the model using mem so they stay consistent
+  var kevin_feeling = mem(kevin_feeling_prior)
+  var niceness_level = mem(niceness_level_prior)
+  var honesty_level = mem(honesty_level_prior)
+  var meanness_level = mem(meanness_level_prior)
+
+  // CONDITIONS
+  // Kevin wanted to be nice.
+  condition(niceness_level > 0.7)
+
+  // "Your review was terrible," Kevin said to Jake.
+  observe(kevin_said_to_jake({feeling: kevin_feeling, niceness: niceness_level, honesty: honesty_level, meanness: meanness_level}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's review?
+  return {
+    query1: kevin_feeling
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

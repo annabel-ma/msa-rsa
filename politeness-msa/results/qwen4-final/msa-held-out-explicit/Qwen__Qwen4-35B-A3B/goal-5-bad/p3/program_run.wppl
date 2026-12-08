@@ -1,0 +1,107 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Based on the Rational Speech Act framework applied to politeness/honesty in communication.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The actual quality of Wendy's dance, on a scale from 1 heart (worst) to 5 hearts (best).
+var hearts = mem(function(who) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+})
+
+// Emma's communicative goal: honest (tell the truth), nice (make listener feel good), or mean (make listener feel bad).
+var goalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+}
+
+// Given the true hearts rating and a communicative goal, choose an utterance.
+// Each word has a literal meaning score (how well it describes a feeling of that intensity).
+// The speaker weights each word by how well it serves their active goal, with some noise.
+var speaker_utterance = function({hearts, goal}) {
+  // Compute how well each word serves the active goal
+  var word_scores = map(function(word) {
+    if (goal == 'honest') {
+      // Honest: prefer words whose literal meaning matches the true feeling
+      return literal_meaning({word: word, hearts: hearts})
+    } else if (goal == 'nice') {
+      // Nice: prefer positive-sounding words regardless of truth
+      return literal_meaning({word: word, hearts: 5})
+    } else {
+      // Mean: prefer negative-sounding words regardless of truth
+      return literal_meaning({word: word, hearts: 1})
+    }
+  }, words)
+  // Softmax-like selection with temperature to allow some noise
+  var alpha = 5
+  var scaled_scores = map(function(s) { return alpha * s }, word_scores)
+  return Infer({method: 'enumerate', model: function() {
+    return categorical({vs: words, ps: scaled_scores})
+  }})
+}
+
+var model = function() {
+  var h = hearts('wendys_dance')
+  var goal = goalPrior()
+
+  // CONDITIONS
+  // Emma actually felt that Wendy's dance deserved 5 out of 5 hearts.
+  condition(h == 5)
+  // "Your dance was bad," Emma said to Wendy.
+  observe(speaker_utterance({hearts: h, goal: goal}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

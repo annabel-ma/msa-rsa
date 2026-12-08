@@ -1,0 +1,77 @@
+<START_WEBPPL_MODEL>
+// Helper: painting quality (latent, shared across the scenario)
+var painting_quality = function() {
+  // Painting quality on a scale from 1 to 5 hearts.
+  // Uniform prior since we have no information about the painting beforehand.
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Robert's true feeling about the painting (1–5 hearts)
+var roberts_true_feeling = cache(function(speaker) {
+  // Robert's true feeling is determined by the painting quality, with some noise.
+  var quality = painting_quality()
+  // Add small Gaussian noise and round to nearest integer in [1,5]
+  var noisy_feeling = gaussian(quality, 0.5)
+  return Math.min(Math.max(Math.round(noisy_feeling), 1), 5)
+})
+
+// Whether Robert wanted to be mean
+var wanted_to_be_mean = cache(function(speaker) {
+  // Prior probability that someone wants to be mean is moderate.
+  return flip(0.4)
+})
+
+// The set of possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Speaker utterance model: depends on true feeling and whether they want to be mean
+var speaker_utterance = cache(function({speaker, listener}) {
+  return Infer({method: 'enumerate', model: function() {
+    var true_feeling = roberts_true_feeling(speaker)
+    var mean = wanted_to_be_mean(speaker)
+
+    // For each candidate utterance, compute how likely it is to be chosen.
+    // If not mean: choose word that best matches true feeling (using literal_meaning).
+    // If mean: choose word that is farthest from true feeling (to mislead).
+    var scores = map(function(utt) {
+      var lm = literal_meaning({word: utt, hearts: true_feeling})
+      // If mean, invert: prefer words whose literal meaning is far from true feeling
+      return mean ? (1 - lm) : lm
+    }, utterances)
+
+    // Use softmax-like weighting with temperature to allow some noise
+    var temperature = 2.0
+    var weights = map(function(s) { return Math.exp(s * temperature) }, scores)
+    var total = sum(weights)
+    var probs = map(function(w) { return w / total }, weights)
+
+    var chosen = categorical(probs, utterances)
+    return chosen
+  }})
+})
+
+var model = function() {
+  // Latent variables
+  var _painting_quality = painting_quality()
+  var _true_feeling = roberts_true_feeling('robert')
+  var _wanted_mean = wanted_to_be_mean('robert')
+
+  // CONDITIONS
+  // Robert wanted to be mean.
+  condition(wanted_to_be_mean('robert'))
+
+  // "Your painting was amazing," Robert said to Oliver.
+  observe(speaker_utterance({speaker: 'robert', listener: 'oliver'}), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Robert actually felt about Oliver's painting?
+  return {
+    query1: roberts_true_feeling('robert')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

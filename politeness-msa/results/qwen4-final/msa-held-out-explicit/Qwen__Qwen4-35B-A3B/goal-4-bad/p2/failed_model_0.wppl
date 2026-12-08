@@ -1,0 +1,173 @@
+/* ERROR:
+TypeError: t.softmax is not a function
+    at original-msa-replication/node_modules/adnn/ad/functions.js:542
+
+541| 	forward: function(t) {
+542| 		return t.softmax();
+     -----------^
+543| 	},
+
+    at /tmp/tmp64kr1au3.wppl:171
+
+170|     }, words)
+171|     return categorical(softmax(utilities), words)
+     -----------------------^
+172|   })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The five possible words Frank could use, ordered from most negative to most positive.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Each word's positivity level on a 0-1 scale (how positive the word is).
+  var word_positivity = {
+    terrible: 0,
+    bad: 0.25,
+    okay: 0.5,
+    good: 0.75,
+    amazing: 1
+  }
+
+  // How much each goal matters to Frank in this situation. Drawn from a uniform distribution over [0, 1].
+  // honesty_goal: how much Frank wants to accurately convey the true quality of the cake.
+  var honesty_goal = mem(function() { return uniform(0, 1) })
+
+  // niceness_goal: how much Frank wants to make Albert feel good about his work.
+  var niceness_goal = mem(function() { return uniform(0, 1) })
+
+  // meanness_goal: how much Frank wants to make Albert feel bad about his work.
+  var meanness_goal = mem(function() { return uniform(0, 1) })
+
+  // The utility of saying a given word, given Frank's actual feeling (hearts) and his goals.
+  // - Honesty component: how well the word's literal meaning matches the true hearts rating.
+  // - Niceness component: how positive the word is (makes the listener feel good).
+  // - Meanness component: how negative the word is (makes the listener feel bad).
+  var word_utility = function({word, hearts}) {
+    var h = honesty_goal()
+    var n = niceness_goal()
+    var m = meanness_goal()
+
+    // Honesty: the word's literal meaning for this heart level (0 to 1 scale).
+    // A word that literally means "good" scores high when hearts=4; "bad" scores low.
+    var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+    // Niceness: more positive words score higher under the niceness goal.
+    var niceness_score = word_positivity[word]
+
+    // Meanness: more negative words score higher under the meanness goal.
+    var meanness_score = 1 - word_positivity[word]
+
+    // Weighted sum of the three goal components.
+    return h * honesty_score + n * niceness_score + m * meanness_score
+  }
+
+  // Frank chooses a word via a softmax over utilities (with temperature to control noise).
+  var speaker = cache(function({person, hearts}) {
+    var temperature = 0.3
+    var utilities = map(function(word) {
+      return word_utility({word: word, hearts: hearts}) / temperature
+    }, words)
+    return categorical(softmax(utilities), words)
+  })
+
+  // CONDITIONS
+  // Frank actually felt that Albert's cake deserved 4 out of 5 hearts.
+  condition(hearts('frank') == 4)
+
+  // "Your cake was bad," Frank said to Albert.
+  observe(speaker({person: 'frank', hearts: 4}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Frank said, how likely do you think it is that Frank's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Frank said, how likely do you think it is that Frank's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Frank said, how likely do you think it is that Frank's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honesty_goal(),
+    query2: niceness_goal(),
+    query3: meanness_goal()
+  }
+}
+
+// We need a helper so that hearts can be used as a conditioned variable inside the model.
+// Since hearts is conditioned to be 4, we define it here as a function that returns the value.
+// But per the instructions, hearts should be drawn inside the model with mem().
+// Let's restructure:
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The five possible words Frank could use, ordered from most negative to most positive.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Each word's positivity level on a 0-1 scale (how positive the word is).
+  var word_positivity = {
+    terrible: 0,
+    bad: 0.25,
+    okay: 0.5,
+    good: 0.75,
+    amazing: 1
+  }
+
+  // How much each goal matters to Frank in this situation. Drawn from a uniform distribution over [0, 1].
+  var honesty_goal = mem(function() { return uniform(0, 1) })
+  var niceness_goal = mem(function() { return uniform(0, 1) })
+  var meanness_goal = mem(function() { return uniform(0, 1) })
+
+  // Frank's actual feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The utility of saying a given word, given Frank's actual feeling (hearts) and his goals.
+  var word_utility = function({word, hearts}) {
+    var h = honesty_goal()
+    var n = niceness_goal()
+    var m = meanness_goal()
+
+    // Honesty: the word's literal meaning for this heart level (0 to 1 scale).
+    var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+    // Niceness: more positive words score higher under the niceness goal.
+    var niceness_score = word_positivity[word]
+
+    // Meanness: more negative words score higher under the meanness goal.
+    var meanness_score = 1 - word_positivity[word]
+
+    // Weighted sum of the three goal components.
+    return h * honesty_score + n * niceness_score + m * meanness_score
+  }
+
+  // Frank chooses a word via a softmax over utilities (with temperature to control noise).
+  var speaker = cache(function({person, hearts}) {
+    var temperature = 0.3
+    var utilities = map(function(word) {
+      return word_utility({word: word, hearts: hearts}) / temperature
+    }, words)
+    return categorical(softmax(utilities), words)
+  })
+
+  // CONDITIONS
+  // Frank actually felt that Albert's cake deserved 4 out of 5 hearts.
+  condition(hearts('frank') == 4)
+
+  // "Your cake was bad," Frank said to Albert.
+  observe(speaker({person: 'frank', hearts: 4}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Frank said, how likely do you think it is that Frank's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Frank said, how likely do you think it is that Frank's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Frank said, how likely do you think it is that Frank's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honesty_goal(),
+    query2: niceness_goal(),
+    query3: meanness_goal()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

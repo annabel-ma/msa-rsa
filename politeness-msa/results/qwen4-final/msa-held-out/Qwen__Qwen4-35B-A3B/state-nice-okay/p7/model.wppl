@@ -1,0 +1,69 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Victoria's true emotional assessment of the poem, on a scale from 1 heart (terrible/worst) to 5 hearts (amazing/best).
+    // Prior centered around 3 (okay) with spread in both directions.
+    var victoria_hearts_prior = mem(function() {
+        return categorical([0.1, 0.2, 0.4, 0.2, 0.1], [1, 2, 3, 4, 5])
+    })
+
+    // Whether Victoria wanted to be nice (a latent variable; conditioned below).
+    var wanted_to_be_nice = mem(function() {
+        return flip(0.5)
+    })
+
+    // The literal utterance corresponding to each hearts level.
+    // Uses literal_meaning to determine which word best describes each feeling level.
+    var literal_utterance_for_hearts = cache(function(hearts) {
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        return argMax(function(u) {
+            return literal_meaning({word: u, hearts: hearts})
+        }, utterances)
+    })
+
+    // When Victoria wants to be nice, she tends to shift her reported valence upward
+    // from her true feeling. This models how a kind speaker inflates their assessment.
+    // kind_shift returns the distribution over how many levels up she shifts.
+    var kind_shift = function() {
+        return categorical([0.3, 0.5, 0.2], [0, 1, 2])
+    }
+
+    // Victoria's choice of what to say, depending on her true hearts and whether she wants to be nice.
+    // Returns a distribution over possible utterances.
+    // If not nice: says the literally true word for her hearts.
+    // If nice: may shift upward (more positive word), but never downward.
+    var victoria_said = mem(function() {
+        var hearts = victoria_hearts_prior()
+        var nice = wanted_to_be_nice()
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        return Infer({method: 'enumerate', model: function() {
+            var utt = uniformDraw(utterances)
+            if (!nice) {
+                factor(utt === literal_utterance_for_hearts(hearts) ? 1 : -1e10)
+            } else {
+                var shift = kind_shift()
+                var shifted_hearts = Math.min(hearts + shift, 5)
+                factor(utt === literal_utterance_for_hearts(shifted_hearts) ? 1 : -1e10)
+            }
+            return utt
+        }})
+    })
+
+    // CONDITIONS
+    // Victoria wanted to be nice.
+    condition(wanted_to_be_nice())
+    // "Your poem was okay," Victoria said to Jasmine.
+    observe(victoria_said(), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's poem?
+    return {
+        query1: victoria_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

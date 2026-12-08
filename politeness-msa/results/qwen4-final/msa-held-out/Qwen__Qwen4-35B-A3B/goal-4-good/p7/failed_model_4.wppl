@@ -1,0 +1,78 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp333xh7s5.wppl:49
+
+48|     var peter_goal = mem(function() {
+49|         return categorical(['honest', 'nice', 'mean'])
+    ---------------^
+50|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Peter's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    var peter_hearts = mem(function(poem) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Peter's communicative goal when responding to Ed's question.
+    var peter_goal = mem(function() {
+        return categorical(['honest', 'nice', 'mean'])
+    })
+
+    // The set of words Peter could use to describe the poem.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Peter's goal and true hearts, compute unnormalized weights for each possible utterance.
+    // For honest: weight by how well the word matches the true feeling (via literal_meaning), raised to power 3.
+    // For nice: boost positive words even if they don't perfectly match the true feeling.
+    // For mean: boost negative words even if they don't match the true feeling.
+    var utterance_weights = function(goal, hearts) {
+        return mapIndexed(function(i, word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+            var positivity = i / 4   // 0 for terrible, 1 for amazing
+            var negativity = 1 - i / 4
+            return goal === 'honest' ? Math.pow(lm + 0.01, 3) :
+                   goal === 'nice'   ? Math.pow(lm + 0.01, 1) * Math.pow(positivity + 0.1, 2) :
+                                       Math.pow(lm + 0.01, 1) * Math.pow(negativity + 0.1, 2)
+        }, utterances)
+    }
+
+    // Distribution over what Peter says, given his goal and true hearts.
+    // Returns a distribution object so that observe() can work with it.
+    var peter_said = function(args) {
+        var goal = args.goal || peter_goal()
+        var hearts = args.hearts || peter_hearts('poem')
+        var weights = utterance_weights(goal, hearts)
+        var total = sum(weights)
+        var probs = map(function(w) { return w / total }, weights)
+        return categorical(probs, utterances)
+    }
+
+    // CONDITIONS
+    // Peter actually felt that Ed's poem deserved 4 out of 5 hearts.
+    condition(peter_hearts('poem') == 4)
+    // "Your poem was good," Peter said to Ed.
+    observe(peter_said({speaker: 'peter', hearts: 4}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: peter_goal() == "honest",
+        query2: peter_goal() == "nice",
+        query3: peter_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,124 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Larry has an actual feeling about the movie, measured on a 1-to-5 heart scale. This is conditioned to be 2 hearts.
+
+Larry also has goals that influence what he says. He can prioritize being honest (telling Matt how good the movie really was), being nice (saying something that makes Matt feel good), or being mean (saying something that makes Matt feel bad). Each goal has a weight that varies by person and situation. Larry's dominant goal determines which word he chooses.
+
+The word Larry says depends on both his actual feeling and his goals. If he prioritizes honesty, he picks the word whose literal meaning best matches his true feeling using the literal_meaning function. If he prioritizes niceness, he picks a positive word regardless of his true feeling. If he prioritizes meanness, he picks a negative word regardless of his true feeling.
+
+Since we observe that Larry said "amazing" but his true feeling was only 2 hearts (which maps to a low literal meaning for "amazing"), this creates tension: if Larry were purely honest, he would not have said "amazing." The observation of "amazing" with low hearts should make us update toward goals of niceness or meanness rather than honesty. However, niceness would lead to positive words, while meanness would lead to negative words — so saying "amazing" (a very positive word) when feeling 2 hearts is more consistent with niceness than meanness, unless the meanness goal somehow manifested differently.
+
+Actually, rethinking: meanness means choosing words that make the person feel bad. Saying "amazing" would not make Matt feel bad, so meanness is unlikely given the utterance. Niceness means making Matt feel good, and "amazing" does that. Honesty means matching the true feeling, and "amazing" does not match 2 hearts well. So the posterior should strongly favor "nice" over "honest" and "mean."
+
+The model structure:
+- larry_hearts: Larry's actual feeling (conditioned to 2)
+- goals: Larry's goal weights for honest, nice, and mean (drawn from some distribution)
+- larry_goal: the dominant goal (depends on goals)
+- larry_said: the word Larry chose (depends on larry_hearts, larry_goal)
+
+For the speaker model, given the dominant goal:
+- honest: choose word proportional to literal_meaning(word, hearts)
+- nice: choose word biased toward positive words
+- mean: choose word biased toward negative words
+
+We observe larry_said == "amazing".
+
+- larry_goal: queried after conditioning
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- larry_hearts
+- goal_weights
+- larry_goal
+  - depends on: goal_weights
+- larry_said
+  - depends on: larry_hearts, larry_goal
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// FUNCTIONS
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Map each word to its position index (0=terrible ... 4=amazing)
+var wordPos = function(word) {
+    return indexOf(words, word);
+};
+
+// Given hearts (1-5) and a goal, compute the distribution over words
+var wordDistribution = function(hearts, goal) {
+    var logProbs;
+    if (goal === 'honest') {
+        // Choose word proportional to how well it describes the feeling
+        logProbs = map(function(w) {
+            var lm = literal_meaning({word: w, hearts: hearts});
+            return Math.max(lm, 0.01);
+        }, words);
+    } else if (goal === 'nice') {
+        // Bias toward positive words: higher probability for better words
+        // Use a softmax favoring high-position words
+        logProbs = mapIndexed(function(i, w) {
+            // Nice: prefer words that are positive (high index)
+            // But still somewhat influenced by truth
+            var positivity = i / (words.length - 1); // 0 to 1
+            return Math.exp(3 * positivity) + 0.1;
+        }, words);
+    } else { // mean
+        // Bias toward negative words
+        logProbs = mapIndexed(function(i, w) {
+            // Mean: prefer words that are negative (low index)
+            var negativity = 1 - i / (words.length - 1); // 0 to 1
+            return Math.exp(3 * negativity) + 0.1;
+        }, words);
+    }
+    // Normalize to probabilities
+    var total = sum(logProbs);
+    var probs = map(function(x) { return x / total; }, logProbs);
+    return categorical(probs, words);
+};
+
+// Model
+var model = function() {
+    // Larry's actual feeling (conditioned externally)
+    var larry_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // Goal weights: how much each goal matters to Larry
+    var goal_weights = mem(function() {
+        var h = Math.exp(gaussian(0, 1));
+        var n = Math.exp(gaussian(0, 1));
+        var m = Math.exp(gaussian(0, 1));
+        var total = h + n + m;
+        return {honest: h/total, nice: n/total, mean: m/total};
+    });
+
+    // Dominant goal
+    var larry_goal = mem(function() {
+        var gw = goal_weights();
+        return argMax(function(g) { return gw[g]; }, ['honest', 'nice', 'mean']);
+    });
+
+    // What Larry said
+    var larry_said = mem(function() {
+        var dist = wordDistribution(larry_hearts(), larry_goal());
+        return sample(dist, 'larry_said_dist');
+    });
+
+    // CONDITIONS
+    condition(larry_hearts() == 2);
+    observe(larry_said(), "amazing");
+
+    // QUERIES
+    var q1 = larry_goal() == "honest";
+    var q2 = larry_goal() == "nice";
+    var q3 = larry_goal() == "mean";
+
+    return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'rejection', samples: 10000, model: model});
+```
+<END_SCRATCHPAD>

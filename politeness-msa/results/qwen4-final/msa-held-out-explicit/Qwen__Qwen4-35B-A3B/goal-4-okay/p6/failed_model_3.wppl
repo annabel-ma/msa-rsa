@@ -1,0 +1,108 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp1i8atd7d.wppl:115
+
+114|     // "Your movie was okay," Peter said to Ed.
+115|     observe(peter_said({movie: 'ed_movie', hearts: 4}), "okay")
+     ----^
+116|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible utterances Peter could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Peter's actual feeling about Ed's movie on a hearts scale (1=worst, 5=best).
+    var peter_hearts = mem(function({movie}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+    })
+
+    // Peter's goal intensities for honesty, niceness, and meanness.
+    // Each is drawn independently from a Beta-like distribution over [0, 1].
+    // These represent how strongly each goal motivates Peter in this situation.
+    var peter_goal_intensities = mem(function() {
+      var honest_intensity = beta(2, 2)   // centered around 0.5
+      var nice_intensity = beta(2, 2)     // centered around 0.5
+      var mean_intensity = beta(1, 4)     // skewed low; meanness is less common
+      return {honest: honest_intensity, nice: nice_intensity, mean: mean_intensity}
+    })
+
+    // Given Peter's true feeling (hearts) and his goal intensities, compute the
+    // probability distribution over utterances using a softmax over utilities.
+    var utterance_distribution = function({movie, hearts}) {
+      var goals = peter_goal_intensities()
+
+      // For each candidate utterance, compute the utility as a weighted combination.
+      var utilities = map(function(utt) {
+        // How well does this word match the truth? (honesty utility)
+        var honesty_utility = literal_meaning({word: utt, hearts: hearts})
+
+        // Niceness utility: how much does this word make Ed feel good?
+        // A word that implies more hearts than the truth is "nice."
+        var implied_hearts_utt = argMax(function(h) { return literal_meaning({word: utt, hearts: h}) }, [1, 2, 3, 4, 5])
+        var niceness_utility = Math.max(0, implied_hearts_utt - hearts) / 4
+
+        // Meanness utility: how much does this word make Ed feel bad?
+        // A word that implies fewer hearts than the truth is "mean."
+        var meanness_utility = Math.max(0, hearts - implied_hearts_utt) / 4
+
+        // Weighted combination of utilities with small floor to avoid zeros.
+        return goals.honest * honesty_utility +
+               goals.nice * niceness_utility +
+               goals.mean * meanness_utility +
+               0.01
+      }, utterances)
+
+      // Softmax with temperature to convert utilities to probabilities.
+      var temperature = 0.3
+      var max_util = argMax(function(u) { return u }, utilities)
+      var exp_utilities = map(function(u) { return Math.exp((u - max_util) / temperature) }, utilities)
+      var total = sum(exp_utilities)
+      var probs = map(function(e) { return e / total }, exp_utilities)
+
+      return categorical({vs: utterances, ps: probs})
+    }
+
+    // What Peter said to Ed, given the movie and Peter's true feelings and goals.
+    // Returns a DISTRIBUTION over utterances so that observe() can call .score().
+    var peter_said = function({movie, hearts}) {
+      return utterance_distribution({movie: movie, hearts: hearts})
+    }
+
+    // Query helper: returns the intensity of a specific goal (on [0, 1]).
+    var peter_goal = function({goal}) {
+      var goals = peter_goal_intensities()
+      if (goal == 'honest') return goals.honest
+      if (goal == 'nice') return goals.nice
+      if (goal == 'mean') return goals.mean
+    }
+
+    // CONDITIONS
+    // Peter actually felt that Ed's movie deserved 4 out of 5 hearts.
+    condition(peter_hearts({movie: 'ed_movie'}) == 4)
+    // "Your movie was okay," Peter said to Ed.
+    observe(peter_said({movie: 'ed_movie', hearts: 4}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: peter_goal({goal: 'honest'}),
+        query2: peter_goal({goal: 'nice'}),
+        query3: peter_goal({goal: 'mean'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

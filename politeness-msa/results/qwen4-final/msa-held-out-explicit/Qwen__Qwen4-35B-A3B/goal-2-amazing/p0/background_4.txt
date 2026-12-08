@@ -1,0 +1,124 @@
+# score: 8.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Rebecca) observed something (Cheryl's monologue) and formed an internal evaluation of it. She then communicated her evaluation to someone else (Cheryl). The key causal structure involves:
+
+1. **Internal feeling**: Rebecca forms a genuine emotional evaluation of the monologue, represented on a hearts scale from 1 (terrible) to 5 (amazing). This is her true belief about quality.
+
+2. **Communicative goals**: Before speaking, Rebecca weighs different communicative goals — being honest (telling the truth), being nice (making Cheryl feel good), or being mean (making Cheryl feel bad). These goals vary by person and situation. Each goal has a weight/importance that determines which one dominates her word choice.
+
+3. **Word selection**: Given her internal feeling and her dominant goal, Rebecca selects a word from the set {terrible, bad, okay, good, amazing}. The `literal_meaning` function maps each word to how well it describes a given heart level. An honest speaker picks the word whose literal meaning best matches their true feeling. A nice speaker picks a word that is more positive than their true feeling (to make the person feel good). A mean speaker picks a word that is more negative than their true feeling.
+
+The listener (or observer) sees only the utterance and must reason backward: given what was said, what were the speaker's likely goals? If the speaker said "amazing" but we later learn the true feeling was low, we infer the speaker was probably not being honest — they were either being nice or mean (though in this case, saying "amazing" when feeling 2/5 hearts suggests niceness rather than meanness).
+
+Key relationships:
+- Rebecca's hearts determine what the honest word would be.
+- Rebecca's goal weights determine which goal is active.
+- Rebecca's hearts + goal together determine her utterance via the word-selection process.
+- Observing the utterance allows us to update beliefs about which goal was dominant.
+
+<START_CONCEPT_TRACE>
+- rebecca_hearts
+- goal_weights
+- rebecca_goal
+  - depends on: goal_weights
+- rebecca_said
+  - depends on: rebecca_hearts, rebecca_goal
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+// Helper: get the word that best matches a given number of hearts for an honest speaker
+var honest_word = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return argMax(function(w) { return literal_meaning({word: w, hearts: hearts}); }, words);
+};
+
+// Helper: get the word that makes the person feel good (nice speaker)
+var nice_word = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    // Nice speaker picks a word that is more positive than the truth
+    // They want the person to feel good, so they pick the most positive word
+    // but with some noise - sometimes they pick slightly less positive
+    var positive_words = ['good', 'amazing'];
+    var all_words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    // A nice speaker tends to overestimate positively
+    // Model: pick from words that are better than honest word, weighted by positivity
+    var scores = map(all_words, function(w) {
+        var lm = literal_meaning({word: w, hearts: hearts});
+        var word_positivity = indexOf([w], all_words) / (all_words.length - 1); // 0 to 1
+        // Prefer words that are positive but still somewhat plausible
+        return word_positivity * 2 + lm;
+    });
+    return categorical(normalize(scores), all_words);
+};
+
+// Helper: get the word that makes the person feel bad (mean speaker)
+var mean_word = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    // Mean speaker picks a word that is more negative than the truth
+    var scores = map(words, function(w) {
+        var lm = literal_meaning({word: w, hearts: hearts});
+        var word_negativity = 1 - (indexOf(words, w) / (words.length - 1)); // 0 to 1
+        return word_negativity * 2 + lm;
+    });
+    return categorical(normalize(scores), words);
+};
+
+// Helper to find index of element in array
+var indexOf = function(arr, elem) {
+    // Simple linear search
+    var result = 0;
+    var found = false;
+    var check = function(i) {
+        if (!found && arr[i] === elem) {
+            result = i;
+            found = true;
+        }
+        if (i < arr.length - 1 && !found) check(i + 1);
+    };
+    check(0);
+    return result;
+};
+
+var model = function() {
+    // Rebecca's actual feeling about the monologue (conditioned to 2 hearts)
+    var rebecca_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // Rebecca's communicative goals - which one dominates
+    var rebecca_goal = mem(function() {
+        return categorical([0.4, 0.4, 0.2], ['honest', 'nice', 'mean']);
+    });
+
+    // Rebecca's utterance based on her feeling and goal
+    var rebecca_said = mem(function() {
+        var honest_w = honest_word(rebecca_hearts);
+        var nice_w = nice_word(rebecca_hearts);
+        var mean_w = mean_word(rebecca_hearts);
+        
+        if (rebecca_goal === 'honest') {
+            return honest_w;
+        } else if (rebecca_goal === 'nice') {
+            return nice_w;
+        } else {
+            return mean_w;
+        }
+    });
+
+    // CONDITIONS
+    condition(rebecca_hearts === 2);
+    observe(rebecca_said, "amazing");
+
+    // QUERIES
+    var q1 = rebecca_goal === 'honest';
+    var q2 = rebecca_goal === 'nice';
+    var q3 = rebecca_goal === 'mean';
+
+    return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

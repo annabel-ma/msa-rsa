@@ -1,0 +1,126 @@
+/* ERROR:
+query1 is missing or not a number
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+    // Kara's true feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+    var karas_hearts = mem(function({speaker}) {
+        return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Prior over goals: honest, nice, or mean.
+    var goalPriorProbs = [0.6, 0.3, 0.1]
+    var goals = ['honest', 'nice', 'mean']
+
+    var kara_goal_prior = mem(function({speaker}) {
+        return categorical({vs: goals, ps: goalPriorProbs})
+    })
+
+    // The set of words Kara could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word literally describes a given number of hearts, using the empirical literal_meaning function.
+    var wordLiteralMeanings = function({hearts}) {
+        return map(function(word) {
+            return literal_meaning({word: word, hearts: hearts})
+        }, words)
+    }
+
+    // Compute unnormalized probability weights for saying each word given a goal and hearts.
+    var wordWeights = function({goal, hearts}) {
+        var baseMeanings = wordLiteralMeanings({hearts: hearts})
+        if (goal == 'honest') {
+            return map(function(m) { return Math.max(m, 0.001) }, baseMeanings)
+        } else if (goal == 'nice') {
+            // Shift toward more positive words by adding bonus proportional to word index.
+            return mapIndexed(function(i, m) {
+                return Math.max(m + i * 0.15, 0.001)
+            }, baseMeanings)
+        } else {
+            // Mean: shift toward more negative words by adding bonus inversely proportional to index.
+            return mapIndexed(function(i, m) {
+                return Math.max(m + (4 - i) * 0.15, 0.001)
+            }, baseMeanings)
+        }
+    }
+
+    // Normalize a list of weights into probabilities.
+    var normalizeWeights = function(weights) {
+        var total = sum(weights)
+        return map(function(w) { return w / total }, weights)
+    }
+
+    // The full utterance distribution: marginalize over goal, then pick a word.
+    var kara_said_to_molly = function({speaker, listener}) {
+        return Infer({method: 'enumerate', model: function() {
+            var goal = kara_goal_prior({speaker: speaker})
+            var hearts = karas_hearts({speaker: speaker})
+            var weights = wordWeights({goal: goal, hearts: hearts})
+            var probs = normalizeWeights(weights)
+            var word = categorical({vs: words, ps: probs})
+            return word
+        }})
+    }
+
+    // Helper: compute posterior probability of a specific goal given observed utterance and known hearts.
+    // Enumerates all (goal, hearts) pairs, conditions on hearts, factors by P(utterance|goal,hearts),
+    // then manually computes the normalized probability of the target goal.
+    var posteriorGoalProbability = function({speaker, targetGoal, observedUtterance, knownHearts}) {
+        var amazingIndex = argMax(function(w) { return w === observedUtterance ? 1 : 0 }, words)
+
+        // For each goal, compute the log-probability weight: log(prior(goal)) + log(P(observedUtterance | goal, hearts))
+        var logWeights = mapIndexed(function(i, goal) {
+            var priorGoal = goalPriorProbs[i]
+            var weights = wordWeights({goal: goal, hearts: knownHearts})
+            var probs = normalizeWeights(weights)
+            var utteranceProb = Math.max(probs[amazingIndex], 1e-10)
+            return Math.log(priorGoal) + Math.log(utteranceProb)
+        }, goals)
+
+        // Convert log-weights to normalized probabilities via softmax.
+        var maxLogW = max(function(x) { return x }, logWeights)
+        var expWeights = map(function(lw) { return Math.exp(lw - maxLogW) }, logWeights)
+        var totalExp = sum(expWeights)
+        var normalizedProbs = map(function(ew) { return ew / totalExp }, expWeights)
+
+        // Return the probability of the target goal.
+        var targetIndex = argMax(function(g) { return g === targetGoal ? 1 : 0 }, goals)
+        return normalizedProbs[targetIndex]
+    }
+
+    // Query functions: compute posterior probability of each goal type given observed utterance "amazing" and known hearts = 4.
+    var probability_karas_goal_is_honest = function({speaker}) {
+        return posteriorGoalProbability({speaker: speaker, targetGoal: 'honest', observedUtterance: 'amazing', knownHearts: 4})
+    }
+
+    var probability_karas_goal_is_nice = function({speaker}) {
+        return posteriorGoalProbability({speaker: speaker, targetGoal: 'nice', observedUtterance: 'amazing', knownHearts: 4})
+    }
+
+    var probability_karas_goal_is_mean = function({speaker}) {
+        return posteriorGoalProbability({speaker: speaker, targetGoal: 'mean', observedUtterance: 'amazing', knownHearts: 4})
+    }
+
+    // CONDITIONS
+    // Kara actually felt that Molly's review deserved 4 out of 5 hearts.
+    condition(karas_hearts({speaker: 'kara'}) == 4)
+
+    // "Your review was amazing," Kara said to Molly.
+    observe(kara_said_to_molly({speaker: 'kara', listener: 'molly'}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_karas_goal_is_honest({speaker: 'kara'}),
+        query2: probability_karas_goal_is_nice({speaker: 'kara'}),
+        query3: probability_karas_goal_is_mean({speaker: 'kara'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

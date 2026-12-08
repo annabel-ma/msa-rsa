@@ -1,0 +1,89 @@
+<START_WEBPPL_MODEL>
+// Model of Lucy's speech to Sarah about Sarah's movie.
+
+// The five possible utterances, ordered from most negative to most positive.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each word describes a feeling level (0-1), using the provided helper.
+var literalMeaningScores = function(hearts) {
+  return map(function(u) {
+    return literal_meaning({word: u, hearts: hearts})
+  }, utterances)
+}
+
+// Niceness scores: how pleasant each word is to hear (independent of true feeling).
+var nicenessScores = [0.05, 0.2, 0.5, 0.8, 0.95]
+
+// Meanness scores: how much the word makes the listener feel bad.
+var meannessScores = [0.95, 0.8, 0.5, 0.2, 0.05]
+
+// Lucy's actual feeling about the movie (1-5 hearts).
+var lucys_hearts = mem(function(person) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Lucy's goal weights drawn via normalized Exp(1) draws (equivalent to Dirichlet(1,1,1)).
+var lucys_goal_weights = mem(function() {
+  var g1 = exponential(1)
+  var g2 = exponential(1)
+  var g3 = exponential(1)
+  var total = g1 + g2 + g3
+  return {honest: g1 / total, nice: g2 / total, mean: g3 / total}
+})
+
+// Compute the probability of each utterance given hearts and goal weights.
+var utteranceProb = function(hearts, weights) {
+  var lmScores = literalMeaningScores(hearts)
+  var probs = mapIndexed(function(i, u) {
+    var lm = Math.max(lmScores[i], 0.001)
+    var ns = Math.max(nicenessScores[i], 0.001)
+    var ms = Math.max(meannessScores[i], 0.001)
+    return Math.pow(lm, weights.honest) * Math.pow(ns, weights.nice) * Math.pow(ms, weights.mean)
+  }, utterances)
+  var total = sum(probs)
+  return map(function(p) { return p / total }, probs)
+}
+
+// Lucy's speech model: given her true hearts, choose an utterance based on goal weights.
+var lucys_speech = function(args) {
+  var hearts = args.hearts
+  var weights = lucys_goal_weights()
+  var probs = utteranceProb(hearts, weights)
+  return categorical({vs: utterances, ps: probs})
+}
+
+// Determine which goal is dominant (has the highest weight).
+var lucys_goal = function() {
+  var weights = lucys_goal_weights()
+  var goals = ['honest', 'nice', 'mean']
+  var vals = [weights.honest, weights.nice, weights.mean]
+  var best_idx = argMax(function(i) { return vals[i] }, _.range(goals.length))
+  return goals[best_idx]
+}
+
+var model = function() {
+  // Draw Lucy's actual feeling and goal weights via mem
+  var hearts_lucy = lucys_hearts('lucy')
+  var goal = lucys_goal()
+
+  // CONDITIONS
+  // Lucy actually felt that Sarah's movie deserved 4 out of 5 hearts.
+  condition(lucys_hearts('lucy') == 4)
+  // "Your movie was bad," Lucy said to Sarah.
+  condition(lucys_speech({hearts: 4}) == 'bad')
+
+  // QUERIES
+  // Query 1: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

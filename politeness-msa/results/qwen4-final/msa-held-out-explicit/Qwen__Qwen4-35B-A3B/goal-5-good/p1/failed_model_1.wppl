@@ -1,0 +1,99 @@
+/* ERROR:
+Error: Parameter "scale" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmphwh9uy2v.wppl:56
+
+55|     var goal_honest = mem(function() {
+56|       return gamma({shape: 2, rate: 2}) // mean ~1.0, moderate variance
+    -------------^
+57|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Sarah's actual feeling about the cookie, on a scale of 1 heart (worst) to 5 hearts (best).
+    var sarah_hearts = mem(function() {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+    })
+
+    // Available words Sarah could use, ordered from most negative to most positive.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Goal strengths: how much each goal matters to Sarah in this situation.
+    // Drawn from gamma distributions so they are always non-negative and can vary widely.
+    // Higher strength means the goal has more influence on word choice.
+    var goal_honest = mem(function() {
+      return gamma({shape: 2, rate: 2}) // mean ~1.0, moderate variance
+    })
+
+    var goal_nice = mem(function() {
+      return gamma({shape: 2, rate: 2}) // mean ~1.0, moderate variance
+    })
+
+    var goal_mean = mem(function() {
+      return gamma({shape: 2, rate: 2}) // mean ~1.0, moderate variance
+    })
+
+    // For each candidate word, compute a utility score combining:
+    //   - Honesty: how well the word matches Sarah's true feeling (via literal_meaning)
+    //   - Niceness: how positive the word is (higher index = more positive), scaled by niceness goal
+    //   - Meanness: how negative the word is (lower index = more negative), scaled by meanness goal
+    // Then apply softmax with a temperature parameter to get a probability distribution over words.
+    var sarah_said = cache(function(hearts, honest_strength, nice_strength, mean_strength) {
+      var utilities = mapIndexed(function(i, word) {
+        // How well the word literally describes the feeling (0 to 1 range)
+        var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+        // Positivity of the word on a 0-1 scale (index 0 = terrible, index 4 = amazing)
+        var positivity = i / (words.length - 1)
+
+        // Niceness contribution: prefer positive words proportional to niceness goal
+        var niceness_score = nice_strength * positivity
+
+        // Meanness contribution: prefer negative words proportional to meanness goal
+        var meanness_score = mean_strength * (1 - positivity)
+
+        // Combined utility: weighted sum of all three goal contributions
+        return honest_strength * honesty_score + niceness_score + meanness_score
+      }, words)
+
+      // Softmax with temperature to convert utilities to probabilities
+      var max_util = max(function(x) { return x }, utilities)
+      var temperature = 0.3
+      var exp_utilities = map(function(u) { return Math.exp((u - max_util) / temperature) }, utilities)
+      var total = sum(exp_utilities)
+      var probs = map(function(eu) { return eu / total }, exp_utilities)
+
+      return categorical({vs: words, ps: probs})
+    })
+
+    // CONDITIONS
+    // Sarah actually felt that Lucy's cookie deserved 5 out of 5 hearts.
+    condition(sarah_hearts() == 5)
+    // "Your cookie was good," Sarah said to Lucy.
+    observe(sarah_said(sarah_hearts(), goal_honest(), goal_nice(), goal_mean()), "good")
+
+    // QUERIES
+    // Query 1: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    // We report each goal's strength relative to the total, giving a normalized measure of which goal dominated.
+    var total_goal = goal_honest() + goal_nice() + goal_mean()
+    return {
+        query1: goal_honest() / total_goal,
+        query2: goal_nice() / total_goal,
+        query3: goal_mean() / total_goal
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

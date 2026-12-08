@@ -1,0 +1,80 @@
+/* ERROR:
+TypeError: hearts is not a function
+    at /tmp/tmp4e5yc8cf.wppl:91
+
+90|   // Barbara actually felt that Stephanie's app deserved 2 out of 5 hearts.
+91|   condition(hearts('barbara') == 2)
+    ------------^
+92|   // "Your app was bad," Barbara said to Stephanie.
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of possible utterances and their heart-level anchors
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over Barbara's true feeling (1–5 hearts, uniform)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over Barbara's communicative goal
+var goalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+}
+
+// Given a goal, shift the perceived hearts value
+// honest: no shift; nice: shift up by 1; mean: shift down by 1
+var shifted_hearts = function({hearts, goal}) {
+  if (goal === 'nice') {
+    return Math.min(hearts + 1, 5)
+  } else if (goal === 'mean') {
+    return Math.max(hearts - 1, 1)
+  } else {
+    // honest
+    return hearts
+  }
+}
+
+// Speaker model: given Barbara's true hearts and her goal, produce a distribution over words
+var speaker_said = cache(function({person, hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var goal = goalPrior()
+    var perceived = shifted_hearts({hearts: hearts, goal: goal})
+    // Use literal_meaning to get how well each word describes the perceived hearts
+    var probs = map(function(w) {
+      return literal_meaning({word: w, hearts: perceived})
+    }, words)
+    // Normalize probabilities
+    var total = sum(probs)
+    var normalized = map(function(p) { return p / total }, probs)
+    return categorical({vs: words, ps: normalized})
+  }})
+})
+
+var model = function() {
+  // Barbara's true feeling about the app
+  var hearts = heartsPrior()
+  // Barbara's communicative goal
+  var goal = goalPrior()
+
+  // CONDITIONS
+  // Barbara actually felt that Stephanie's app deserved 2 out of 5 hearts.
+  condition(hearts('barbara') == 2)
+  // "Your app was bad," Barbara said to Stephanie.
+  observe(speaker_said({person: 'barbara', hearts: 2}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

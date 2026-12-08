@@ -1,0 +1,83 @@
+# score: 1.0
+<START_SCRATCHPAD>
+Lucy had a piano recital, and Sarah attended it. Lucy asks Sarah how the performance was.
+
+Sarah has an internal feeling about the recital performance, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This is her true, private assessment of the quality of the performance. The prior over this feeling is uniform across the five levels — we have no prior information about whether the recital was good or bad.
+
+Sarah also has a disposition toward niceness: she either wants to be nice to Lucy or she does not. In this scenario, she wanted to be nice.
+
+When Sarah speaks to Lucy, what she says depends on two things: her actual feeling (hearts) and whether she wanted to be nice. If Sarah did not want to be nice, she reports her true feeling using the literal meaning function — that is, she picks the word whose literal meaning best matches her hearts level (e.g., 1 heart → "terrible", 3 hearts → "okay", 5 hearts → "amazing"). If Sarah wanted to be nice, she may inflate her report to soften bad news: she shifts her reported hearts upward by some amount (e.g., reporting one or two levels higher than she truly feels), but still uses the same mapping from reported hearts to words via the literal meaning function. The idea is that a nice person doesn't want to hurt Lucy's feelings, so if the performance was below average, she rounds up her assessment before speaking.
+
+The key reasoning task for the listener (Lucy or an outside observer) is: given that Sarah said "terrible" and that Sarah wanted to be nice, what was her true feeling? Since even a nice speaker wouldn't completely reverse a very negative assessment, saying "terrible" despite wanting to be nice suggests the true feeling was quite low — likely 1 or 2 hearts. But since niceness causes inflation, there's some probability that the true feeling was even lower than what the utterance suggests, making "terrible" more surprising under high-true-feeling hypotheses.
+
+The model structure:
+- hearts: Sarah's true feeling, drawn uniformly from {1, 2, 3, 4, 5}.
+- wanted_to_be_nice: whether Sarah wants to be nice (conditioned to be true here).
+- said: the word Sarah says, which depends on hearts and wanted_to_be_nice. If not nice, the reported hearts equals the true hearts. If nice, the reported hearts is inflated (shifted up) relative to the true hearts, capped at 5. Then the word is chosen probabilistically based on how well each word matches the reported hearts via literal_meaning.
+
+We observe that Sarah said "terrible." We condition that she wanted to be nice. We query the posterior distribution over hearts.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+
+- nicePrior
+
+- reported_hearts
+  - depends on: hearts, wanted_to_be_nice
+
+- said
+  - depends on: reported_hearts
+
+- wanted_to_be_nice
+  - depends on: nicePrior
+</START_CONCEPT_TRACE>
+
+```webppl
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+};
+
+var nicePrior = function() {
+  return flip(0.5)
+};
+
+var reported_hearts = function(hearts, wanted_to_be_nice) {
+  if (!wanted_to_be_nice) {
+    return hearts;
+  } else {
+    // A nice person inflates their report by 1 or 2 hearts, capped at 5
+    var shift = flip(0.5) ? 1 : 2;
+    return Math.min(5, hearts + shift);
+  }
+};
+
+var said = function(hearts, wanted_to_be_nice) {
+  var rep = reported_hearts(hearts, wanted_to_be_nice);
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heartLevels = [1, 2, 3, 4, 5];
+  var scores = map(function(w) {
+    return literal_meaning({word: w, hearts: rep});
+  }, words);
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  return categorical(probs, words);
+};
+
+var wanted_to_be_nice = function() {
+  return nicePrior();
+};
+
+var model = function() {
+  var hearts = mem('hearts', function() { return heartsPrior(); });
+  var nice = mem('nice', function() { return wanted_to_be_nice(); });
+
+  condition(nice === true);
+  observe(said(hearts, nice), 'terrible');
+
+  return {hearts: hearts};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

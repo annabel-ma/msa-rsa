@@ -1,0 +1,73 @@
+<START_WEBPPL_MODEL>
+// Helper: the set of words Bill could use
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How positive a word is on a scale from -1 (very negative) to +1 (very positive)
+var word_positivity = function(word) {
+    var positivity_map = {
+        'terrible': -1.0,
+        'bad': -0.5,
+        'okay': 0.0,
+        'good': 0.5,
+        'amazing': 1.0
+    }
+    return positivity_map[word]
+}
+
+// The speaker model: given hearts and goals, choose a word
+var speaker = function({hearts, honesty_goal, niceness_goal, meanness_goal}) {
+    return Infer({method: 'enumerate', model: function() {
+        // Enumerate over all candidate words
+        var w = uniformDraw(words)
+
+        // How well does this word match the true feeling? (literal meaning, between 0 and 1)
+        var literal_match = literal_meaning({word: w, hearts: hearts})
+
+        // Niceness bonus: more positive words get a boost proportional to niceness goal
+        var niceness_bonus = niceness_goal * Math.max(0, word_positivity(w))
+
+        // Meanness bonus: more negative words get a boost proportional to meanness goal
+        var meanness_bonus = meanness_goal * Math.max(0, -word_positivity(w))
+
+        // Honesty pushes toward the best-matching word
+        var honesty_factor = honesty_goal * literal_match
+
+        // Combine all factors into the log-probability for this word
+        factor(honesty_factor + niceness_bonus + meanness_bonus)
+
+        return w
+    }})
+}
+
+var model = function() {
+    // Bill's true feeling about the poem: 1 heart (worst) to 5 hearts (best)
+    var hearts_fn = mem(function(person) { return uniformDraw([1, 2, 3, 4, 5]) })
+
+    // Bill's communicative goals in this situation, each drawn independently from [0, 1]
+    var honesty_goal_fn = mem(function(person) { return uniform(0, 1) })
+    var niceness_goal_fn = mem(function(person) { return uniform(0, 1) })
+    var meanness_goal_fn = mem(function(person) { return uniform(0, 1) })
+
+    // CONDITIONS
+    // Bill wanted to be honest.
+    condition(honesty_goal_fn('bill') > 0.5)
+
+    // "Your poem was amazing," Bill said to Tom.
+    observe(speaker({
+        hearts: hearts_fn('bill'),
+        honesty_goal: honesty_goal_fn('bill'),
+        niceness_goal: niceness_goal_fn('bill'),
+        meanness_goal: meanness_goal_fn('bill')
+    }), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's poem?
+    return {
+        query1: hearts_fn('bill')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

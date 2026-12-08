@@ -1,0 +1,139 @@
+# score: 4.0
+<START_SCRATCHPAD>
+Fiona gave a tap dance performance and asked Yvonne, who had just seen it, how it was. Yvonne's true feeling about the dance is represented as a number of hearts from 1 (worst) to 5 (best). In this situation, Yvonne actually felt that the dance deserved 5 hearts.
+
+Yvonne has communicative goals that influence what she says. She could prioritize being honest, meaning she wants her words to accurately reflect how good the dance really was. She could prioritize being nice, meaning she wants Fiona to feel good even if that leads her to exaggerate or soften her assessment. She could also prioritize being mean, meaning she might choose words that make Fiona feel worse than the dance deserved. These goal tendencies vary by person and situation; in general, each goal has some prior weight before considering the context.
+
+Before choosing words, Yvonne evaluates how well each possible word — "terrible," "bad," "okay," "good," or "amazing" — matches her true feeling using a literal-meaning function. This function maps a word and a hearts value to a score between 0 and 1 indicating how aptly the word describes a feeling of that intensity. For example, "amazing" would score high when hearts are 5 and low when hearts are 1.
+
+Yvonne then selects an utterance by weighing her goals against the fit of each word. An honest speaker picks the word whose literal meaning best matches her actual feeling. A nice speaker picks the word that would make Fiona feel as good as possible, which tends toward more positive words regardless of the true feeling. A mean speaker picks the word that would make Fiona feel as bad as possible. The relative importance of each goal determines the probability distribution over utterances: higher-priority goals pull the choice toward their preferred words, while lower-priority goals allow other words to be chosen with some residual probability.
+
+Fiona hears Yvonne's utterance but does not know Yvonne's true feeling or which goal dominated. To reason about Yvonne's goals, one must consider which goals would have made saying "Your dance was amazing" most likely, given that Yvonne truly felt 5 hearts. Since the dance genuinely deserved 5 hearts, honesty and niceness both point toward very positive words like "amazing," while meanness would push toward negative words. The observed utterance therefore provides evidence about which goal was most influential.
+
+<START_CONCEPT_TRACE>
+- yvonne_hearts
+- yvonne_goal_prior
+- yvonne_said
+  - depends on: yvonne_hearts, yvonne_goal_prior, literal_meaning
+- yvonne_goal
+  - depends on: yvonne_goal_prior, yvonne_said
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+// --- Helper functions ---
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// How much each word fits a given hearts level (0–1 scale)
+var wordFit = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts});
+};
+
+// What a purely nice speaker would say: the most positive word
+var nicestWord = function() {
+  return 'amazing';
+};
+
+// What a purely mean speaker would say: the most negative word
+var meanestWord = function() {
+  return 'terrible';
+};
+
+// Given hearts and a goal priority vector [honesty, niceness, meanness],
+// return a distribution over words.
+var utteranceDist = function(hearts, goalPriorities) {
+  var goalNames = ['honest', 'nice', 'mean'];
+  var totalWeight = sum(goalPriorities);
+  var normalizedWeights = map(function(w) { return w / totalWeight; }, goalPriorities);
+
+  // For each goal, compute a distribution over words
+  var goalDists = mapN(function(gi) {
+    var goal = goalNames[gi];
+    return Infer({method: 'enumerate', model: function() {
+      var word = uniformDraw(words);
+      var fit;
+      if (goal === 'honest') {
+        fit = wordFit(word, hearts);
+      } else if (goal === 'nice') {
+        // Nice: prefer positive words; bonus for words that are more positive
+        var posIndex = indexOf(nicestWord(), words);
+        var wordIdx = indexOf(word, words);
+        // Scale so nicest word gets highest preference
+        fit = 0.2 + 0.8 * (wordIdx / (words.length - 1));
+      } else {
+        // Mean: prefer negative words
+        var wordIdx = indexOf(word, words);
+        fit = 0.2 + 0.8 * ((words.length - 1 - wordIdx) / (words.length - 1));
+      }
+      factor(fit);
+      return word;
+    }});
+  }, goalNames);
+
+  // Mixture: sample a goal according to priorities, then sample word from that goal's dist
+  return Infer({method: 'enumerate', model: function() {
+    var gi = categorical(normalizedWeights, range(goalNames.length));
+    var word = sample(goalDists[gi]);
+    return word;
+  }});
+};
+
+// --- Model ---
+
+var model = function() {
+  // Yvonne's true feeling: conditioned to 5 hearts
+  var hearts = mem(function() {
+    return 5;
+  });
+  condition(hearts() == 5);
+
+  // Yvonne's goal priors: drawn from a Dirichlet-like distribution
+  var goalPriorities = mem(function() {
+    return dirichlet([1, 1, 1]);
+  });
+
+  // Yvonne chooses what to say based on her feelings and goals
+  var said = memo(function() {
+    return sample(utteranceDist(hearts(), goalPriorities()));
+  });
+
+  observe(said, 'amazing');
+
+  // Query: posterior over which goal was dominant
+  // We infer the goal by checking which goal's dist assigns highest likelihood
+  // to the observed word. We use the goal prior weights as a proxy.
+  var goalPosterior = Infer({method: 'enumerate', model: function() {
+    var gi = categorical(map(function(w) { return w / sum(goalPriorities()); }, goalPriorities()), range(3));
+    var goalName = ['honest', 'nice', 'mean'][gi];
+    // Score: how likely is this goal to produce the observed word?
+    var fit;
+    if (goalName === 'honest') {
+      fit = wordFit('amazing', hearts());
+    } else if (goalName === 'nice') {
+      var posIndex = indexOf(nicestWord(), words);
+      var wordIdx = indexOf('amazing', words);
+      fit = 0.2 + 0.8 * (wordIdx / (words.length - 1));
+    } else {
+      var wordIdx = indexOf('amazing', words);
+      fit = 0.2 + 0.8 * ((words.length - 1 - wordIdx) / (words.length - 1));
+    }
+    factor(fit);
+    return goalName;
+  }});
+
+  return {
+    yvonne_goal: goalPosterior
+  };
+};
+
+// Query 1: P(honest goal)
+Infer({method: 'repeat', samples: 1000, model: model}).map(function(r) { return r.yvonne_goal; }).filter(function(g) { return g == 'honest'; }).length / 1000;
+
+// Query 2: P(nice goal)
+Infer({method: 'repeat', samples: 1000, model: model}).map(function(r) { return r.yvonne_goal; }).filter(function(g) { return g == 'nice'; }).length / 1000;
+
+// Query 3: P(mean goal)
+Infer({method: 'repeat', samples: 1000, model: model}).map(function(r) { return r.yvonne_goal; }).filter(function(g) { return g == 'mean'; }).length / 1000;
+```
+<END_SCRATCHPAD>

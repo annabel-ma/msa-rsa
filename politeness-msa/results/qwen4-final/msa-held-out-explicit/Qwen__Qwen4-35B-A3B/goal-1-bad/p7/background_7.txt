@@ -1,0 +1,196 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Greg has tasted Colin's cake and is reporting his opinion to Colin. We need to model how Greg's internal feeling translates into an utterance, considering multiple communicative goals.
+
+Greg's actual feeling about the cake is represented on a scale from 1 heart (worst) to 5 hearts (best). This is given as evidence: Greg felt the cake deserved 1 heart.
+
+Greg has three communicative goals that vary in strength from person to person and situation to situation: being honest (telling Colin how good the cake really was), being nice (choosing words that make Colin feel good), and being mean (choosing words that make Colin feel bad). Each goal has an associated weight or importance that varies.
+
+Greg also has a set of possible utterances: "terrible," "bad," "okay," "good," or "amazing." Each word corresponds to a level of quality. The word "bad" maps to approximately 2 hearts on the scale, while "terrible" maps to 1 heart, "okay" to 3, "good" to 4, and "amazing" to 5.
+
+Greg chooses his utterance by weighing each goal. If honesty dominates, he picks the word whose heart-level best matches his true feeling. If niceness dominates, he picks a word that overstates the quality (making Colin feel better than the cake deserved). If meanness dominates, he picks a word that understates the quality. The relative weights of these goals determine which word Greg actually says.
+
+Given that Greg felt 1 heart but said "bad" (which corresponds to ~2 hearts), we can reason backward about which combination of goals would most likely produce this utterance. Saying "bad" for a 1-heart experience could reflect moderate honesty with some niceness (upgrading slightly), low honesty with high niceness, or other combinations.
+
+The queries ask us to infer the posterior probability of each goal (honest, nice, mean) being dominant or important, given the observed utterance and the known feeling.
+
+<START_CONCEPT_TRACE>
+- hearts
+  - depends on: nothing (given as condition)
+
+- goal_weights
+  - depends on: nothing (drawn as prior)
+
+- word_heart_mapping
+  - depends on: nothing (fixed mapping from words to heart levels)
+
+- utterance_from_goals
+  - depends on: hearts, goal_weights, word_heart_mapping
+
+- greg_said
+  - depends on: utterance_from_goals
+
+- goal_importance
+  - depends on: goal_weights, utterance_from_goals
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map from words to heart levels
+var word_heart_mapping = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var hearts = [1, 2, 3, 4, 5];
+    return words[hearts.indexOf(hearts)]; // just index lookup
+};
+
+var word_to_hearts = {
+    'terrible': 1,
+    'bad': 2,
+    'okay': 3,
+    'good': 4,
+    'amazing': 5
+};
+
+var all_words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Goal weights: drawn from a Dirichlet-like distribution
+var goal_weights = function() {
+    var honest_w = gamma(2, 1);
+    var nice_w = gamma(2, 1);
+    var mean_w = gamma(2, 1);
+    var total = honest_w + nice_w + mean_w;
+    return {honest: honest_w / total, nice: nice_w / total, mean: mean_w / total};
+};
+
+// Given hearts and goal weights, compute probability of each word
+var utterance_dist = function(hearts_val, weights) {
+    var probs = map(function(word) {
+        var target_hearts = word_to_hearts[word];
+        // How well does this word match honesty? (closer = better)
+        var honest_score = literal_meaning({word: word, hearts: hearts_val});
+        // How well does this word serve niceness? (higher hearts = nicer)
+        var nice_score = target_hearts / 5;
+        // How well does this word serve meanness? (lower hearts = meaner)
+        var mean_score = 1 - target_hearts / 5;
+        
+        var utility = weights.honest * honest_score + 
+                      weights.nice * nice_score + 
+                      weights.mean * mean_score;
+        return utility;
+    }, all_words);
+    
+    var sum_probs = sum(probs);
+    var normalized = map(function(p) { return p / sum_probs; }, probs);
+    return categorical(normalized, all_words);
+};
+
+var greg_said = function() {
+    var h = mem(function() { return hearts('greg'); });
+    var w = mem(function() { return goal_weights(); });
+    return utterance_dist(h, w);
+};
+
+var hearts = cache(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5]);
+});
+
+var model = function() {
+    var h = hearts('greg');
+    var w = goal_weights();
+    var said = Infer({method: 'enumerate', model: function() {
+        return utterance_dist(h, w);
+    }});
+    return {hearts: h, weights: w, said: said};
+};
+
+condition(hearts('greg') == 1);
+observe(greg_said(), 'bad');
+
+// Query 1: likelihood that Greg's goal was to be honest
+Infer({method: 'rejection', samples: 5000, model: model})
+.filter(function(s) { return s.weights.honest > 0.4; })
+.length / 5000;
+```
+
+Hmm, let me reconsider the approach. The queries ask about whether Greg's goal was honest, nice, or mean — not about exact weight thresholds. Let me think about what "goal was to be honest" means more carefully. It likely means: was honesty the dominant goal? Or perhaps it asks about the posterior probability of each goal being important/high.
+
+Let me restructure:
+
+```javascript
+var word_to_hearts = {
+    'terrible': 1,
+    'bad': 2,
+    'okay': 3,
+    'good': 4,
+    'amazing': 5
+};
+
+var all_words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var goal_weights = function() {
+    var honest_w = gamma(2, 1);
+    var nice_w = gamma(2, 1);
+    var mean_w = gamma(2, 1);
+    var total = honest_w + nice_w + mean_w;
+    return {honest: honest_w / total, nice: nice_w / total, mean: mean_w / total};
+};
+
+var utterance_dist = function(hearts_val, weights) {
+    var utilities = mapIndexed(function(i, word) {
+        var target_hearts = word_to_hearts[word];
+        var honest_score = literal_meaning({word: word, hearts: hearts_val});
+        var nice_score = target_hearts / 5;
+        var mean_score = 1 - target_hearts / 5;
+        
+        var utility = weights.honest * honest_score + 
+                      weights.nice * nice_score + 
+                      weights.mean * mean_score;
+        return Math.exp(utility * 5); // softmax temperature
+    }, all_words);
+    
+    var total_util = sum(utilities);
+    var probs = map(function(u) { return u / total_util; }, utilities);
+    return categorical(probs, all_words);
+};
+
+var hearts = cache(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5]);
+});
+
+var greg_said = function() {
+    var h = hearts('greg');
+    var w = goal_weights();
+    return utterance_dist(h, w);
+};
+
+var model = function() {
+    var h = hearts('greg');
+    var w = goal_weights();
+    var said = Infer({method: 'enumerate', model: function() {
+        return utterance_dist(h, w);
+    }});
+    return {hearts: h, weights: w, said: said};
+};
+
+condition(hearts('greg') == 1);
+observe(greg_said(), 'bad');
+
+// Query 1: probability that honesty was the dominant goal
+var samples = Infer({method: 'rejection', samples: 10000, model: model});
+var honest_dominant = filter(function(s) { 
+    return s.weights.honest > s.weights.nice && s.weights.honest > s.weights.mean; 
+}, samples);
+console.log("Honest dominant:", honest_dominant.length / samples.length);
+
+var nice_dominant = filter(function(s) { 
+    return s.weights.nice > s.weights.honest && s.weights.nice > s.weights.mean; 
+}, samples);
+console.log("Nice dominant:", nice_dominant.length / samples.length);
+
+var mean_dominant = filter(function(s) { 
+    return s.weights.mean > s.weights.honest && s.weights.mean > s.weights.nice; 
+}, samples);
+console.log("Mean dominant:", mean_dominant.length / samples.length);
+```
+<END_SCRATCHPAD>

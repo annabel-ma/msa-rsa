@@ -1,0 +1,78 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpkz8z8oif.wppl:84
+
+83|   // "Your monologue was amazing," Matt said to Larry.
+84|   observe(matt_said({hearts: 5}), 'amazing');
+    --^
+85|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Matt's actual feeling about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+  var matt_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Each communicative goal is independently active or not.
+  // Being honest means choosing words that accurately reflect true feelings.
+  // Being nice means choosing words that make the listener feel good.
+  // Being mean means choosing words that make the listener feel bad.
+  var honest_goal = mem(function() { return flip(0.5); });
+  var nice_goal = mem(function() { return flip(0.5); });
+  var mean_goal = mem(function() { return flip(0.5); });
+
+  // The set of words Matt could use to describe the monologue.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+  // Compute scores for each word based on which goals are active and how Matt actually felt.
+  // - Honesty: score by literal_meaning (how well the word matches the true hearts rating).
+  // - Niceness: score by closeness to a positive sentiment (~0.8), so "good" and "amazing" score high.
+  // - Meanness: score by inverse of literal_meaning, so negative words score high.
+  var word_scores = function({hearts}) {
+    return map(function(w) {
+      var lm = literal_meaning({word: w, hearts: hearts});
+      var honesty_score = honest_goal() ? lm : 0;
+      var niceness_score = nice_goal() ? (1 - Math.abs(lm - 0.8)) : 0;
+      var meanness_score = mean_goal() ? (1 - lm) : 0;
+      return honesty_score + niceness_score + meanness_score;
+    }, words);
+  };
+
+  // Matt chooses a word according to a categorical distribution over the summed goal scores.
+  var matt_said = mem(function({hearts}) {
+    var scores = word_scores({hearts: hearts});
+    return categorical(scores, words);
+  });
+
+  // CONDITIONS
+  // Matt actually felt that Larry's monologue deserved 5 out of 5 hearts.
+  condition(matt_hearts() == 5);
+  // "Your monologue was amazing," Matt said to Larry.
+  observe(matt_said({hearts: 5}), 'amazing');
+
+  // QUERIES
+  // Query 1: Based on what Matt said, how likely do you think it is that Matt's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Matt said, how likely do you think it is that Matt's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Matt said, how likely do you think it is that Matt's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honest_goal(),
+    query2: nice_goal(),
+    query3: mean_goal()
+  };
+};
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

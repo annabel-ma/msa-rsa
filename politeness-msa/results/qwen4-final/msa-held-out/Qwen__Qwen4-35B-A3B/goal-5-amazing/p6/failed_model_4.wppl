@@ -1,0 +1,81 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp218g0h0t.wppl:88
+
+87|     // "Your monologue was amazing," Matt said to Larry.
+88|     observe(matt_said(), 'amazing')
+    ----^
+89|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Matt actually felt that Larry's monologue deserved some number of hearts (1 = worst to 5 = best).
+    var matt_hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // Matt has a communicative goal that influences his word choice. Each goal is equally likely a priori.
+    var goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]});
+    });
+
+    // Given Matt's true feeling (hearts) and goal, he selects a word from {terrible, bad, okay, good, amazing}.
+    // The probability depends on both his goal and how well each word matches his feeling.
+    var matt_said = function() {
+      var hearts = matt_hearts('matt');
+      var g = goal();
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+      // literal_meaning returns how well each word describes a feeling with the given hearts rating (0 to 1).
+      var lm = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words);
+
+      // Scores depend on the goal:
+      // Honest: weight the literal meaning heavily (report true opinion accurately)
+      // Nice: tend toward positive words regardless of true feeling
+      // Mean: tend toward negative words regardless of true feeling
+      var scores = mapIndexed(function(i, l) {
+        return g === 'honest' ? 8 * l :
+               g === 'nice'   ? 2 * l + (i >= 3 ? 3 : 0) :
+                                2 * l - (i <= 1 ? 3 : 0);
+      }, lm);
+
+      // Manually implement softmax-style categorical from scores for numerical stability.
+      var maxScore = max(function(x) { return x }, scores);
+      var expScores = map(function(s) { return Math.exp(s - maxScore) }, scores);
+      var totalExp = sum(expScores);
+      var probs = map(function(e) { return e / totalExp }, expScores);
+
+      return categorical({ps: probs, vs: words});
+    };
+
+    // CONDITIONS
+    // Matt actually felt that Larry's monologue deserved 5 out of 5 hearts.
+    condition(matt_hearts('matt') == 5)
+
+    // "Your monologue was amazing," Matt said to Larry.
+    observe(matt_said(), 'amazing')
+
+    // QUERIES
+    // Query 1: Based on what Matt said, how likely do you think it is that Matt's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Matt said, how likely do you think it is that Matt's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Matt said, how likely do you think it is that Matt's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: goal() == 'honest',
+      query2: goal() == 'nice',
+      query3: goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

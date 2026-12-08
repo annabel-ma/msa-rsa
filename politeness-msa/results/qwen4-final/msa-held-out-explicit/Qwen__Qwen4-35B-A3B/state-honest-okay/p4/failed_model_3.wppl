@@ -1,0 +1,99 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpr6_ef0_v.wppl:86
+
+85| 
+86|   return categorical({vs: utterance_words, ps: probs})
+    ---------^
+87| }
+*/
+<START_WEBPPL_MODEL>
+// Patrick's true feeling about Nathan's review, on a scale from 1 heart (worst) to 5 hearts (best).
+var patrick_hearts_prior = function() {
+  // Uniform prior over the five heart levels.
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Goal weights that vary by person and situation: honesty, niceness, meanness.
+// Each weight is drawn independently from a Beta-like distribution on [0, 1].
+var patrick_goal_weights = function() {
+  var honesty_weight = beta(2, 2)   // centered around 0.5
+  var niceness_weight = beta(2, 2)  // centered around 0.5
+  var meanness_weight = beta(2, 2)  // centered around 0.5
+  return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+}
+
+// The set of possible utterances.
+var utterance_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The ideal heart rating each word corresponds to.
+var utterance_ideal_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+// Given Patrick's true feeling (hearts) and his goal weights, compute the probability
+// of each utterance. The literal meaning of each word tells us how well it matches
+// the true feeling. Honesty pushes toward the best-matching word; niceness shifts
+// upward; meanness shifts downward.
+var patrick_utterance_distribution = function(hearts, goal_weights) {
+  // For each candidate utterance, compute a utility score.
+  var scores = map(function(word) {
+    var ideal = utterance_ideal_hearts[word]
+    // How well does this word match the true feeling? (literal meaning, 0 to 1)
+    var lm = literal_meaning({word: word, hearts: hearts})
+    // Niceness bonus: higher if the word implies a better rating than the truth.
+    var niceness_bonus = Math.max(0, ideal - hearts) / 4.0
+    // Meanness bonus: higher if the word implies a worse rating than the truth.
+    var meanness_bonus = Math.max(0, hearts - ideal) / 4.0
+    // Combined utility: honesty drives accuracy, niceness/meanness shift the choice.
+    return goal_weights.honesty * lm + goal_weights.niceness * niceness_bonus - goal_weights.meanness * meanness_bonus
+  }, utterance_words)
+
+  // Convert scores to probabilities via softmax with temperature 1.
+  var max_score = max(function(x){return x}, scores)
+  var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+  var total = sum(exp_scores)
+  var probs = map(function(s) { return s / total }, exp_scores)
+
+  return categorical({vs: utterance_words, ps: probs})
+}
+
+// Whether a given athlete wanted to be honest: defined as having an above-average honesty weight.
+var wanted_to_be_honest = function(athlete) {
+  var gw = mem(function() { return patrick_goal_weights() })
+  return gw.honesty > 0.5
+}
+
+var model = function() {
+  // Draw Patrick's true feeling about the review (1-5 hearts).
+  var hearts = patrick_hearts_prior()
+
+  // Draw Patrick's communicative goal weights for this situation.
+  var goal_weights = mem(function() { return patrick_goal_weights() })
+
+  // Determine what Patrick said based on his true feeling and goals.
+  var patrick_said_dist = patrick_utterance_distribution(hearts, goal_weights)
+
+  // CONDITIONS
+  // Patrick wanted to be honest.
+  condition(wanted_to_be_honest('patrick'))
+
+  // "Your review was okay," Patrick said to Nathan.
+  observe(patrick_said_dist, "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Patrick actually felt about Nathan's review?
+  return {
+    query1: hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

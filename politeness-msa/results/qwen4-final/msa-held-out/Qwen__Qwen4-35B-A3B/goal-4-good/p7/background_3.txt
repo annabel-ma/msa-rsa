@@ -1,0 +1,79 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Peter read Ed's poem and formed a genuine feeling about it, represented as a number of hearts from 1 (worst) to 5 (best). This true feeling is independent of any social considerations.
+
+When asked for feedback, Peter has a goal that shapes how he communicates. His goal could be "honest" (he wants to tell Ed the truth), "nice" (he wants to protect Ed's feelings with a kind but possibly softened assessment), or "mean" (he wants to hurt or tease Ed by saying something harsher than he feels). The prior over goals might depend on context—for instance, being asked directly by the author might make honesty somewhat more likely—but all three are possible.
+
+Given his goal and his true feeling, Peter chooses a word from the set {terrible, bad, okay, good, amazing}. Each word corresponds to a range of hearts via the literal_meaning function: terrible maps best to 1 heart, bad to 2, okay to 3, good to 4, and amazing to 5. However, Peter does not always pick the word that perfectly matches his feeling. If his goal is honest, he picks the word whose literal meaning is closest to his true hearts value, with some noise (e.g., softmax over word utilities). If his goal is nice, he may shift toward a more positive word than his true feeling warrants—giving extra weight to words that are more favorable than what the feeling strictly merits. If his goal is mean, he may shift toward a more negative word than his true feeling warrants.
+
+A pragmatic listener (Ed, or an observer reasoning about Peter) hears the word and infers Peter's goal by considering which goal would have made Peter most likely to say that word given his true feeling. The listener knows the true feeling (since it is conditioned upon) and reasons backward: if Peter felt 4 hearts but said "good," that is consistent with honesty (since "good" matches 4 hearts well), but also potentially with niceness (if niceness pushes toward slightly more positive words) or meanness (less so). The likelihood of each word under each goal, combined with the prior over goals, gives the posterior over goals.
+
+Key causal chain: peter_hearts → peter_goal → peter_said (the word chosen depends on both hearts and goal).
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- peter_hearts
+- peter_goal_prior
+- peter_goal
+  - depends on: peter_goal_prior
+- literal_meaning
+- peter_word_utility
+  - depends on: peter_hearts, peter_goal, literal_meaning
+- peter_said
+  - depends on: peter_word_utility, peter_hearts, peter_goal
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// Helper: prior over goals
+var peter_goal_prior = function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+};
+
+// Utility of each word given hearts and goal
+var peter_word_utility = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heart_values = [1, 2, 3, 4, 5];
+  // For each word, compute how well it matches the feeling, adjusted by goal
+  return map(function(word) {
+    var lm = literal_meaning({word: word, hearts: hearts});
+    // Adjust based on goal:
+    // honest: use lm directly
+    // nice: boost words that are more positive than the feeling (shift up)
+    // mean: boost words that are more negative than the feeling (shift down)
+    var word_heart = heart_values[words.indexOf(word)];
+    var shift = word_heart - hearts; // positive means word is more positive than feeling
+    var adjusted = goal === 'honest' ? lm :
+                   goal === 'nice' ? lm + 0.3 * Math.max(shift, 0) :
+                   /* mean */ lm + 0.3 * Math.max(-shift, 0);
+    return adjusted;
+  }, words);
+};
+
+// Peter says a word drawn from softmax over utilities
+var peter_said = function(params) {
+  var speaker = params.speaker;
+  var hearts = params.hearts;
+  var goal = mem(peter_goal());
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var utilities = peter_word_utility(hearts, goal);
+  // Softmax with temperature
+  var max_u = max(function(x){return x}, utilities);
+  var exp_utils = map(function(u) { return Math.exp(u * 3 - max_u * 3); }, utilities);
+  var sum_exp = sum(exp_utils);
+  var probs = map(function(e) { return e / sum_exp; }, exp_utils);
+  return categorical(probs, words);
+};
+
+var model = function() {
+  var hearts = mem(peter_hearts('poem'));
+  var goal = mem(peter_goal());
+  var said = observe(peter_said({speaker: 'peter', hearts: hearts}), 'good');
+  condition(hearts == 4);
+  return {goal: goal};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

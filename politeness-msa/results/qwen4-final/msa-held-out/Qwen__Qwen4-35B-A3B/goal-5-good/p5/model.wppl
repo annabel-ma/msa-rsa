@@ -1,0 +1,67 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Henry's actual feeling about the song, from 1 heart (worst) to 5 hearts (best).
+    var henry_hearts = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Henry's communicative goal when speaking to George.
+    var henry_goal = mem(function({person}) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    })
+
+    // The words Henry could use to describe the song.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Helper: given a target hearts value, compute a normalized word probability array
+    // using literal_meaning raised to a power to sharpen the match.
+    var wordProbsForHearts = function(target_hearts) {
+        var raw_scores = map(function(word) {
+            return Math.pow(literal_meaning({word: word, hearts: target_hearts}), 4) + 0.001
+        }, words)
+        var total = _.sum(raw_scores)
+        return map(function(s) { return s / total }, raw_scores)
+    }
+
+    // Given Henry's hearts and goal, what word does he say?
+    // Returns a distribution (via Infer) so that observe can call .score on it.
+    var henry_said = function({hearts, goal}) {
+        return Infer({method: 'enumerate', model: function() {
+            if (goal === 'honest') {
+                // Say the word that best matches true feeling
+                return categorical({vs: words, ps: wordProbsForHearts(hearts)})
+            } else if (goal === 'nice') {
+                // Inflate perception: pretend the song was better than it truly was
+                var inflated_hearts = Math.min(hearts + 1, 5)
+                return categorical({vs: words, ps: wordProbsForHearts(inflated_hearts)})
+            } else {
+                // Mean: deflate perception: pretend the song was worse than it truly was
+                var deflated_hearts = Math.max(hearts - 1, 1)
+                return categorical({vs: words, ps: wordProbsForHearts(deflated_hearts)})
+            }
+        }})
+    }
+
+    // CONDITIONS
+    // Henry actually felt that George's song deserved 5 out of 5 hearts.
+    condition(henry_hearts('henry') == 5)
+    // "Your song was good," Henry said to George.
+    observe(henry_said({hearts: henry_hearts('henry'), goal: henry_goal('henry')}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Henry said, how likely do you think it is that Henry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Henry said, how likely do you think it is that Henry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Henry said, how likely do you think it is that Henry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: henry_goal('henry') == 'honest',
+        query2: henry_goal('henry') == 'nice',
+        query3: henry_goal('henry') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

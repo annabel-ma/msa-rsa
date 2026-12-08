@@ -1,0 +1,121 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpixgcvip0.wppl:118
+
+117| 
+118|   return categorical({ps: probs, vs: words})
+     ---------^
+119| })
+*/
+<START_WEBPPL_MODEL>
+// Helper: monologue quality (unobserved latent, 0-1 scale)
+var monologue_quality = function() {
+  // The monologue quality is drawn from a beta-like distribution centered around moderate quality
+  return gaussian(0.5, 0.2)
+}
+
+// Jenny's actual feeling about the monologue (1-5 hearts scale)
+var jennys_feeling = cache(function(target) {
+  var quality = monologue_quality()
+  // Map quality to expected hearts: quality 0 -> ~1 heart, quality 1 -> ~5 hearts
+  var expected_hearts = 1 + quality * 4
+  // Add noise since different people react differently
+  var noisy_hearts = gaussian(expected_hearts, 0.7)
+  // Clamp to 1-5 range and round to nearest integer
+  return Math.min(Math.max(Math.round(noisy_hearts), 1), 5)
+})
+
+// Communicative goals - each person has varying intensities per situation
+var honesty_goal = cache(function(person) {
+  // Honesty goal intensity on a 0-1 scale
+  return gaussian(0.5, 0.25)
+})
+
+var niceness_goal = cache(function(person) {
+  // Niceness goal intensity on a 0-1 scale
+  return gaussian(0.5, 0.25)
+})
+
+var meanness_goal = cache(function(person) {
+  // Meanness goal intensity on a 0-1 scale
+  return gaussian(0.3, 0.2)
+})
+
+// Whether a person wanted to be honest (honesty dominates other goals)
+var wanted_to_be_honest = cache(function(person) {
+  var h = honesty_goal(person)
+  var n = niceness_goal(person)
+  var m = meanness_goal(person)
+  return h > n && h > m
+})
+
+// Word choice distribution given feeling and goals
+// Words map to "ideal" heart levels: terrible=1, bad=2, okay=3, good=4, amazing=5
+var word_choice_distribution = cache(function(speaker, listener, feeling) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var ideal_hearts = [1, 2, 3, 4, 5]
+
+  var h = honesty_goal(speaker)
+  var n = niceness_goal(speaker)
+  var m = meanness_goal(speaker)
+
+  // Normalize goals so they sum to 1
+  var total = h + n + m
+  var h_norm = h / total
+  var n_norm = n / total
+  var m_norm = m / total
+
+  // For each word, compute utility based on goals
+  // Honest utility: how well the word matches the true feeling (higher literal_meaning = better)
+  // Nice utility: how positive the word is (upward shift from true feeling)
+  // Mean utility: how negative the word is (downward shift from true feeling)
+  var utilities = map(function(word) {
+    var honest_util = literal_meaning({word: word, hearts: feeling})
+    // Niceness: prefer more positive words regardless of truth
+    var nice_shift = 0.5 + 0.1 * (ideal_hearts[_.includes(words, word)] - 3)
+    var nice_util = literal_meaning({word: word, hearts: Math.round(feeling + 1.5)})
+    // Meanness: prefer more negative words
+    var mean_util = literal_meaning({word: word, hearts: Math.round(feeling - 1.5)})
+    return h_norm * honest_util + n_norm * nice_util + m_norm * mean_util
+  }, words)
+
+  // Convert utilities to probabilities via softmax-like approach
+  var max_util = max(function(w) { return w }, utilities)
+  var exp_utilities = map(function(u) { return Math.exp((u - max_util) * 5) }, utilities)
+  var sum_exp = sum(exp_utilities)
+  var probs = map(function(e) { return e / sum_exp }, exp_utilities)
+
+  return categorical({ps: probs, vs: words})
+})
+
+// What Jenny said to Karen
+var jenny_said = cache(function(listener) {
+  var feeling = jennys_feeling(listener)
+  return word_choice_distribution('jenny', listener, feeling)
+})
+
+var model = function() {
+  // CONDITIONS
+  // Jenny wanted to be honest.
+  condition(wanted_to_be_honest('jenny'))
+  // "Your monologue was okay," Jenny said to Karen.
+  observe(jenny_said('karen'), 'okay')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jenny actually felt about Karen's monologue?
+  return {
+    query1: jennys_feeling('karen')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,100 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 113: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4708,
+  lineNumber: 113,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Possible utterances Robert could use
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var heartLevels = [1, 2, 3, 4, 5];
+
+    // Robert's true feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts_felt = mem(function(person) {
+        return categorical([0.1, 0.15, 0.2, 0.25, 0.3], heartLevels);
+    });
+
+    // Goal weights vary from person to person and situation to situation.
+    // Each weight is drawn from a discrete set of levels.
+    var goal_weights = mem(function(person) {
+        var weight_options = [0, 0.2, 0.4, 0.6, 0.8, 1.0];
+        var honesty = uniformDraw(weight_options);
+        var niceness = uniformDraw(weight_options);
+        var meanness = uniformDraw(weight_options);
+        return {honesty: honesty, niceness: niceness, meanness: meanness};
+    });
+
+    // Whether a person wanted to be mean: their meanness weight is high relative to other goals.
+    var wanted_to_be_mean = function(person) {
+        var w = goal_weights(person);
+        return w.meanness >= 0.6 && w.meanness > w.honesty && w.meanness > w.niceness;
+    };
+
+    // Utility of each utterance given Robert's true feeling and goal weights.
+    // Balances honesty (literal accuracy), niceness (makes Oliver feel good), and meanness (makes Oliver feel bad).
+    var utterance_utility = function(hearts, weights) {
+        return map(function(u) {
+            // Honesty component: how accurately the word describes the true feeling (0 to 1)
+            var lm = literal_meaning({word: u, hearts: hearts});
+            // Niceness component: how much the utterance makes the person feel good
+            // A positive utterance like "amazing" scores high here regardless of true feeling
+            var niceness_score = literal_meaning({word: u, hearts: 5});
+            // Meanness component: how much the utterance makes the person feel bad
+            // A negative utterance like "terrible" scores high here regardless of true feeling
+            var meanness_score = literal_meaning({word: u, hearts: 1});
+            // Weighted combination of all three goals
+            return weights.honesty * lm + weights.niceness * niceness_score + weights.meanness * meanness_score;
+        }, utterances);
+    };
+
+    // Distribution over what Robert could say, depending on his true feeling and goal weights.
+    // Uses softmax with temperature parameter controlling rationality.
+    var said_by_robert = function() {
+        var hearts = hearts_felt('robert');
+        var weights = goal_weights('robert');
+        var utils = utterance_utility(hearts, weights);
+        // Softmax with temperature to convert utilities to log-probabilities
+        var max_util = max(function(x) { return x; }, utils);
+        var temperature = 3;
+        var log_probs = map(function(u) { return (u - max_util) * temperature; }, utils);
+        return categoricalFromLogWeights(log_probs, utterances);
+    };
+
+    // CONDITIONS
+    // Robert wanted to be mean.
+    condition(wanted_to_be_mean('robert'));
+    // "Your painting was amazing," Robert said to Oliver.
+    observe(said_by_robert(), 'amazing');
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Robert actually felt about Oliver's painting?
+    return {
+        query1: hearts_felt('robert')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+```
+
+**Key change:** Replaced `categorical(probs, utterances)` (which returned a plain string value, not a distribution) with `categoricalFromLogWeights(log_probs, utterances)`, which returns a proper WebPPL distribution object that supports `.score()` — exactly what `observe()` requires. The log-probabilities are computed via the standard softmax trick: subtract the max utility for numerical stability, then multiply by the temperature parameter.
+<END_WEBPPL_MODEL>

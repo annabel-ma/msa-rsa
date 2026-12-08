@@ -1,0 +1,105 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpk4tq2324.wppl:77
+
+76|     var target_hearts = Math.max(1, hearts - mean_shift)
+77|     return categorical({
+    -----------^
+78|       vs: utterances,
+*/
+<START_WEBPPL_MODEL>
+// Helper: cake quality prior — how good the cake actually was (continuous, 0 to 1)
+var cake_quality_prior = function() {
+  // Prior over cake quality: most home-baked cakes are somewhere in the middle range.
+  return beta(3, 3)
+}
+
+// Helper: kelly_intrinsic_hearts depends on cake_quality
+// Maps continuous cake quality (0–1) to an integer feeling from 1 to 5 hearts.
+var kelly_intrinsic_hearts_fn = function({cake_quality}) {
+  // Use literal_meaning to softly map each heart level to a probability
+  // given the cake quality. Higher cake quality makes higher hearts more likely.
+  return categorical({
+    vs: [1, 2, 3, 4, 5],
+    ps: map(function(h) { return literal_meaning({word: 'good', hearts: h}) }, [1, 2, 3, 4, 5])
+  })
+}
+
+// Helper: kelly_utterance_distribution returns a distribution over utterances
+// given Kelly's true feeling and her communicative intent.
+var kelly_utterance_distribution = function({hearts, wanted_to_be_mean}) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  if (!wanted_to_be_mean) {
+    // Nice speaker: choose utterance proportional to literal match quality.
+    return categorical({
+      vs: utterances,
+      ps: map(function(u) { return literal_meaning({word: u, hearts: hearts}) }, utterances)
+    })
+  } else {
+    // Mean speaker: deliberately shifts toward more negative words.
+    // She prefers saying something worse than what she truly thinks.
+    // We model this by boosting the probability of more negative utterances
+    // relative to her true feeling. Specifically, she picks an utterance whose
+    // heart level is shifted downward (more negative) from her true hearts.
+    var mean_shift = 2 // how many heart levels below truth a mean speaker tends to say
+    var target_hearts = Math.max(1, hearts - mean_shift)
+    return categorical({
+      vs: utterances,
+      ps: map(function(u) { return literal_meaning({word: u, hearts: target_hearts}) }, utterances)
+    })
+  }
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Cake quality is a latent continuous variable (0 to 1).
+  var cake_quality = mem(cake_quality_prior)
+
+  // Kelly's intrinsic feeling about the cake (1–5 hearts), depends on cake quality.
+  var hearts = mem(kelly_intrinsic_hearts_fn({cake_quality: cake_quality}))
+
+  // Whether Kelly wants to be mean (dispositional tendency).
+  var kelly_wanted_to_be_mean = mem(function() {
+    return flip(0.5)
+  })
+
+  // kelly_said returns the distribution over what Kelly would say
+  // given her true hearts and whether she wants to be mean.
+  var kelly_said = function() {
+    return kelly_utterance_distribution({
+      hearts: hearts,
+      wanted_to_be_mean: kelly_wanted_to_be_mean()
+    })
+  }
+
+  // kelly_hearts returns Kelly's intrinsic feeling (1–5 hearts).
+  var kelly_hearts = function() {
+    return hearts
+  }
+
+  // CONDITIONS
+  // Kelly wanted to be mean.
+  condition(kelly_wanted_to_be_mean())
+
+  // "Your cake was bad," Kelly said to Justine.
+  observe(kelly_said(), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt about Justine's cake?
+  return {
+    query1: kelly_hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

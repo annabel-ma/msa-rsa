@@ -1,0 +1,96 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpw98cbhfb.wppl:54
+
+53|     var wendy_honest_weight = mem(function() {
+54|         return gamma({a: 1, b: 1})
+    ---------------^
+55|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of words Wendy could use to describe the cookie
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Wendy's actual feeling: uniformly distributed over 1-5 hearts (1=worst, 5=best)
+    var wendys_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Wendy's goal weights: how much each communication goal matters to her in this situation.
+    // Drawn from independent Gamma(1,1) distributions (exponential prior).
+    var wendy_honest_weight = mem(function() {
+        return gamma({a: 1, b: 1})
+    })
+    var wendy_nice_weight = mem(function() {
+        return gamma({a: 1, b: 1})
+    })
+    var wendy_mean_weight = mem(function() {
+        return gamma({a: 1, b: 1})
+    })
+
+    // Given Wendy's feeling and goals, what word does she say?
+    // She picks a goal proportional to its weight, then selects a word based on that goal:
+    //   - Honest: uses literal_meaning to pick the word whose meaning best matches her feeling
+    //   - Nice: prefers positive words (to make Emma feel good)
+    //   - Mean: prefers negative words (to make Emma feel bad)
+    var what_wendy_said = function({honest_weight, nice_weight, mean_weight, hearts}) {
+        var total_weight = honest_weight + nice_weight + mean_weight
+
+        // Probability of choosing each goal as the guiding motivation
+        var goal_probs = [honest_weight / total_weight,
+                          nice_weight / total_weight,
+                          mean_weight / total_weight]
+
+        // For each goal, compute probability of saying each word
+        // Honest: word probability proportional to how well it describes the true feeling
+        var honest_word_probs = map(function(word) {
+            return Math.pow(literal_meaning({word: word, hearts: hearts}), 3)
+        }, words)
+
+        // Nice: prefer positive words (indices 3='good' and 4='amazing')
+        var nice_word_probs = [0.05, 0.1, 0.15, 0.3, 0.4]
+
+        // Mean: prefer negative words (indices 0='terrible' and 1='bad')
+        var mean_word_probs = [0.4, 0.3, 0.15, 0.1, 0.05]
+
+        // Mixture: overall probability of each word
+        var word_probs = mapIndexed(function(i, word) {
+            return goal_probs[0] * honest_word_probs[i] +
+                   goal_probs[1] * nice_word_probs[i] +
+                   goal_probs[2] * mean_word_probs[i]
+        }, words)
+
+        return categorical({vs: words, ps: word_probs})
+    }
+
+    // CONDITIONS
+    // Wendy actually felt that Emma's cookie deserved 4 out of 5 hearts.
+    condition(wendys_hearts() == 4)
+    // "Your cookie was amazing," Wendy said to Emma.
+    observe(what_wendy_said({honest_weight: wendy_honest_weight(), nice_weight: wendy_nice_weight(), mean_weight: wendy_mean_weight(), hearts: wendys_hearts()}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var total_weight = wendy_honest_weight() + wendy_nice_weight() + wendy_mean_weight()
+    return {
+        query1: wendy_honest_weight() / total_weight,
+        query2: wendy_nice_weight() / total_weight,
+        query3: wendy_mean_weight() / total_weight
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,124 @@
+/* ERROR:
+Error: Parameter "scale" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpyc8_ptfd.wppl:67
+
+66|     // approximated by gamma draws normalized to sum to 1.
+67|     var raw = mapN(function(x) { return gamma({shape: 1, rate: 1}) }, 3)
+    ----------------------------------------^
+68|     var total = sum(raw)
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // The set of possible utterances about a song.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // How much each word describes a feeling of a given heart level (1-5), measured empirically.
+  // literal_meaning({word: 'good', hearts: 4}) returns a score between 0 and 1.
+
+  // Actual feeling: Victoria's private evaluation of the song on a 1-5 heart scale.
+  // We use a mildly informative prior centered around 3 (okay), reflecting that people
+  // tend to be somewhat generous in private evaluations of others' creative work.
+  var actual_feeling = mem(function({person, song}) {
+    return categorical({
+      ps: [0.15, 0.20, 0.30, 0.20, 0.15],
+      vs: [1, 2, 3, 4, 5]
+    })
+  })
+
+  // Goal weights: how much each communicative goal matters for this person/situation.
+  // Drawn from a Dirichlet-like distribution over three goals: honesty, niceness, meanness.
+  // Each weight is positive and they sum to 1.
+  var goal_weights = mem(function({person}) {
+    // Use a symmetric Dirichlet with concentration parameter 1 (uniform over simplex)
+    // approximated by gamma draws normalized to sum to 1.
+    var raw = mapN(function(x) { return gamma({shape: 1, rate: 1}) }, 3)
+    var total = sum(raw)
+    return {
+      honesty: raw[0] / total,
+      niceness: raw[1] / total,
+      meanness: raw[2] / total
+    }
+  })
+
+  // Whether a person wanted to be mean: their meanness weight is high relative to others.
+  var wanted_to_be_mean = function(person) {
+    var weights = goal_weights({person: person})
+    return weights.meanness > weights.honesty && weights.meanness > weights.niceness
+  }
+
+  // Helper to find index of an element in an array (purely functional, no mutation).
+  var indexOf = function(element, arr) {
+    var search = function(i) {
+      if (i >= arr.length) { return -1 }
+      if (arr[i] === element) { return i }
+      return search(i + 1)
+    }
+    return search(0)
+  }
+
+  // The utterance a person says about a song, given their actual feeling and goal weights.
+  // The probability of each word is determined by combining:
+  //   - Honesty: words whose literal meaning matches the true feeling are more likely.
+  //   - Niceness: positive words are boosted regardless of true feeling.
+  //   - Meanness: negative words are boosted regardless of true feeling.
+  var said_about_song = function({person, song}) {
+    return Infer({method: 'enumerate', model: function() {
+      var hearts = actual_feeling({person: person, song: song})
+      var weights = goal_weights({person: person})
+
+      // Compute a score for each utterance based on all three goals.
+      var scores = map(function(utt) {
+        // Literal alignment: how well the word matches the true feeling (honesty goal).
+        var literal_score = literal_meaning({word: utt, hearts: hearts})
+
+        // Niceness boost: how positive the word is (higher for good/amazing).
+        var niceness_boost = literal_meaning({word: utt, hearts: 5})
+
+        // Meanness boost: how negative the word is (higher for terrible/bad).
+        var meanness_boost = literal_meaning({word: utt, hearts: 1})
+
+        // Combined utility: weighted sum of goal-driven components.
+        // Higher weight on a goal means that goal's preference dominates word choice.
+        return weights.honesty * literal_score +
+               weights.niceness * niceness_boost +
+               weights.meanness * meanness_boost
+      }, utterances)
+
+      // Softmax-style selection: factor by the combined score scaled up.
+      var chosen_utt = uniformDraw(utterances)
+      var chosen_index = indexOf(chosen_utt, utterances)
+      factor(scores[chosen_index])
+
+      return chosen_utt
+    }})
+  }
+
+  // CONDITIONS
+  // Victoria wanted to be mean.
+  condition(wanted_to_be_mean('victoria'))
+
+  // "Your song was good," Victoria said to Jasmine.
+  observe(said_about_song({person: 'victoria', song: 'jasmine_song'}), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's song?
+  return {
+    query1: actual_feeling({person: 'victoria', song: 'jasmine_song'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

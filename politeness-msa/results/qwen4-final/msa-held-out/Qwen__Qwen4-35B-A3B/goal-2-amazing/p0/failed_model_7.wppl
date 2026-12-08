@@ -1,0 +1,108 @@
+/* ERROR:
+TypeError: fn is not a function
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     ----------------------------------------------------------^
+203| }
+
+    at /tmp/tmpy34vqhc8.wppl:67
+
+66|       // literal_meaning returns a value between 0 and 1; we use it as a likelihood weight.
+67|       var lm_values = map(words, function(w) {
+    ----------------------^
+68|         return literal_meaning({word: w, hearts: hearts})
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Rebecca's true evaluation of Cheryl's monologue on a 1-5 heart scale (1=worst, 5=best).
+    var rebecca_hearts = mem(function(target) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior over Rebecca's communicative goals: honest, nice, or mean.
+    var rebecca_goal_prior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    }
+
+    // Rebecca's actual goal for this interaction.
+    var rebecca_goal = mem(function() {
+      return rebecca_goal_prior()
+    })
+
+    // Given Rebecca's true feeling (hearts) and her goal, compute the distribution over utterances.
+    // Uses literal_meaning to measure how well each word matches the true feeling, then adjusts based on goal.
+    // Returns a distribution object so that observe() can call .score() on it.
+    var rebecca_utterance_distribution = function(hearts, goal) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // Compute base log-probabilities from literal meaning of each word for the given hearts value.
+      // literal_meaning returns a value between 0 and 1; we use it as a likelihood weight.
+      var lm_values = map(words, function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+      })
+
+      // Convert to unnormalized log-probs using a sharpness parameter (beta=5).
+      // We add a small floor to avoid log(0).
+      var beta = 5
+      var epsilon = 0.01
+      var log_probs = map(lm_values, function(p) {
+        return beta * Math.log(Math.max(p, epsilon))
+      })
+
+      // Adjust log-probs based on goal
+      var adjusted_log_probs = mapIndexed(function(i, lp) {
+        if (goal == 'honest') {
+          // Honest speaker: use literal meaning directly, no adjustment
+          return lp
+        } else if (goal == 'nice') {
+          // Nice speaker: inflate positive words (indices 3='good', 4='amazing')
+          return i >= 3 ? lp + 2 : lp - 2
+        } else {
+          // Mean speaker: inflate negative words (indices 0='terrible', 1='bad')
+          return i <= 1 ? lp + 2 : lp - 2
+        }
+      }, log_probs)
+
+      // Normalize log-probs to get proper probabilities
+      var max_lp = max(function(x){return x}, adjusted_log_probs)
+      var exp_adjusted = map(adjusted_log_probs, function(lp) { return Math.exp(lp - max_lp) })
+      var total = sum(exp_adjusted)
+      var final_probs = map(exp_adjusted, function(p) { return p / total })
+
+      // Return the distribution object itself (not a sample from it)
+      return categorical({vs: words, ps: final_probs})
+    }
+
+    // What Rebecca actually said to Cheryl, drawn from the utterance distribution.
+    var rebecca_said_to_cheryl = function() {
+      var hearts = rebecca_hearts('cheryl_monologue')
+      var goal = rebecca_goal()
+      return rebecca_utterance_distribution(hearts, goal)
+    }
+
+  // CONDITIONS
+  // Rebecca actually felt that Cheryl's monologue deserved 2 out of 5 hearts.
+  condition(rebecca_hearts('cheryl_monologue') == 2)
+  // "Your monologue was amazing," Rebecca said to Cheryl.
+  observe(rebecca_said_to_cheryl(), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = rebecca_goal()
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

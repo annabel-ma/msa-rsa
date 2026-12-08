@@ -1,0 +1,167 @@
+# score: 1.0
+<START_SCRATCHPAD>
+In this scenario, Frank performed a tap dance and asked Albert for his opinion. Albert has an internal feeling about the quality of the dance, which can be modeled as a continuous or discrete scale from 1 heart (terrible) to 5 hearts (amazing). 
+
+When communicating their opinion, Albert balances three competing goals: being honest (telling the truth), being nice (making Frank feel good), and being mean (making Frank feel bad). These goals are represented as weights or probabilities that determine how Albert chooses his words.
+
+Albert's utterance depends on two main factors:
+1. His actual feeling (hearts): This is the ground truth of his evaluation.
+2. His communicative goals: The relative importance of honesty vs. niceness vs. meanness in this specific interaction.
+
+The mapping from feelings to words involves the `literal_meaning` function, which maps hearts (1-5) to descriptive words (terrible, bad, okay, good, amazing). However, Albert might not use the word that perfectly matches his feeling if his goals (nice/mean) override his goal (honest). For example, if he feels it was terrible (1 heart) but wants to be nice, he might say "okay" or "good". If he wants to be mean, he might emphasize the negative aspects even if they were just "bad".
+
+The listener (Frank) would then infer Albert's goals and potentially his true feelings based on the utterance, though our queries focus on inferring the goals given the observation of the utterance and the knowledge of the actual feeling (in the condition phase).
+
+The causal chain is:
+- Frank's performance -> Albert's internal feeling (hearts).
+- Albert's personality/situation context -> Albert's goals (honesty/nice/mean weights).
+- Albert's feeling + Albert's goals -> Albert's choice of words (utterance).
+
+We need to model the distribution over goals. Since the prompt implies these are distinct modes of communication, we can model the selection of a primary goal or a mixture. Given the query asks for the likelihood of each goal, we should treat 'goal' as a latent variable influencing the utterance probability.
+
+However, usually, people don't just pick one goal; they balance them. But for the sake of the specific queries asking "how likely is it that Albert's goal was X", we can model a latent variable `primary_goal` drawn from a prior, which then dictates the strategy for choosing words, or model the goals as continuous weights that influence a probabilistic choice of words. Let's look at the provided code structure hints. The code uses `albert_goal() == 'honest'`. This suggests `albert_goal` returns a categorical variable.
+
+Let's refine the model structure:
+1. **Hearts**: The actual rating. In the condition, this is fixed to 1. Generally, it's a distribution over 1-5.
+   - Dependency: None (prior) or dependent on the dance quality (which is latent).
+2. **Goals**: Albert has a set of goals. He prioritizes one or balances them. Let's assume he selects a dominant goal mode (Honest, Nice, Mean) with some prior probability.
+   - Dependency: None (prior).
+3. **Utterance**: Albert says a word based on his Hearts and his Goal.
+   - The probability of saying a specific word depends on:
+     - How well the word matches the Hearts (using `literal_meaning`).
+     - The Goal:
+       - Honest: High probability for the word matching Hearts.
+       - Nice: High probability for words better than Hearts (uplifting).
+       - Mean: High probability for words worse than Hearts (downgrading).
+   - Dependency: Hearts, Goals.
+
+Queries ask for the posterior probability of the Goals given the Utterance (and implicitly the Conditioned Hearts).
+
+Concept Trace:
+- `hearts`: The internal feeling (1-5).
+- `albert_goal`: The dominant communicative goal ('honest', 'nice', 'mean').
+- `albert_said`: The distribution over words said, conditioned on hearts and goal.
+- `observe`: Conditioning on the utterance.
+- `condition`: Fixing the hearts.
+
+Refining `albert_said`:
+It needs to return a distribution over ['terrible', 'bad', 'okay', 'good', 'amazing'].
+Inside this function/distribution:
+- Calculate fit for each word using `literal_meaning({word: w, hearts: h})`.
+- Adjust these fits based on the goal.
+  - If Honest: Probability proportional to fit.
+  - If Nice: Shift focus to higher hearts? Or perhaps maximize the perceived value? The prompt says "Being nice means choosing words that make the person feel good". So if hearts=1, nice speaker avoids 'terrible'.
+  - If Mean: "make the person feel bad". If hearts=1, mean speaker might confirm 'terrible' aggressively or even imply it's worse (though 'terrible' is the floor). If hearts=5, mean speaker might say 'bad'.
+
+Let's stick to the dependencies required by the trace.
+
+<START_CONCEPT_TRACE>
+- hearts
+- albert_goal
+- literal_meaning
+- albert_said
+  - depends on: hearts, albert_goal, literal_meaning
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var hearts = mem(function(who) {
+  // The actual feeling about the dance, 1 to 5 hearts.
+  // Prior is uniform over 1-5.
+  return uniformDraw([1, 2, 3, 4, 5])
+});
+
+var albert_goal = mem(function() {
+  // Albert's primary goal: honest, nice, or mean.
+  // Uniform prior as no info is given about his personality.
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+});
+
+var albert_said = function(goal) {
+  // Distribution over what Albert says given his goal and actual feeling.
+  var h = hearts('albert');
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  // Base probabilities derived from how well the word describes the feeling.
+  // literal_meaning returns 0 to 1. We add a small epsilon to avoid zero probs.
+  var base_probs = map(function(w) {
+    return 0.01 + literal_meaning({word: w, hearts: h})
+  }, words);
+  
+  // Normalize base probs
+  var sum_base = sum(base_probs);
+  var norm_base = map(function(p) { return p / sum_base }, base_probs);
+  
+  if (goal === 'honest') {
+    // Honest speakers speak according to the fit.
+    return categorical(norm_base, words);
+    
+  } else if (goal === 'nice') {
+    // Nice speakers want to make the person feel good.
+    // They boost the probability of words that are positive (good, amazing) 
+    // or at least better than the feeling.
+    // We can re-weight the probabilities.
+    // Indices: 0:terrible, 1:bad, 2:okay, 3:good, 4:amazing
+    
+    var nice_weights = mapIndexed(function(i, p) {
+      // Boost positive words significantly.
+      // Maybe scale by index? 0..4.
+      // If I felt 1 (terrible), I want to say 'okay' or 'good'.
+      var boost = 1 + i * 2; // terrible gets 1, amazing gets 9
+      return p * boost;
+    }, norm_base);
+    
+    var sum_nice = sum(nice_weights);
+    return categorical(map(function(p) { return p / sum_nice }, nice_weights), words);
+    
+  } else {
+    // Mean speakers want to make the person feel bad.
+    // Boost negative words.
+    var mean_weights = mapIndexed(function(i, p) {
+      // Terrible (0) gets high boost, Amazing (4) gets low.
+      // Inverse of nice logic.
+      var boost = 1 + (4 - i) * 2; 
+      return p * boost;
+    }, norm_base);
+    
+    var sum_mean = sum(mean_weights);
+    return categorical(map(function(p) { return p / sum_mean }, mean_weights), words);
+  }
+};
+
+var model = function() {
+  // 1. Draw latent state
+  var h = hearts('albert');
+  var goal = albert_goal();
+  
+  // 2. Condition on evidence
+  // "Albert actually felt that Frank's dance deserved 1 out of 5 hearts."
+  condition(h == 1);
+  
+  // "Your dance was okay," Albert said to Frank.
+  // We observe the utterance 'okay'.
+  // We must sample the utterance from the distribution defined by the goal and hearts.
+  var said = Infer({method: 'enumerate'}, function() {
+     return albert_said(goal);
+  });
+  observe(said, 'okay');
+  
+  return {
+    goal: goal
+  };
+};
+
+// Query 1: Likelihood goal was honest
+var posterior = Infer({method: 'enumerate', model: model});
+var prob_honest = posterior.event(function(d) { return d.goal === 'honest' }).probability();
+print("Query 1 (Honest): " + prob_honest);
+
+// Query 2: Likelihood goal was nice
+var prob_nice = posterior.event(function(d) { return d.goal === 'nice' }).probability();
+print("Query 2 (Nice): " + prob_nice);
+
+// Query 3: Likelihood goal was mean
+var prob_mean = posterior.event(function(d) { return d.goal === 'mean' }).probability();
+print("Query 3 (Mean): " + prob_mean);
+```
+<END_SCRATCHPAD>

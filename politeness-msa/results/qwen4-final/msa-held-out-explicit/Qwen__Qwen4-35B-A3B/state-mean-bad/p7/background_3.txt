@@ -1,0 +1,148 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Victoria performed at a piano recital. Jasmine attended the recital and formed a genuine impression of how well it went, which is captured as a "hearts" value from 1 (worst) to 5 (best). This hearts value reflects Jasmine's honest, private evaluation of the performance quality — how technically skilled, emotionally expressive, and overall enjoyable the recital was.
+
+Jasmine then needs to communicate something to Victoria about the recital. She has five possible utterances she could use: "terrible," "bad," "okay," "good," or "amazing." Her choice is influenced by three competing social goals whose relative weights vary from person to person and situation to situation:
+
+- **Honesty**: The desire to accurately convey her true evaluation. A highly honest person will pick the word that best matches their actual hearts rating. For example, if someone felt 4 hearts ("good"), an honest speaker would prefer saying "good" over "amazing" or "okay."
+
+- **Niceness**: The desire to make the listener feel good about their work. A nice speaker will tend to upgrade their language relative to what they truly felt — e.g., saying "amazing" when they felt "okay."
+
+- **Meanness**: The desire to make the listener feel bad. A mean speaker will tend to downgrade their language — e.g., saying "terrible" when they felt "good."
+
+Each of these goal strengths is drawn independently for Jasmine in this situation. The strength of each goal determines how much it shifts the word choice away from pure honesty. The final utterance is chosen probabilistically: words that align with all active goals are more likely, but there is some residual randomness.
+
+We observe two things: (1) Jasmine wanted to be mean (her meanness goal is high), and (2) she said "bad." Given that she was motivated to be mean and chose the word "bad," we can reason backward about what she actually felt. If she had genuinely felt very positively (e.g., 5 hearts), even a mean speaker might have found "bad" too harsh or unnatural, or might have said "terrible" instead. If she felt negatively (e.g., 1–2 hearts), "bad" is consistent with both her honest feeling and her mean motivation. The key inference is that hearing "bad" from someone who wanted to be mean suggests her true feelings were probably lower than "bad" implies on its own, but not necessarily at the absolute floor — because if she truly felt terrible (1 heart), she might have said "terrible" rather than "bad." So the posterior should shift downward from the prior but remain uncertain across several levels.
+
+<START_CONCEPT_TRACE>
+- jasmine_hearts_prior
+  - Uniform distribution over 1 to 5 hearts representing Jasmine's true evaluation.
+
+- honesty_strength
+  - How much Jasmine cares about being truthful, drawn per person/situation.
+
+- niceness_strength
+  - How much Jasmine cares about making Victoria feel good, drawn per person/situation.
+
+- meanness_strength
+  - How much Jasmine cares about making Victoria feel bad, drawn per person/situation.
+
+- literal_meaning_scores
+  - depends on: jasmine_hearts_prior
+  - Uses literal_meaning({word, hearts}) to compute how well each utterance word describes the true hearts level.
+
+- utterance_distribution
+  - depends on: jasmine_hearts_prior, honesty_strength, niceness_strength, meanness_strength, literal_meaning_scores
+  - Combines the three goal strengths with the literal meaning scores to produce a probability distribution over the five possible utterances. Higher honesty pushes toward the word matching the true hearts; higher niceness pushes toward upgrading; higher meanness pushes toward downgrading.
+
+- wanted_to_be_mean
+  - depends on: meanness_strength
+  - Returns whether Jasmine's meanness goal was high enough to count as "wanted to be mean."
+
+- jasmine_said
+  - depends on: utterance_distribution
+  - Returns the distribution over what Jasmine says given her internal state.
+
+- jasmine_hearts
+  - depends on: jasmine_hearts_prior
+  - The latent variable for Jasmine's true hearts evaluation (queried after conditioning).
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+Now let me write the WebPPL code based on this model:
+
+```javascript
+// Helper: mapN is available, uniformDraw is available
+
+var model = function() {
+  
+  // --- Prior over Jasmine's true hearts ---
+  var jasmine_hearts_prior = function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  };
+  
+  // --- Goal strengths ---
+  var honesty_strength = function() {
+    return Beta(2, 2).value();
+  };
+  
+  var niceness_strength = function() {
+    return Beta(2, 2).value();
+  };
+  
+  var meanness_strength = function() {
+    return Beta(2, 2).value();
+  };
+  
+  // --- Utterance options ---
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  // Hearts values corresponding to each word (for literal meaning)
+  var wordToHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+  
+  // --- Compute log-probability of each utterance given hearts and goals ---
+  var utteranceLogProb = function(word, hearts, honesty, niceness, meanness) {
+    var targetHearts = wordToHearts[word];
+    
+    // Honesty: how well the word matches the true feeling
+    var literalScore = literal_meaning({word: word, hearts: hearts});
+    var honestyTerm = honesty * literalScore;
+    
+    // Niceness: prefer words that describe the feeling more positively than truth
+    // i.e., prefer higher targetHearts relative to actual hearts
+    var nicenessTerm = niceness * (targetHearts / 5);
+    
+    // Meanness: prefer words that describe the feeling more negatively than truth
+    // i.e., prefer lower targetHearts
+    var meannessTerm = meanness * (1 - targetHearts / 5);
+    
+    return honestyTerm + nicenessTerm + meannessTerm;
+  };
+  
+  // --- Distribution over utterances ---
+  var utteranceDistribution = function() {
+    var hearts = mem(jasmine_hearts_prior);
+    var honesty = mem(honesty_strength);
+    var niceness = mem(niceness_strength);
+    var meanness = mem(meanness_strength);
+    
+    var logProbs = map(function(w) {
+      return utteranceLogProb(w, hearts, honesty, niceness, meanness);
+    }, words);
+    
+    return categoricalFromUnnormalized(logProbs, words);
+  };
+  
+  // --- What Jasmine said ---
+  var jasmine_said = function(speaker, listener) {
+    return Infer({method: 'enumerate', model: function() {
+      return utteranceDistribution();
+    }});
+  };
+  
+  // --- Wanted to be mean ---
+  var wanted_to_be_mean = function(person) {
+    var meanness = mem(meanness_strength);
+    return meanness > 0.5;
+  };
+  
+  // --- Query: Jasmine's hearts ---
+  var jasmine_hearts = function(person) {
+    return mem(jasmine_hearts_prior);
+  };
+  
+  // --- CONDITIONS ---
+  // Jasmine wanted to be mean.
+  condition(wanted_to_be_mean('jasmine'));
+  
+  // "Your recital performance was bad," Jasmine said to Victoria.
+  observe(jasmine_said('jasmine', 'victoria'), "bad");
+  
+  // --- QUERIES ---
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jasmine actually felt?
+  return jasmine_hearts('jasmine');
+};
+
+Infer({method: 'importance', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

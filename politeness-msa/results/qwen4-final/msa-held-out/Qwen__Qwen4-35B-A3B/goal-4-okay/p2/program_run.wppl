@@ -1,0 +1,138 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model of Chris's communicative behavior when giving feedback on Sean's poem.
+
+// The set of possible utterances Chris could use, ordered from most negative to most positive.
+var utterance_scale = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: get the index of an utterance on the scale (0=terrible, 4=amazing)
+var utt_index = function(u) {
+  return _.indexOf(utterance_scale, u)
+}
+
+// Given Chris's true feeling (hearts) and their goal, what word do they say?
+// We model this pragmatically: Chris picks a word whose literal meaning aligns with their goal.
+// - honest: pick the word that best matches the true feeling
+// - nice:   pick a word more positive than the true feeling warrants
+// - mean:   pick a word more negative than the true feeling warrants
+// There is some noise so Chris doesn't always pick the single optimal word.
+var chris_said_to_sean = function({poem, hearts, goal}) {
+  var true_feeling = hearts // already known / conditioned
+
+  // Compute a score for each utterance given the goal and true feeling.
+  // Higher score = more likely to be chosen.
+  var utterance_scores = map(function(u) {
+    var idx = utt_index(u)
+    var true_idx = hearts - 1 // hearts 1 -> index 0, hearts 5 -> index 4
+    var diff = idx - true_idx // positive means more positive than true feeling
+
+    if (goal === 'honest') {
+      // Honest speakers want the word to match their true feeling.
+      // Use literal_meaning to gauge fit; closer match = higher score.
+      var lm = literal_meaning({word: u, hearts: true_feeling})
+      // Add a small bonus for being close on the scale
+      return lm * 10 + (5 - Math.abs(diff))
+    } else if (goal === 'nice') {
+      // Nice speakers want to say something more positive than they truly feel.
+      // They prefer words that are above the true feeling but not absurdly so.
+      // If the word is already at or below the true feeling, penalize.
+      var lm = literal_meaning({word: u, hearts: true_feeling})
+      var positivity_bonus = diff > 0 ? diff * 3 : diff * 1
+      return lm * 2 + positivity_bonus
+    } else { // goal === 'mean'
+      // Mean speakers want to say something more negative than they truly feel.
+      // They prefer words that are below the true feeling.
+      var lm = literal_meaning({word: u, hearts: true_feeling})
+      var negativity_bonus = diff < 0 ? (-diff) * 3 : diff * 1
+      return lm * 2 + negativity_bonus
+    }
+  }, utterance_scale)
+
+  // Convert scores to probabilities via softmax-like weighting.
+  // Add a small baseline probability so every word has some chance (noise).
+  var max_score = max(function(x) {return x}, utterance_scores)
+  var exp_scores = map(function(s) { return Math.exp(s - max_score) + 0.1 }, utterance_scores)
+  var total = sum(exp_scores)
+  var probs = map(function(e) { return e / total }, exp_scores)
+
+  return categorical({vs: utterance_scale, ps: probs})
+}
+
+var model = function() {
+  // Draw Chris's true feeling about the poem (1 heart = worst, 5 hearts = best).
+  var chris_hearts = mem(function({poem}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Draw Chris's communicative goal (equally likely prior).
+  var chris_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // CONDITIONS
+  // Chris actually felt that Sean's poem deserved 4 out of 5 hearts.
+  condition(chris_hearts('poem') == 4)
+
+  // "Your poem was okay," Chris said to Sean.
+  observe(Infer({method: 'enumerate', model: function() {
+    var goal = chris_goal()
+    var hearts = chris_hearts('poem')
+    return chris_said_to_sean({poem: 'poem', hearts: hearts, goal: goal})
+  }}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: chris_goal() == "honest",
+    query2: chris_goal() == "nice",
+    query3: chris_goal() == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

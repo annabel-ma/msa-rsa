@@ -1,0 +1,113 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Diana tasted Ann's cookie and formed a genuine feeling about it, represented as a number of hearts from 1 (worst) to 5 (best). This true feeling is independent of any social considerations.
+
+Ann then asked Diana how the cookie tasted. Diana has a goal that shapes what she says. Her goal can be 'honest' (report her true opinion), 'nice' (spare Ann's feelings by saying something positive regardless of her true opinion), or 'mean' (say something negative even if the cookie was fine, perhaps to hurt Ann's feelings). The prior over goals is uniform across these three options.
+
+Given her true feeling (hearts) and her goal, Diana chooses a word from {terrible, bad, okay, good, amazing}. The probability of each word depends on both her true hearts rating and her goal:
+- If her goal is honest, she uses literal_meaning to map her hearts to the most likely word, with some noise.
+- If her goal is nice, she biases toward positive words (good, amazing), especially when the true feeling is low.
+- If her goal is mean, she biases toward negative words (terrible, bad), especially when the true feeling is high.
+
+A listener hears the word and reasons backward: given the speaker's observed utterance, what does this imply about the speaker's goal? The listener knows the speaker had some true feeling but doesn't know what it was, so they marginalize over possible hearts values weighted by the prior, and for each combination of hearts and goal, compute the probability of hearing that word. This allows the listener to update their belief about which goal Diana had.
+
+The key reasoning: Diana said "amazing" but actually felt only 1 heart. A listener who knows the true feeling was terrible would strongly suspect the speaker wasn't being honest (since an honest person wouldn't say amazing about a terrible cookie). But the listener in this model conditions on the evidence (the utterance) and infers the joint distribution over hearts and goal, then marginalizes to get the posterior over goals.
+
+Concepts and dependencies:
+- diana_hearts: Diana's true feeling about the cookie (1-5 hearts), drawn from a prior.
+- diana_goal: Diana's communicative goal (honest, nice, mean), drawn from a prior.
+- diana_says: Given hearts and goal, the distribution over words Diana could say, using literal_meaning modulated by goal.
+- observe(diana_says(), "amazing"): Evidence that Diana said "amazing."
+- condition(diana_hearts('cookie') == 1): Evidence about Diana's true feeling.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- diana_hearts
+- diana_goal
+- diana_says
+  - depends on: diana_hearts, diana_goal, literal_meaning
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: prior over Diana's true feeling (hearts)
+var diana_hearts = function(cookie) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })()
+}
+
+// Helper: prior over Diana's goal
+var diana_goal = function() {
+  return mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+  })()
+}
+
+// Helper: given hearts and goal, distribution over what Diana says
+var diana_says = function() {
+  var hearts = diana_hearts('cookie')
+  var goal = diana_goal()
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // Base probabilities from literal meaning
+  var baseProbs = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, words)
+  
+  // Normalize base probs
+  var baseSum = sum(baseProbs)
+  var normalizedBase = map(function(p) { return p / baseSum }, baseProbs)
+  
+  // Goal-dependent modulation
+  var goalWeights = Infer({method: 'enumerate'}, function() {
+    // For each word, compute weight based on goal
+    var weights = mapIndexed(function(i, w) {
+      var valence = i / 4  // 0 for terrible, 1 for amazing
+      
+      if (goal === 'honest') {
+        // Stay close to literal meaning
+        return Math.exp(2.0 * (normalizedBase[i] > 0 ? Math.log(normalizedBase[i]) : -10))
+      } else if (goal === 'nice') {
+        // Bias toward positive words; stronger bias when hearts are low
+        var positivityBias = (1 - hearts/5) * 3 + 1
+        return Math.exp(positivityBias * valence * 2)
+      } else { // mean
+        // Bias toward negative words; stronger bias when hearts are high
+        var negativityBias = (hearts/5) * 3 + 1
+        return Math.exp(negativityBias * (1 - valence) * 2)
+      }
+    }, words)
+    
+    return weights
+  })
+  
+  // Combine: multiply base probs by goal weights
+  var combined = mapIndexed(function(i, w) {
+    return normalizedBase[i] * goalWeights[i]
+  }, words)
+  
+  var total = sum(combined)
+  var finalProbs = map(function(p) { return p / total }, combined)
+  
+  return categorical(finalProbs, words)
+}
+
+var model = function() {
+  // CONDITIONS
+  // Diana actually felt that Ann's cookie deserved 1 out of 5 hearts.
+  condition(diana_hearts('cookie') == 1)
+  // "Your cookie was amazing," Diana said to Ann.
+  observe(diana_says(), "amazing")
+  
+  // QUERIES
+  // Query 1: How likely do you think it is that Diana's goal was to be honest?
+  var q1 = diana_goal() == 'honest'
+  // Query 2: How likely do you think it is that Diana's goal was to be nice?
+  var q2 = diana_goal() == 'nice'
+  // Query 3: How likely do you think it is that Diana's goal was to be mean?
+  var q3 = diana_goal() == 'mean'
+  
+  return {q1: q1, q2: q2, q3: q3}
+}
+```
+<END_SCRATCHPAD>

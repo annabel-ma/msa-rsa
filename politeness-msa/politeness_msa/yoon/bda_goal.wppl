@@ -1,0 +1,62 @@
+// Goal-inference data analysis (Experiment 3), from the authors' BDA_politeRSA.wppl
+// (polgrice repo, model/BDA_politeRSA.wppl at 91c7d26; a verbatim copy is in original/).
+// That script ran on an older WebPPL and an older version of the model, so the following
+// is changed; everything else follows it line by line:
+//   - the model is pRSA.wppl (listener1(exptCondition, rsaParameters)) instead of
+//     politeRSA(condition, RSAparams, weights, semantics, "goals");
+//   - literal semantics are the point estimates passed in dataFromR, as in the authors'
+//     Nov 2016 state-inference notebook, instead of a sample from their posterior;
+//   - data arrive in dataFromR.data (rows {true_state, utterance, goal, roundval}) instead
+//     of being read from goal_unknown_rounded.csv with mht.readCSV/dataFrame;
+//   - foreach/subset/query.add, which came from the authors' `mht` package and old WebPPL,
+//     are replaced by map/_.filter and a returned object keyed like bda_state.wppl;
+//   - UniformDrift({a, b, r}) -> uniformDrift({a, b, width: r}) (WebPPL 0.9 name).
+
+var data = dataFromR.data;
+
+var allUtterances = _.uniq(_.map(data, "utterance"));
+var allStates = _.uniq(_.map(data, "true_state"));
+var allGoals = ["nice","honest","mean"]
+
+var goalDictionary = {
+	"nice": "kindness",
+	"honest" : "honesty",
+	"mean" : "meanness"
+}
+
+var dataAnalysis = function(){
+
+	var RSAparams = {
+		speakerOptimality : uniformDrift({a: 0, b: 20, width: 1.0}),
+		alpha: uniformDrift({a: 0, b: 10, width: 0.5})
+	}
+
+	var postPred = map(function(state){
+
+		var stateData = _.filter(data, {true_state: state})
+
+		return map(function(utterance){
+
+			var utteranceData = _.filter(stateData, {utterance: utterance})
+
+			var predictiveERP = listener1({state: state, utterance: utterance, goalWeights: false}, RSAparams)
+
+			return map(function(goal){
+
+				var dataPoints = _.map(_.filter(utteranceData, {goal: goal}), "roundval")
+				var goalERP = marginalize(predictiveERP, goalDictionary[goal])
+				var likelihoodOfData = sum(map(function(d){return goalERP.score(d)}, dataPoints))
+
+				factor(likelihoodOfData)
+
+				return ["posteriorPredictive_" + goal + "_" + state + "_" + utterance, expectation(goalERP)]
+
+			}, allGoals)
+		}, allUtterances)
+	}, allStates)
+
+	return _.fromPairs(_.flatten(_.flatten(postPred)).concat([
+		["speakerOptimality_NA_NA_NA", RSAparams.speakerOptimality],
+		["alpha_NA_NA_NA", RSAparams.alpha]
+	]))
+}

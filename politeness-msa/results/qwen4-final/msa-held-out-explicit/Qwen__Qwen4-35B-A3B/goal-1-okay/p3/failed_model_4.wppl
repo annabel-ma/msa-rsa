@@ -1,0 +1,103 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp5m7vhdta.wppl:109
+
+108|     // "Your cake was okay," Larry said to Matt.
+109|     observe(larry_said(), "okay")
+     ----^
+110|
+*/
+<START_WEBPPL_MODEL>
+// Model: Larry's word choice given his feeling and goals (honesty/niceness/meanness)
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Larry could use, from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Heart level corresponding to each word (1=worst, 5=best).
+    var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Larry's actual feeling about the cake on a 1-to-5 heart scale.
+    // Conditioned externally to be 1 heart.
+    var larry_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Larry's goal weights: how much he cares about being honest, nice, or mean.
+    // Each weight is drawn independently from a half-normal distribution (mean ~1),
+    // representing that any goal could dominate in a given situation.
+    var larry_goal_weights = mem(function() {
+        return {
+            honest: Math.max(gaussian(1, 0.5), 0.01),
+            nice:   Math.max(gaussian(1, 0.5), 0.01),
+            mean:   Math.max(gaussian(1, 0.5), 0.01)
+        }
+    })
+
+    // Larry's dominant goal: whichever goal has the highest weight.
+    var larry_goal = mem(function() {
+        var w = larry_goal_weights()
+        return argMax(function(goal) { return w[goal] }, ['honest', 'nice', 'mean'])
+    })
+
+    // How well a word matches the true feeling (literal meaning score, 0 to 1).
+    var literalScore = function(word) {
+        return literal_meaning({word: word, hearts: larry_hearts()})
+    }
+
+    // How positive a word is relative to neutral (okay = 0).
+    // Positive values push toward making Matt feel good; negative toward feeling bad.
+    var valence = function(word) {
+        return wordHearts[word] - 3
+    }
+
+    // Larry's utterance: chooses a word by weighting three competing pressures.
+    //   Honest: say what matches the true feeling (high literal score).
+    //   Nice:   say something more positive than the truth (positive valence).
+    //   Mean:   say something more negative than the truth (negative valence).
+    // Temperature controls stochasticity; higher means noisier word choices.
+    var larry_said = mem(function() {
+        var w = larry_goal_weights()
+        var temperature = 0.5
+        var logProbs = map(function(word) {
+            return w.honest * literalScore(word) +
+                   w.nice   * Math.max(valence(word), 0) +
+                   w.mean   * Math.max(-valence(word), 0)
+        }, words)
+        // Normalize log-probs into a categorical distribution using logPs
+        var maxLogProb = Math.max.apply(null, logProbs)
+        var normalizedLogProbs = map(function(lp) { return (lp - maxLogProb) / temperature }, logProbs)
+        return categorical({vs: words, logPs: normalizedLogProbs})
+    })
+
+    // CONDITIONS
+    // Larry actually felt that Matt's cake deserved 1 out of 5 hearts.
+    condition(larry_hearts() == 1)
+    // "Your cake was okay," Larry said to Matt.
+    observe(larry_said(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: larry_goal() == "honest",
+        query2: larry_goal() == "nice",
+        query3: larry_goal() == "mean"
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

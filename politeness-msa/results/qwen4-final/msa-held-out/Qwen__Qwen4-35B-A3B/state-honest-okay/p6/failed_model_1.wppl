@@ -1,0 +1,82 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp2dfqg2s1.wppl:62
+
+61|     }, scores)
+62|     return categorical({vs: words, ps: noisy_scores})
+    -----------^
+63|   } else {
+*/
+<START_WEBPPL_MODEL>
+
+// Prior over Sarah's true heart rating for the painting (1=terrible to 5=amazing)
+var sarahs_hearts_prior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Words Sarah could use to describe the painting
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// An honest person reports their true feeling by choosing the word whose literal meaning best matches their heart level, with some noise allowing off-by-one shifts.
+var utterance_given_hearts_and_honesty = function(hearts, is_honest) {
+  // Compute how well each word describes the true feeling
+  var scores = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words)
+
+  if (is_honest) {
+    // Honest speakers mostly pick the best-matching word but may have slight noise
+    var noisy_scores = mapIndexed(function(i, s) {
+      var shift_penalty = Math.abs(i - (hearts - 1)) <= 1 ? 0.3 : 0.01
+      return s + shift_penalty
+    }, scores)
+    return categorical({vs: words, ps: noisy_scores})
+  } else {
+    // Dishonest speakers shade toward positive words
+    var dishonest_scores = mapIndexed(function(i, s) {
+      return s * (1 + i * 0.3)
+    }, scores)
+    return categorical({vs: words, ps: dishonest_scores})
+  }
+}
+
+// Whether a person wants to be honest in their communication
+var honest = function(person) {
+  // Base rate of honesty tendency; conditioned externally
+  return flip(0.7)
+}
+
+var model = function() {
+  // Draw Sarah's dispositional honesty
+  var is_honest = mem(function() { return honest('sarah') })
+
+  // Draw Sarah's true feeling about the painting (1-5 hearts)
+  var sarahs_hearts = mem(sarahs_hearts_prior)
+
+  // CONDITIONS
+  // Sarah wanted to be honest.
+  condition(is_honest)
+
+  // "Your painting was okay," Sarah said to Lucy.
+  observe(utterance_given_hearts_and_honesty(sarahs_hearts, is_honest), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's painting?
+  return {
+    query1: sarahs_hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

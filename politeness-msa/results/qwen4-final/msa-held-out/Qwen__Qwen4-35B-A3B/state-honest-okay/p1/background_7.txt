@@ -1,0 +1,86 @@
+# score: 6.0
+<START_SCRATCHPAD>
+In this scenario, Lucy composed a song and asked Sarah for feedback. Sarah had heard the song and formed a genuine feeling about it. We need to model how Sarah's true feeling relates to what she said, taking into account her honesty.
+
+Sarah's true feeling about the song is represented on a scale from 1 heart (worst) to 5 hearts (best). This is her intrinsic, private assessment of the song's quality. Since Lucy had no idea what people thought, Sarah's feeling is based solely on her own reaction to the song. The prior over hearts could be uniform or somewhat centered around a moderate value, but we'll use a uniform distribution over {1, 2, 3, 4, 5} as a neutral prior since we have no information about the song's quality.
+
+Sarah wanted to be honest. Honesty is a binary trait here — either Sarah is being honest or she is not. We condition on Sarah being honest. An honest speaker says something that accurately reflects their true feeling, using the word whose literal meaning best matches their internal rating. A dishonest speaker might exaggerate or downplay their true feelings.
+
+The mapping from hearts to words works via `literal_meaning`. Each word (terrible, bad, okay, good, amazing) has a "hearts" value indicating which heart level it most closely describes: terrible corresponds to 1 heart, bad to 2 hearts, okay to 3 hearts, good to 4 hearts, and amazing to 5 hearts. The function `literal_meaning({word: w, hearts: h})` returns how well word w describes someone with h hearts, between 0 and 1.
+
+An honest speaker chooses the word that maximizes the literal meaning given their true hearts. If there are ties or near-ties, the speaker picks probabilistically in proportion to the literal meaning values. A dishonest speaker would choose differently, perhaps picking a word that doesn't match their true feeling.
+
+Since we condition on Sarah being honest, she will say the word that best matches her true hearts rating. Given that she said "okay," we can reason backward: "okay" best matches 3 hearts (since literal_meaning({word:'okay', hearts:3}) should be highest), but it may also have some nonzero match with 2 or 4 hearts. So hearing "okay" gives us evidence that Sarah likely felt about 3 hearts, but there is uncertainty about whether she actually felt 2, 3, or 4 hearts.
+
+The pragmatic listener (Lucy, or us reasoning about Lucy's situation) infers Sarah's true hearts by considering which heart levels would have led an honest speaker to say "okay." The inference uses Bayes' rule: P(hearts | said "okay") ∝ P(said "okay" | hearts, honest) × P(hearts).
+
+- intrinsic_hearts_prior: The prior distribution over Sarah's true feeling, uniform over {1,2,3,4,5}.
+- honest: Whether Sarah is being honest (conditioned on true).
+- said: What Sarah said, modeled as a function of her true hearts and honesty. An honest speaker picks the word proportional to its literal_meaning given her hearts. A dishonest speaker might pick differently.
+- hearts: Sarah's true feeling about the song (the query variable).
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- intrinsic_hearts_prior
+  - depends on: nothing (uniform over 1–5)
+
+- honest
+  - depends on: nothing (conditioned on true)
+
+- said
+  - depends on: hearts, honest, literal_meaning
+
+- hearts
+  - depends on: intrinsic_hearts_prior
+</END_CONCEPT_TRACE>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var wordHearts = [1, 2, 3, 4, 5]; // the heart level each word best represents
+
+// Prior over Sarah's true feeling: uniform over 1-5 hearts
+var intrinsic_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Honest speaker model: given true hearts, choose word proportional to literal_meaning
+var said = function(person, listener) {
+  return Infer({method: 'enumerate', model: function() {
+    var my_hearts = mem('hearts_' + person);
+    var is_honest = mem('honest_' + person);
+    
+    if (is_honest) {
+      // Compute literal meaning of each word given true hearts
+      var meanings = map(function(w) {
+        return literal_meaning({word: w, hearts: my_hearts});
+      }, words);
+      
+      // Choose word proportional to literal meaning (with small floor to avoid zeros)
+      var total = sum(meanings);
+      var probs = map(function(m) { return m / total; }, meanings);
+      return categorical(probs, words);
+    } else {
+      // Dishonest: pick uniformly at random among all words
+      return categorical([1/5, 1/5, 1/5, 1/5, 1/5], words);
+    }
+  }});
+};
+
+var model = function() {
+  // Draw Sarah's true hearts
+  var sarah_hearts = intrinsic_hearts_prior();
+  mem('hearts_sarah', sarah_hearts);
+  
+  // Condition: Sarah wanted to be honest
+  condition(honest('sarah'));
+  
+  // Observe: Sarah said "okay"
+  observe(said('sarah', 'lucy'), 'okay');
+  
+  return sarah_hearts;
+};
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt?
+model();
+```
+<END_SCRATCHPAD>

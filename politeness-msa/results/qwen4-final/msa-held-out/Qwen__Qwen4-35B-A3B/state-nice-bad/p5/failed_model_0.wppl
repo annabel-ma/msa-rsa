@@ -1,0 +1,90 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp1b7nh7ku.wppl:92
+
+91|     var dist = word_from_hearts({person: person, hearts: hearts})
+92|     observe(dist, word)
+    ----^
+93|     return word
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // The set of possible words Barbara could use, ordered from most negative to most positive.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Barbara's actual feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior is roughly uniform across the five levels.
+  var actual_feeling_hearts = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether this person has a dispositional desire to be nice.
+  // This is a stable trait; we condition on it below.
+  var wanted_to_be_nice = function(person) {
+    return flip(0.5)
+  }
+
+  // Given Barbara's actual feeling (hearts) and whether she wants to be nice,
+  // compute the probability distribution over which word she would say.
+  // A pragmatic speaker balances informativeness (literal meaning match) against niceness.
+  var word_from_hearts = function({person, hearts}) {
+    var is_nice = wanted_to_be_nice(person)
+
+    // For each candidate word, compute a log-probability score.
+    var scores = mapIndexed(function(i, w) {
+      // Literal meaning: how well does this word describe the true feeling?
+      var lm = literal_meaning({word: w, hearts: hearts})
+
+      // Niceness bonus/penalty: if Barbara wants to be nice, she gets a bonus
+      // for more positive words and a penalty for very negative words.
+      // Word index: terrible=0, bad=1, okay=2, good=3, amazing=4
+      var niceness_bonus = is_nice ? (i - 2) * 0.8 : 0
+
+      // Combine: base informativeness plus niceness adjustment.
+      // Use a softmax-style scoring: higher score = more likely word.
+      return Math.exp(lm * 3 + niceness_bonus)
+    }, words)
+
+    // Normalize to get probabilities.
+    var total = sum(scores)
+    var probs = map(function(s) { return s / total }, scores)
+
+    return categorical({vs: words, ps: probs})
+  }
+
+  // What word did Barbara actually say?
+  var speaker_said = function({person, word}) {
+    var hearts = actual_feeling_hearts({person: person})
+    var dist = word_from_hearts({person: person, hearts: hearts})
+    observe(dist, word)
+    return word
+  }
+
+  // CONDITIONS
+  // Barbara wanted to be nice.
+  condition(wanted_to_be_nice('barbara'))
+  // "Your painting was bad," Barbara said to Stephanie.
+  observe(speaker_said({person: 'barbara', word: 'bad'}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Barbara actually felt about Stephanie's painting?
+  return {
+    query1: actual_feeling_hearts({person: 'barbara'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

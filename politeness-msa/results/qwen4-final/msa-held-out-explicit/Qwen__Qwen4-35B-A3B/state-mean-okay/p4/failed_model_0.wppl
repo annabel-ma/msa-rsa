@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmps49v7fnj.wppl:103
+
+102|   // "Your poem was okay," Steven said to Zack.
+103|   observe(said_words({speaker: 'steven', hearts: hearts}), "okay")
+     --^
+104|
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: which words are more positive/negative than a given heart level
+var more_positive_than = function(heart_level) {
+  return filter(function(h) { return h > heart_level }, [1, 2, 3, 4, 5])
+}
+
+var more_negative_than = function(heart_level) {
+  return filter(function(h) { return h < heart_level }, [1, 2, 3, 4, 5])
+}
+
+// Steven's true feeling about the poem: 1 heart (worst) to 5 hearts (best)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Steven's goal strengths for honesty, niceness, and meanness
+var goalPrior = function() {
+  return {
+    honesty: gaussian(0.5, 0.25),
+    niceness: gaussian(0.5, 0.25),
+    meanness: gaussian(0.5, 0.25)
+  }
+}
+
+// Steven wanted to be mean: meanness goal dominates over other goals
+var wanted_to_be_mean = function(speaker_name) {
+  var goals = goalPrior()
+  return goals.meanness > goals.honesty && goals.meanness > goals.niceness
+}
+
+// Steven says words based on his true feeling and goals
+var said_words = function({speaker, hearts}) {
+  var goals = goalPrior()
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var implied_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  var pos_words = more_positive_than(hearts)
+  var neg_words = more_negative_than(hearts)
+  return categorical({
+    vs: utterances,
+    ps: map(function(utt) {
+      var implied = implied_hearts[utt]
+      // Honest component: how well the word matches true feeling
+      var honest_utility = literal_meaning({word: utt, hearts: hearts})
+      // Nice component: how much the word makes Zack feel better than truth
+      var nice_utility = _.includes(implied, pos_words) ? 1 : 0
+      // Mean component: how much the word makes Zack feel worse than truth
+      var mean_utility = _.includes(implied, neg_words) ? 1 : 0
+      // Combined utility weighted by goal strengths
+      return Math.exp(goals.honesty * honest_utility +
+                      goals.niceness * nice_utility +
+                      goals.meanness * mean_utility)
+    }, utterances)
+  })
+}
+
+var model = function() {
+  // Steven's true feeling about the poem (1 to 5 hearts)
+  var hearts = heartsPrior()
+
+  // CONDITIONS
+  // Steven wanted to be mean.
+  condition(wanted_to_be_mean('steven'))
+  // "Your poem was okay," Steven said to Zack.
+  observe(said_words({speaker: 'steven', hearts: hearts}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's poem?
+  return {
+    query1: hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

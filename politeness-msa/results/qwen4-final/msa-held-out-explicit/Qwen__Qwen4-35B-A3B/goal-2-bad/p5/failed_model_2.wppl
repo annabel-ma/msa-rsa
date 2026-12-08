@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: t.softmax is not a function
+    at original-msa-replication/node_modules/adnn/ad/functions.js:542
+
+541| 	forward: function(t) {
+542| 		return t.softmax();
+     -----------^
+543| 	},
+
+    at /tmp/tmp63_gytc7.wppl:77
+
+76|         }, utterances)
+77|         return categorical({vs: utterances, ps: softmax(log_probs)})
+    ------------------------------------------------^
+78|     }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The available utterances and their heart values (1-5 scale).
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts = [1, 2, 3, 4, 5]
+
+    // Barbara's actual feeling about the monologue, measured in hearts (1=worst, 5=best).
+    var actual_hearts = mem(function(person) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Each person has different strengths for three communicative goals: honest, nice, mean.
+    // These are drawn from gamma distributions (positive real numbers), reflecting that
+    // goal importance varies from person to person and situation to situation.
+    // Gamma with shape=2, scale=1 gives mean ~2.
+    var goal_weights = mem(function(person) {
+        return {
+            honest: gamma({shape: 2, scale: 1}),   // mean strength ~2
+            nice: gamma({shape: 2, scale: 1}),      // mean strength ~2
+            mean: gamma({shape: 2, scale: 1})       // mean strength ~2
+        }
+    })
+
+    // Given a set of goal weights and actual feeling, compute the probability of each utterance.
+    // Honest goal: prefers utterance whose hearts match actual feeling (uses literal_meaning).
+    // Nice goal: prefers utterances with more hearts than actual feeling (uplifts the listener).
+    // Mean goal: prefers utterances with fewer hearts than actual feeling (brings listener down).
+    var utterance_distribution = function(hearts, weights) {
+        var log_probs = mapIndexed(function(i, utt) {
+            var h = utterance_hearts[i]
+            var diff = h - hearts
+            var honest_score = Math.log(Math.max(literal_meaning({word: utt, hearts: hearts}), 0.01))
+            var nice_score = diff >= 0 ? -0.5 * diff : -3 * Math.abs(diff)
+            var mean_score = diff <= 0 ? -0.5 * (-diff) : -3 * diff
+            return weights.honest * honest_score + weights.nice * nice_score + weights.mean * mean_score
+        }, utterances)
+        return categorical({vs: utterances, ps: softmax(log_probs)})
+    }
+
+    // Barbara says an utterance chosen according to her goals and actual feeling.
+    var barbara_said = function() {
+        var hearts = actual_hearts('barbara')
+        var weights = goal_weights('barbara')
+        return sample(utterance_distribution(hearts, weights))
+    }
+
+    // Determine which goal was dominant (had the highest weight).
+    var goal = function() {
+        var weights = goal_weights('barbara')
+        return argMax(function(g) { return g.val }, [{val: weights.honest, name: 'honest'},
+                                                      {val: weights.nice, name: 'nice'},
+                                                      {val: weights.mean, name: 'mean'}]).name
+    }
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's monologue deserved 2 out of 5 hearts.
+    condition(actual_hearts('barbara') == 2)
+
+    // "Your monologue was bad," Barbara said to Stephanie.
+    observe(barbara_said(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal() == 'honest',
+        query2: goal() == 'nice',
+        query3: goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

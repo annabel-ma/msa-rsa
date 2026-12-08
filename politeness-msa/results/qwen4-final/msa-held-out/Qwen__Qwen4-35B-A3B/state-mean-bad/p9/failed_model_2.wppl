@@ -1,0 +1,74 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpor3zvrcd.wppl:85
+
+84|   // "Your movie was bad," Kara said to Molly.
+85|   observe(utterance_distribution({speaker: 'kara', about: 'movie', hearts: actual_feeling, is_mean: is_mean, strength: strength}), "bad")
+    --^
+86|
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman (2012) RSA model, extended with a "mean speaker" intent.
+// Helper provided by the environment: literal_meaning({word: w, hearts: h}) returns how well word w describes a feeling of h hearts, between 0 and 1.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// prior over how the speaker actually felt about the movie, in hearts (1 = worst, 5 = best)
+var actual_feeling_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// whether the speaker wanted to be mean is a general personality/intent state
+var wanted_to_be_mean = mem(function(person) {
+  return flip(0.5)
+})
+
+// how much the speaker prefers negative words when trying to be mean, on a 0-1 scale
+var meanness_strength = function(person) {
+  return beta({a: 2, b: 2})
+}
+
+// distribution over what the speaker could say, given her true feeling and her intent
+var utterance_distribution = function({speaker, about, hearts, is_mean, strength}) {
+  // probability of each word under an honest, literal speaker
+  var honest_probs = map(function(w) {
+    return Math.pow(literal_meaning({word: w, hearts: hearts}), 4) + 0.001
+  }, words)
+  // probability of each word under a mean speaker: honest fit, but with extra weight on negative words
+  var mean_probs = mapIndexed(function(i, w) {
+    var negativity_weight = Math.pow((5 - i) / 4, 2 * strength)
+    return (Math.pow(literal_meaning({word: w, hearts: hearts}), 4) + 0.001) * negativity_weight
+  }, words)
+  return categorical({vs: words, ps: is_mean ? mean_probs : honest_probs})
+}
+
+var model = function() {
+  // Draw the actual feeling here so it is part of the model's random state
+  var actual_feeling = actual_feeling_prior()
+  var is_mean = wanted_to_be_mean('kara')
+  var strength = meanness_strength('kara')
+
+  // CONDITIONS
+  // Kara wanted to be mean.
+  condition(is_mean)
+  // "Your movie was bad," Kara said to Molly.
+  observe(utterance_distribution({speaker: 'kara', about: 'movie', hearts: actual_feeling, is_mean: is_mean, strength: strength}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's movie?
+  return {
+    query1: actual_feeling
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,167 @@
+# score: 1.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Albert) is asked about a performance by the listener (Frank). Frank has no knowledge of what people thought. Albert has actually experienced the monologue and formed a genuine feeling about it, which can be described on a hearts scale from 1 to 5.
+
+Albert's actual feeling (hearts) is drawn from some distribution reflecting how good or bad the monologue was. We are told Albert felt 5 out of 5 hearts.
+
+Albert then chooses what to say to Frank. His choice depends on his goal (honest, nice, or mean) and his actual feeling. Each goal leads to different communication behavior:
+- An honest speaker reports their true feeling using the appropriate word.
+- A nice speaker tends to soften negative feedback but may still report positive feelings accurately (since there's nothing to soften).
+- A mean speaker might deliberately misrepresent their opinion negatively.
+
+The utterance options are: terrible, bad, okay, good, amazing. These correspond to heart levels roughly as: terrible = 1 heart, bad = 2 hearts, okay = 3 hearts, good = 4 hearts, amazing = 5 hearts.
+
+Albert's goal is drawn from a prior distribution over {honest, nice, mean}. Given the goal and the actual hearts, Albert selects an utterance probabilistically — each goal defines a distribution over utterances given the true feeling. For instance, an honest speaker mostly says the matching word; a nice speaker inflates positivity; a mean speaker deflates positivity.
+
+We observe that Albert said "okay" despite actually feeling 5 hearts. This mismatch allows us to infer which goal is most likely.
+
+Key causal structure:
+1. Albert's actual feeling (hearts) — conditioned to be 5.
+2. Albert's goal — drawn from a prior.
+3. Albert's utterance — depends on goal and hearts.
+4. We observe the utterance is "okay."
+5. Queries ask about the posterior probability of each goal.
+
+- albert_hearts
+  - depends on: quality_of_monologue
+
+- albert_goal
+  - depends on: (prior)
+
+- albert_said
+  - depends on: albert_hearts, albert_goal
+
+- albert_goal_probability
+  - depends on: albert_hearts, albert_goal, albert_said
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- quality_of_monologue
+
+- albert_hearts
+  - depends on: quality_of_monologue
+
+- albert_goal
+
+- albert_said
+  - depends on: albert_hearts, albert_goal
+
+- albert_goal_probability
+  - depends on: albert_hearts, albert_goal, albert_said
+</END_CONCEPT_TRACE>
+
+```webppl
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var goals = ['honest', 'nice', 'mean'];
+
+// Quality of the monologue determines hearts
+var quality_of_monologue = function() {
+  // The monologue quality in hearts (1-5), uniform prior before evidence
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+};
+
+// Albert's actual feeling about the monologue
+var albert_hearts = function(person) {
+  return cache(function() {
+    var q = quality_of_monologue();
+    return q;
+  })();
+};
+
+// Albert's goal when speaking
+var albert_goal_fn = function(person) {
+  return cache(function() {
+    return categorical([0.6, 0.3, 0.1], goals);
+  })();
+};
+
+// Map from hearts to the most natural utterance for that level
+var hearts_to_utterance_prob = function(hearts, goal) {
+  // Base mapping: hearts -> utterance probabilities
+  // honest: says the matching word with high probability, sometimes off by one
+  // nice: inflates toward positive words
+  // mean: deflates toward negative words
+  
+  var utteranceIndices = [0, 1, 2, 3, 4]; // terrible=0, bad=1, okay=2, good=3, amazing=4
+  
+  if (goal === 'honest') {
+    // Says the word that matches their hearts, with some noise
+    var probs = map(utteranceIndices, function(idx) {
+      var distance = Math.abs(idx - (hearts - 1));
+      if (distance === 0) return 0.7;
+      if (distance === 1) return 0.2;
+      if (distance === 2) return 0.08;
+      return 0.02;
+    });
+    var total = sum(probs);
+    return map(probs, function(p) { return p / total; });
+  } else if (goal === 'nice') {
+    // Tends to say more positive things than they feel
+    // If feeling is very positive, might still say something positive
+    // If feeling is negative, softens it
+    var probs = map(utteranceIndices, function(idx) {
+      var shift = idx - (hearts - 1);
+      // Nice speakers shift upward by about 1
+      var shifted = idx - Math.min(hearts - 1 + 1, 4);
+      var distance = Math.abs(shifted);
+      if (distance === 0) return 0.5;
+      if (distance === 1) return 0.3;
+      if (distance === 2) return 0.15;
+      return 0.05;
+    });
+    var total = sum(probs);
+    return map(probs, function(p) { return p / total; });
+  } else { // mean
+    // Tends to say more negative things than they feel
+    var probs = map(utteranceIndices, function(idx) {
+      // Mean speakers shift downward by about 1
+      var shifted = idx - Math.max(hearts - 1 - 1, 0);
+      var distance = Math.abs(shifted);
+      if (distance === 0) return 0.5;
+      if (distance === 1) return 0.3;
+      if (distance === 2) return 0.15;
+      return 0.05;
+    });
+    var total = sum(probs);
+    return map(probs, function(p) { return p / total; });
+  }
+};
+
+// Albert says something based on his hearts and goal
+var albert_said = function(person) {
+  return cache(function() {
+    var hearts = albert_hearts(person);
+    var goal = albert_goal_fn(person);
+    var probs = hearts_to_utterance_prob(hearts, goal);
+    return categorical(probs, utterances);
+  })();
+};
+
+var model = function() {
+  var hearts = mem(albert_hearts('albert'));
+  var goal = mem(albert_goal_fn('albert'));
+  var said = mem(albert_said('albert'));
+  
+  condition(hearts == 5);
+  observe(categorical(hearts_to_utterance_prob(hearts, goal), utterances), 'okay');
+  
+  return {
+    goal_honest: goal === 'honest',
+    goal_nice: goal === 'nice',
+    goal_mean: goal === 'mean'
+  };
+};
+
+// Query 1: likelihood goal is honest
+var q1 = Infer({method: 'enumerate', model: model});
+var prob_honest = expectation(q1, function(r) { return r.goal_honest ? 1 : 0; });
+
+// Query 2: likelihood goal is nice
+var prob_nice = expectation(q1, function(r) { return r.goal_nice ? 1 : 0; });
+
+// Query 3: likelihood goal is mean
+var prob_mean = expectation(q1, function(r) { return r.goal_mean ? 1 : 0; });
+
+display({honest: prob_honest, nice: prob_nice, mean: prob_mean});
+```
+<END_SCRATCHPAD>

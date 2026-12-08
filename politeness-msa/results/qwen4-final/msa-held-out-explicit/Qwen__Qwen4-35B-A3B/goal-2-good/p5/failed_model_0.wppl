@@ -1,0 +1,92 @@
+/* ERROR:
+TypeError: ad.scalar.beta is not a function
+    at /tmp/tmpu46fk8zq.wppl:59
+
+58|         return {
+59|             honest: Math.beta(2, 2),  // centered around 0.5
+    -------------------------^
+60|             nice: Math.beta(2, 2),    // centered around 0.5
+*/
+<START_WEBPPL_MODEL>
+// Model of Stephanie's word choice given her true feeling and communicative goals
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Stephanie could use, each associated with how many hearts it implies (1=terrible to 5=amazing)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = [1, 2, 3, 4, 5]
+
+    // Stephanie's actual felt rating: how many hearts the cookie deserved (1-5 scale)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each goal matters to Stephanie in this situation (0 to 1 scale)
+    // These are independent continuous values drawn from a Beta-like prior
+    var goal_weights = mem(function() {
+        return {
+            honest: Math.beta(2, 2),  // centered around 0.5
+            nice: Math.beta(2, 2),    // centered around 0.5
+            mean: Math.beta(2, 2)     // centered around 0.5
+        }
+    })
+
+    // Temperature parameter for softmax over word utilities
+    var temperature = 0.5
+
+    // Utility of saying each candidate word, given the true feeling and goal weights
+    // - Honesty utility: how accurately the word's implied hearts match the true hearts
+    // - Niceness utility: how much the word makes Barbara feel better than reality (word_hearts > true_hearts)
+    // - Meanness utility: how much the word makes Barbara feel worse than reality (word_hearts < true_hearts)
+    var word_utility = function(word) {
+        var implied_hearts = literal_meaning({word: word, hearts: hearts()}) * 4 + 1  // maps 0-1 back to 1-5 scale
+
+        // Honesty: closeness of implied hearts to true hearts (higher when closer)
+        var honesty_util = 1 - Math.abs(implied_hearts - hearts()) / 4
+
+        // Niceness: how much the word elevates Barbara's perception above truth
+        var niceness_util = Math.max(0, (implied_hearts - hearts())) / 4
+
+        // Meanness: how much the word lowers Barbara's perception below truth
+        var meanness_util = Math.max(0, (hearts() - implied_hearts)) / 4
+
+        var weights = goal_weights()
+
+        // Combined utility is weighted sum of all three goals
+        return weights.honest * honesty_util + weights.nice * niceness_util + weights.mean * meanness_util
+    }
+
+    // Stephanie's utterance: chosen via softmax over word utilities
+    var stephanie_said = mem(function() {
+        var utilities = map(function(w) { return word_utility(w) }, words)
+        // Softmax selection
+        var max_util = Math.max.apply(null, utilities)
+        var exp_utilities = map(function(u) { return Math.exp((u - max_util) / temperature) }, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) { return e / total }, exp_utilities)
+        return categorical({vs: words, ps: probs})
+    })
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's cookie deserved 2 out of 5 hearts.
+    condition(hearts() === 2)
+
+    // "Your cookie was good," Stephanie said to Barbara.
+    observe(stephanie_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal_weights().honest,
+        query2: goal_weights().nice,
+        query3: goal_weights().mean
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

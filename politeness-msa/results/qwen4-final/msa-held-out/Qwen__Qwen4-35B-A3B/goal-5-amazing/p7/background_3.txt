@@ -1,0 +1,99 @@
+# score: 6.0
+<START_SCRATCHPAD>
+
+The scenario involves a speaker (Ann) who has seen a painting and is asked for her opinion by the painter (Diana). Ann holds a private feeling about the painting, represented on a hearts scale from 1 to 5. She also has a communicative goal that influences what she says. Her goal can be "honest" (truthfully report her feeling), "nice" (say something positive regardless of her true feeling, perhaps to protect Diana's feelings), or "mean" (say something negative regardless of her true feeling, perhaps to be cruel). 
+
+Ann's true feeling about the painting is drawn from some prior distribution over hearts values. Given her true feeling and her goal, she selects an utterance according to a pragmatic model: if her goal is honest, she picks the word whose literal meaning best matches her actual feeling; if her goal is nice, she biases toward positive words; if her goal is mean, she biases toward negative words. The mapping from hearts to utterances uses the `literal_meaning` function to determine how well each word describes a given feeling level.
+
+Ann then speaks to Diana, choosing one of five possible utterances: terrible, bad, okay, good, amazing. Diana hears this utterance but does not know Ann's true feeling or goal. A listener hearing the utterance would reason backward: given that Ann said "amazing," what are the likely combinations of Ann's true feeling and goal that could have produced this utterance?
+
+We condition on two pieces of evidence: Ann's true feeling was 5 hearts (the maximum), and Ann said "amazing." We then query the posterior probability of each possible goal.
+
+Key causal chain:
+- Ann's true feeling (hearts) is drawn from a prior.
+- Ann's goal is drawn from a prior over {honest, nice, mean}.
+- Given both the true feeling and the goal, Ann chooses an utterance. If honest, she uses the word that best matches her feeling via literal_meaning. If nice, she shifts toward positive words. If mean, she shifts toward negative words.
+- The utterance is observed by the listener.
+
+The concept trace follows the dependency order:
+
+- ann_hearts (Ann's private feeling about the painting, 1-5 hearts)
+- ann_goal_prior (prior distribution over goals)
+- utterance_options (the set of possible utterances)
+- utterance_from_feeling_and_goal (how Ann maps feeling + goal to an utterance, using literal_meaning)
+- ann_said_to_diana (the distribution over what Ann could say, depending on hearts and goal)
+- ann_goal (depends on ann_goal_prior, ann_hearts, ann_said_to_diana)
+
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- ann_hearts
+- ann_goal_prior
+- utterance_options
+- utterance_from_feeling_and_goal
+  - depends on: ann_hearts, ann_goal, utterance_options
+- ann_said_to_diana
+  - depends on: utterance_from_feeling_and_goal
+- ann_goal
+  - depends on: ann_goal_prior, ann_hearts, ann_said_to_diana
+</START_CONCEPT_TRACE>
+
+```webppl
+var ann_hearts = mem(function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+});
+
+var ann_goal_prior = mem(function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+});
+
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var heart_to_word_score = function(hearts, word) {
+  var hearts_map = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+  var lm = literal_meaning({word: word, hearts: hearts});
+  return lm;
+};
+
+var utterance_from_feeling_and_goal = function(hearts, goal) {
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(utterance_options);
+    var lm = heart_to_word_score(hearts, word);
+    if (goal === 'honest') {
+      factor(lm * 10);
+    } else if (goal === 'nice') {
+      var bonus = (heart_to_word_score(5, word)) * 5;
+      factor(bonus);
+    } else if (goal === 'mean') {
+      var penalty = (heart_to_word_score(1, word)) * 5;
+      factor(penalty);
+    }
+    return word;
+  }});
+};
+
+var ann_said_to_diana = mem(function() {
+  var hearts = ann_hearts();
+  var goal = ann_goal_prior();
+  return utterance_from_feeling_and_goal(hearts, goal);
+});
+
+condition(ann_hearts() == 5);
+observe(ann_said_to_diana(), 'amazing');
+
+var ann_goal = mem(function() {
+  var hearts = ann_hearts();
+  var goal = ann_goal_prior();
+  return goal;
+});
+
+// Query 1
+ann_goal() == 'honest';
+
+// Query 2
+ann_goal() == 'nice';
+
+// Query 3
+ann_goal() == 'mean';
+```
+<END_SCRATCHPAD>

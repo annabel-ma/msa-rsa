@@ -1,0 +1,98 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 108: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3820,
+  lineNumber: 108,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker/listener model with multiple communicative goals.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Safe wrapper around literal_meaning to handle edge cases
+var safeLiteralMeaning = function(word, hearts) {
+  var h = Math.max(1, Math.min(5, Math.round(hearts)))
+  return literal_meaning({word: word, hearts: h})
+}
+
+// Prior over actual feeling: 1 heart (worst) to 5 hearts (best), centered around 3
+var actual_feeling_prior = function() {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+}
+
+// Utility of saying a given word given an actual feeling and goal weights
+// Honesty: how well the word matches the true feeling (via literal_meaning)
+// Niceness: how much the word would make Steven feel good (inverted literal_meaning)
+// Meanness: how much the word would make Steven feel bad
+var utterance_utility = function(word, feeling, weights) {
+  var honesty_score = safeLiteralMeaning(word, feeling)
+  var niceness_score = 1 - safeLiteralMeaning(word, feeling)
+  var meanness_score = safeLiteralMeaning(word, feeling)
+  return weights.honesty * honesty_score +
+         weights.niceness * niceness_score -
+         weights.meanness * meanness_score
+}
+
+// Pragmatic speaker: chooses word via softmax over utilities given feeling and goals
+var said = function({speaker, feeling, weights}) {
+  var utilities = map(function(w) {
+    return utterance_utility(w, feeling, weights)
+  }, words)
+  var max_util = max(function(x) {return x}, utilities)
+  var softmax_probs = map(function(u) {
+    return Math.exp(u - max_util)
+  }, utilities)
+  var total = sum(softmax_probs)
+  return categorical({vs: words, ps: map(function(p) {return p / total}, softmax_probs)})
+}
+
+var model = function() {
+  // Draw actual feeling about the monologue (1-5 hearts)
+  var feeling = actual_feeling_prior()
+
+  // Draw goal weights for Zack in this situation
+  var weights = {
+    honesty: Math.max(gaussian(3, 0.5), 0),
+    niceness: Math.max(gaussian(1, 0.5), 0),
+    meanness: Math.max(gaussian(0, 0.5), 0)
+  }
+
+  // CONDITIONS
+  // Zack wanted to be honest.
+  condition(weights.honesty > weights.niceness && weights.honesty > weights.meanness)
+  // "Your monologue was amazing," Zack said to Steven.
+  observe(said({speaker: 'zack', feeling: feeling, weights: weights}), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Zack actually felt about Steven's monologue?
+  return {
+    query1: feeling
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+Key fixes made:
+1. **Added `safeLiteralMeaning`** wrapper that clamps hearts to [1,5] before calling `literal_meaning`, preventing the undefined index error
+2. **Refactored `said`** to take `feeling` and `weights` as parameters instead of re-drawing them internally — this ensures the same feeling is shared between the model and the speaker
+3. **Moved goal weight drawing into the model** so they're drawn once and used consistently for both the condition check and the speaker model
+4. **Removed circular dependency** where `wanted_to_be_honest` called `goal_weights(true)` independently of the actual drawn weights
+<END_WEBPPL_MODEL>

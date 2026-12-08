@@ -1,0 +1,82 @@
+/* ERROR:
+ReferenceError: mean_spirits is not defined
+    at /tmp/tmpd7e4ldkt.wppl:103
+
+102| var wanted_to_be_mean = function(name) {
+103|   return name === 'kyle' ? mean_spirits : !mean_spirits
+     ---------------------------^
+104| }
+*/
+<START_WEBPPL_MODEL>
+
+// Kyle's true feeling about the movie, on a scale of 1 heart (worst) to 5 hearts (best).
+var kyle_feeling_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Kyle's dispositional tendency toward mean-spiritedness.
+var mean_spirits_prior = function() {
+  return flip(0.5)
+}
+
+// Utterances Kyle could use, with their typical hearts values.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+// Speaker model: Kyle chooses an utterance given his true feeling and whether he wants to be mean.
+// An honest speaker picks the utterance closest to his true feeling (with some noise).
+// A mean speaker deliberately underreports, choosing something more negative than warranted.
+var speaker = function(kyle_feeling, mean_spirits) {
+  return Infer({method: 'enumerate', model: function() {
+    var utt = categorical({vs: utterances, ps: map(function(u) { return 1 }, utterances)})
+    var utt_h = utterance_hearts[utt]
+    if (mean_spirits) {
+      // Mean speaker prefers utterances that are below his true feeling (understatement).
+      // The further below, the more mean, but not too far below either.
+      var gap = kyle_feeling - utt_h
+      if (gap > 0) {
+        factor(gap * 1.5)  // Prefers meaningful understatement
+      } else if (gap == 0) {
+        factor(-0.5)  // Slight penalty for not being mean enough
+      } else {
+        factor(-3)  // Strongly avoids over-reporting when trying to be mean
+      }
+    } else {
+      // Honest speaker picks the utterance closest to his true feeling.
+      factor(-Math.abs(kyle_feeling - utt_h) * 2)
+    }
+    return utt
+  }})
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Kyle watched James's movie and formed a genuine feeling about it.
+    var kyle_feeling = mem(kyle_feeling_prior)
+    // Kyle has a dispositional tendency toward being mean or not.
+    var mean_spirits = mem(mean_spirits_prior)
+
+    // CONDITIONS
+    // Kyle wanted to be mean.
+    condition(wanted_to_be_mean('kyle'))
+    // "Your movie was okay," Kyle said to James.
+    observe(speaker(kyle_feeling, mean_spirits), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kyle actually felt about James's movie?
+    return {
+        query1: kyle_feeling
+    }
+}
+
+// Helper: checks whether Kyle wanted to be mean.
+var wanted_to_be_mean = function(name) {
+  return name === 'kyle' ? mean_spirits : !mean_spirits
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 5000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

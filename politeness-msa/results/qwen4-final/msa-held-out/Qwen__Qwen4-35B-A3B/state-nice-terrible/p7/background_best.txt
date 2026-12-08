@@ -1,0 +1,95 @@
+<START_SCRATCHPAD>
+Lucy had a piano recital, and Sarah attended it. After the recital, Lucy asked Sarah how her performance was. We want to model what Sarah actually felt about the recital (on a 1-to-5 heart scale) given that she said it was "terrible" and that she wanted to be nice.
+
+Sarah's true feeling about the recital is drawn from some prior distribution over hearts (1 = worst, 5 = best). Since this is a recital that someone attended, we can assume a generally positive prior — most people who attend a recital and are asked about it have something at least somewhat favorable to say. The prior might be centered around 3 or 4 hearts.
+
+Sarah has a dispositional tendency toward niceness. Being "nice" means she is motivated to soften negative feedback and make the listener feel better. This is modeled as a probabilistic trait — some people are nicer than others by default.
+
+When Sarah speaks, she chooses a word based on both her true feeling and her desire to be nice. The word she says is determined by a pragmatic process: she considers each possible word (terrible, bad, okay, good, amazing), evaluates how well it matches her true feeling using literal_meaning, and also factors in whether saying it would be nice or mean. If she wants to be nice, she will prefer words that are kinder than her true feeling warrants, inflating her assessment in her utterance. Specifically, for each candidate word, the probability of saying it increases with how well the word matches her true hearts (via literal_meaning) but decreases if the word is harsher than what niceness would allow. When niceness is high, even if her true feeling is moderate, she may still choose a negative-sounding word only if her true feeling is quite low, and otherwise she would upgrade her language.
+
+However, in this case, despite wanting to be nice, Sarah said "terrible." This is surprising because "terrible" is the harshest option. A nice person would not normally say "terrible" unless their true feeling was extremely low (1 heart or close to it). The fact that she said "terrible" despite wanting to be nice strongly suggests her true feeling was very low — perhaps 1 heart — because even a nice person might use the harshest word when the performance was genuinely terrible.
+
+The listener (Lucy, or us reasoning about Sarah) must perform Bayesian inference: given that Sarah wanted to be nice and yet said "terrible," what was her true feeling? The inference works backward through the speaker model to update the posterior over hearts.
+
+Key components:
+- Sarah's true feeling (hearts): prior over 1-5, representing her genuine assessment.
+- Niceness: a binary or continuous trait indicating Sarah's disposition to be kind.
+- Speaker model: given hearts and niceness, produces a distribution over words. Niceness shifts the effective hearts upward (she reports more favorably than she feels). The word is chosen based on the shifted hearts via literal_meaning.
+- The observe call conditions on her saying "terrible."
+- The query asks for the posterior over hearts.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- nicenessPrior
+- effectiveHearts
+  - depends on: heartsPrior, nicenessPrior
+- said
+  - depends on: effectiveHearts
+- hearts
+  - depends on: heartsPrior
+- wanted_to_be_nice
+  - depends on: nicenessPrior
+</START_CONCEPT_TRACE>
+
+```webppl
+// FUNCTIONS
+
+var heartsPrior = function() {
+  // Prior over Sarah's true feeling: 1 to 5 hearts
+  // Slightly positive prior since she attended the recital
+  return categorical([0.1, 0.15, 0.25, 0.25, 0.25], [1, 2, 3, 4, 5]);
+};
+
+var nicenessPrior = function() {
+  // Whether Sarah has a disposition to be nice
+  return flip(0.7);
+};
+
+var effectiveHearts = function(hearts, niceness) {
+  // When someone wants to be nice, they mentally inflate their rating.
+  // The effective hearts used for choosing words is shifted upward.
+  // If not nice, effective hearts equals true hearts.
+  var shift = niceness ? 1.5 : 0;
+  return Math.min(5, hearts + shift);
+};
+
+var said = function(args) {
+  var hearts = args.hearts;
+  var niceness = args.niceness;
+  var eff = effectiveHearts(hearts, niceness);
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: eff});
+  }, words);
+  var total = sum(probs);
+  var normProbs = map(function(p) { return p / total; }, probs);
+  return categorical(normProbs, words);
+};
+
+var wanted_to_be_nice = function(person) {
+  // Returns whether this person is nice
+  return nicenessPrior();
+};
+
+// MODEL
+
+var model = function() {
+  var hearts = mem(heartsPrior());
+  var niceness = mem(nicenessPrior());
+
+  // CONDITIONS
+  // Sarah wanted to be nice.
+  condition(niceness == true);
+
+  // "Your recital performance was terrible," Sarah said to Lucy.
+  observe(said({person: 'sarah', hearts: hearts, niceness: niceness}), "terrible");
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt?
+  return hearts;
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

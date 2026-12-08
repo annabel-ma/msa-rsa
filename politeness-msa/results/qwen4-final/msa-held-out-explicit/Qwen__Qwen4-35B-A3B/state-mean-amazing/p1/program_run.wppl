@@ -1,0 +1,132 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Frank's genuine feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+  // We model this as depending on an underlying recital quality.
+  var felt_hearts = mem(function({person}) {
+    // Recital quality is drawn from a uniform distribution over [1, 2, 3, 4, 5]
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal dimensions that vary from person to person and situation to situation.
+  // Each is drawn independently from a uniform distribution over [0, 1].
+
+  // How much Frank wants his words to accurately reflect his true feelings.
+  var honesty_goal = mem(function({person}) {
+    return uniform(0, 1)
+  })
+
+  // How much Frank wants to make Albert feel good.
+  var niceness_goal = mem(function({person}) {
+    return uniform(0, 1)
+  })
+
+  // How much Frank wants to make Albert feel bad.
+  var meanness_goal = mem(function({person}) {
+    return uniform(0, 1)
+  })
+
+  // Whether a person wanted to be mean: operationalized as their meanness goal being high (> 0.6).
+  var wanted_to_be_mean = function(person) {
+    return meanness_goal({person: person}) > 0.6
+  }
+
+  // The available words Frank could use to describe the performance.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // The heart value each word literally represents.
+  var word_heart_values = {
+    terrible: 1,
+    bad: 2,
+    okay: 3,
+    good: 4,
+    amazing: 5
+  }
+
+  // Frank chooses a word based on his true feeling and his communicative goals.
+  // Utility for saying a word = honesty * accuracy(word, hearts) + (niceness - meanness) * valence(word)
+  // where accuracy measures closeness between the word's heart value and actual hearts,
+  // and valence is the word's own positivity (higher = more positive).
+  var said = function({person, words}) {
+    var hearts = felt_hearts({person: person})
+    var honesty = honesty_goal({person: person})
+    var niceness = niceness_goal({person: person})
+    var meanness = meanness_goal({person: person})
+
+    // Use Infer with factor to build a proper distribution over words
+    return Infer({method: 'enumerate', model: function() {
+      var word = uniformDraw(words)
+      var word_hv = word_heart_values[word]
+      // Accuracy: how close the word's heart value is to the true feeling (1 - distance / max_distance)
+      var accuracy = 1 - Math.abs(word_hv - hearts) / 4
+      // Valence: the word's own positivity (normalized to [0, 1])
+      var valence = (word_hv - 1) / 4
+      // Overall utility combining honesty and niceness-vs-meanness goals
+      var utility = honesty * accuracy + (niceness - meanness) * valence
+      factor(utility)
+      return word
+    }})
+  }
+
+  // CONDITIONS
+  // Frank wanted to be mean.
+  condition(wanted_to_be_mean('frank'))
+
+  // "Your recital performance was amazing," Frank said to Albert.
+  observe(said({person: 'frank', words: words}), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Frank actually felt about Albert's recital performance?
+  return {
+    query1: felt_hearts({person: 'frank'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

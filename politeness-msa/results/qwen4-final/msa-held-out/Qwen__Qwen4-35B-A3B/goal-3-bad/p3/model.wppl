@@ -1,0 +1,74 @@
+<START_WEBPPL_MODEL>
+
+// Source: Frank & Goodman RSA-style pragmatic speaker model applied to feedback communication.
+// Peter rates Ed's monologue internally (hearts), has a communicative goal, and chooses a word accordingly.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Peter's internal heart rating for the monologue (1 = worst, 5 = best)
+var peter_hearts = mem(function(person) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Peter's communicative goal when giving feedback
+var peter_goal = mem(function(person) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// How Peter chooses what to say given his true hearts and goal.
+// He considers each word weighted by how well it matches his true feeling (literal meaning),
+// then adjusts based on his goal: honest speakers pick the best match, nice speakers upgrade,
+// mean speakers downgrade.
+var peter_said = function(person) {
+  var hearts = peter_hearts(person)
+  var goal = peter_goal(person)
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words)
+    // Base factor: how well the word describes the true feeling (0 to 1 scale)
+    var lm = literal_meaning({word: word, hearts: hearts})
+    if (goal == 'honest') {
+      // Honest: choose the word that best matches the true rating
+      factor(lm * 10)
+    } else if (goal == 'nice') {
+      // Nice: prefer words that rate higher than the true feeling (upgrade)
+      var word_index = _.indexOf(words, word)
+      var hearts_index = hearts - 1
+      var shift = word_index - hearts_index
+      // Bonus for upgrading (positive shift), penalty for downgrading
+      factor(shift > 0 ? shift * 3 : shift * 1 + lm * 2)
+    } else {
+      // Mean: prefer words that rate lower than the true feeling (downgrade)
+      var word_index = _.indexOf(words, word)
+      var hearts_index = hearts - 1
+      var shift = word_index - hearts_index
+      // Bonus for downgrading (negative shift), penalty for upgrading
+      factor(shift < 0 ? -shift * 3 : shift * 1 + lm * 2)
+    }
+    return word
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Peter actually felt that Ed's monologue deserved 3 out of 5 hearts.
+  condition(peter_hearts('peter') == 3)
+  // "Your monologue was bad," Peter said to Ed.
+  observe(peter_said('peter'), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: peter_goal('peter') == "honest",
+    query2: peter_goal('peter') == "nice",
+    query3: peter_goal('peter') == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

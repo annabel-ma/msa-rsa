@@ -1,0 +1,85 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp06asodrk.wppl:96
+
+95|     // "Your cake was bad," Rebecca said to Cheryl.
+96|     observe(rebecca_said(rebecca_feeling), 'bad');
+    ----^
+97|
+*/
+<START_WEBPPL_MODEL>
+// BACKGROUND KNOWLEDGE
+
+// The cake has an intrinsic quality on a scale from 1 (worst) to 5 (best).
+var cake_quality = function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// After tasting the cake, Rebecca forms a genuine internal feeling about it on a scale from 1 heart (terrible) to 5 hearts (best). Her feeling depends on the cake's actual quality, with some personal noise.
+var rebecca_feeling_fn = function(quality) {
+    var shift = uniformDraw([-1, 0, 0, 0, 1]); // mostly matches quality, sometimes off by one
+    return Math.max(1, Math.min(5, quality + shift)); // Hearts (1=worst, 5=best)
+};
+
+// Rebecca has a disposition toward being nice or not in social interactions.
+var wanted_to_be_nice = cache(function(person) {
+    return flip(0.5);
+});
+
+// How much Rebecca adjusts her language for politeness when she wants to be nice.
+var niceness_sensitivity = function() {
+    return wanted_to_be_nice('rebecca') ? uniformDraw([0.2, 0.3, 0.4, 0.5, 0.6]) : 0;
+};
+
+// Given her true feeling (hearts), her niceness disposition, Rebecca selects one of five words to communicate.
+// A non-nice speaker picks a word whose literal meaning closely matches her true feeling.
+// A nice speaker shifts toward more positive words than her feeling strictly warrants.
+var rebecca_said = function(hearts) {
+    var sensitivity = niceness_sensitivity();
+    var candidate_words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+    // Compute raw scores for each word based on literal meaning and politeness shift
+    var raw_scores = mapIndexed(function(i, w) {
+        var literal_fit = literal_meaning({word: w, hearts: hearts});
+        // Nice speakers shift toward more positive words (higher index = more positive)
+        var politeness_shift = sensitivity * i / 4;
+        return Math.max(literal_fit + politeness_shift, 0.001);
+    }, candidate_words);
+
+    // Normalize to get probabilities
+    var total = sum(raw_scores);
+    var probs = map(function(s) { return s / total; }, raw_scores);
+
+    return categorical({vs: candidate_words, ps: probs});
+};
+
+var model = function() {
+    // Draw cake quality and derive Rebecca's feeling
+    var quality = cake_quality();
+    var rebecca_feeling = rebecca_feeling_fn(quality);
+
+    // CONDITIONS
+    // Rebecca wanted to be nice.
+    condition(wanted_to_be_nice('rebecca'));
+
+    // "Your cake was bad," Rebecca said to Cheryl.
+    observe(rebecca_said(rebecca_feeling), 'bad');
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Rebecca actually felt about Cheryl's cake?
+    return {
+        query1: rebecca_feeling
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

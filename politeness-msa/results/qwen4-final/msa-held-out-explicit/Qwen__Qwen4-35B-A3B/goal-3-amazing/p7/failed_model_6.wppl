@@ -1,0 +1,113 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpbtu97ltc.wppl:120
+
+119|     // "Your presentation was amazing," Robert said to Oliver.
+120|     observe(said_word({person: 'robert', hearts: 3}), 'amazing')
+     ----^
+121|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Robert's actual feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+    var actual_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each communicative goal matters to this person in this situation.
+    // Drawn independently from a Beta distribution centered around moderate importance.
+    var goal_weight = mem(function(person, goal) {
+        if (goal === 'honest') return beta(2, 2)
+        if (goal === 'nice') return beta(2, 2)
+        if (goal === 'mean') return beta(2, 2)
+    })
+
+    // How well each candidate word literally describes a feeling of a given intensity.
+    // Uses literal_meaning which returns a value between 0 and 1 based on human ratings.
+    var literal_meaning_of_word = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // The ordered list of candidate words from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Helper to find the index of a word in the ordered list.
+    var indexOfWord = function(word) {
+        var indices = mapIndexed(function(i, w) { return w === word ? i : -1 }, words)
+        var result = sum(map(function(v) { return v >= 0 ? v : 0 }, indices))
+        return result
+    }
+
+    // How positive a word is relative to the true feeling.
+    // A word scores higher on niceness when it overstates the quality more than the truth warrants.
+    var word_positivity = function(word, hearts) {
+        var word_index = indexOfWord(word)
+        return Math.max(0, word_index - (hearts - 1)) / 4
+    }
+
+    // How negative a word is relative to the true feeling.
+    // A word scores higher on meanness when it understates the quality more than the truth warrants.
+    var word_negativity = function(word, hearts) {
+        var word_index = indexOfWord(word)
+        return Math.max(0, (hearts - 1) - word_index) / 4
+    }
+
+    // Softmax helper: converts a list of real-valued scores into a probability vector.
+    var softmax = function(scores, temperature) {
+        var scaled = map(function(s) { return s / temperature }, scores)
+        var max_score = max(function(x) { return x }, scaled)
+        var exps = map(function(s) { return Math.exp(s - max_score) }, scaled)
+        var total = sum(exps)
+        return map(function(e) { return e / total }, exps)
+    }
+
+    // The word Robert says, chosen via a softmax over the three goal-weighted utilities.
+    // Each utility combines honesty (literal accuracy), niceness (positivity), and meanness (negativity).
+    var said_word = function({person, hearts}) {
+        var w_honest = goal_weight(person, 'honest')
+        var w_nice = goal_weight(person, 'nice')
+        var w_mean = goal_weight(person, 'mean')
+        var temperature = 0.3
+
+        var utilities = map(function(word) {
+            return w_honest * literal_meaning_of_word(word, hearts) +
+                   w_nice * word_positivity(word, hearts) +
+                   w_mean * word_negativity(word, hearts)
+        }, words)
+
+        // Convert utilities to proper probabilities via softmax, then draw.
+        var probs = softmax(utilities, temperature)
+        return categorical({ps: probs, vs: words})
+    }
+
+    // CONDITIONS
+    // Robert actually felt that Oliver's presentation deserved 3 out of 5 hearts.
+    condition(actual_hearts('robert') == 3)
+
+    // "Your presentation was amazing," Robert said to Oliver.
+    observe(said_word({person: 'robert', hearts: 3}), 'amazing')
+
+    // QUERIES
+    // Query 1: Based on what Robert said, how likely do you think it is that Robert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Robert said, how likely do you think it is that Robert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Robert said, how likely do you think it is that Robert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal_weight('robert', 'honest'),
+        query2: goal_weight('robert', 'nice'),
+        query3: goal_weight('robert', 'mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

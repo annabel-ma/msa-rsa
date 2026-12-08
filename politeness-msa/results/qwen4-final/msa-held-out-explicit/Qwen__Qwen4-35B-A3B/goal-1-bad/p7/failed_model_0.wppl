@@ -1,0 +1,114 @@
+/* ERROR:
+Error: Parameter "alpha" should be of type "vector (0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpyhz2wj16.wppl:66
+
+65|     var goal_weights = mem(function(person) {
+66|         return dirichlet([1, 1, 1])
+    ---------------^
+67|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Available words Greg could use, with their associated "hearts" values
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = [1, 2, 3, 4, 5]
+
+    // How well each word literally describes a given feeling (0 to 1 scale)
+    var word_match = function(hearts_val, word) {
+        return literal_meaning({word: word, hearts: hearts_val})
+    }
+
+    // Greg's actual feeling about the cake, on a scale of 1 to 5 hearts
+    var intrinsic_feeling_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Alias for conditioning
+    var hearts = function(person) {
+        return intrinsic_feeling_hearts(person)
+    }
+
+    // Greg's relative priorities for honesty, niceness, and meanness.
+    // Drawn from a Dirichlet distribution; higher weight means that goal dominates more.
+    var goal_weights = mem(function(person) {
+        return dirichlet([1, 1, 1])
+    })
+
+    // Greg selects a word based on his goals:
+    //   - Honesty: pick the word whose hearts value best matches his true feeling
+    //   - Niceness: pick a word describing a better outcome than he truly felt
+    //   - Meanness: pick a word describing a worse outcome than he truly felt
+    // Each goal contributes a distribution over words; the final choice is a weighted mixture.
+    var greg_said = function(person) {
+        var h = hearts(person)
+        var weights = goal_weights(person)
+        var w_honest = weights[0]
+        var w_nice = weights[1]
+        var w_mean = weights[2]
+        var total_w = w_honest + w_nice + w_mean
+
+        // Normalize weights into probabilities
+        var p_honest = w_honest / total_w
+        var p_nice = w_nice / total_w
+        var p_mean = w_mean / total_w
+
+        // Honest distribution: proportional to how well each word matches the true feeling
+        var honest_scores = map(function(w) { return word_match(h, w) }, words)
+        var honest_sum = sum(honest_scores)
+        var honest_ps = map(function(s) { return Math.max(s, 0.001) / honest_sum }, honest_scores)
+
+        // Nice distribution: biased toward words with higher hearts than the true feeling
+        var nice_scores = mapIndexed(function(i, w) {
+            var inflation = i - (h - 1)
+            return inflation > 0 ? inflation : 0.001
+        }, words)
+        var nice_sum = sum(nice_scores)
+        var nice_ps = map(function(s) { return s / nice_sum }, nice_scores)
+
+        // Mean distribution: biased toward words with lower hearts than the true feeling
+        var mean_scores = mapIndexed(function(i, w) {
+            var deflation = (h - 1) - i
+            return deflation > 0 ? deflation : 0.001
+        }, words)
+        var mean_sum = sum(mean_scores)
+        var mean_ps = map(function(s) { return s / mean_sum }, mean_scores)
+
+        // Mixture: sample which goal drives the choice, then sample a word from that goal's distribution
+        var goal = categorical({ps: [p_honest, p_nice, p_mean], vs: ['honest', 'nice', 'mean']})
+        var ps = goal === 'honest' ? honest_ps : goal === 'nice' ? nice_ps : mean_ps
+        return categorical({ps: ps, vs: words})
+    }
+
+    // CONDITIONS
+    // Greg actually felt that Colin's cake deserved 1 out of 5 hearts.
+    condition(hearts('greg') == 1)
+
+    // "Your cake was bad," Greg said to Colin.
+    observe(greg_said('greg'), 'bad')
+
+    // QUERIES
+    // Query 1: Based on what Greg said, how likely do you think it is that Greg's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Greg said, how likely do you think it is that Greg's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Greg said, how likely do you think it is that Greg's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var weights = goal_weights('greg')
+    var total_w = weights[0] + weights[1] + weights[2]
+    return {
+        query1: weights[0] / total_w,
+        query2: weights[1] / total_w,
+        query3: weights[2] / total_w
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

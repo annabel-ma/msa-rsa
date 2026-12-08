@@ -1,0 +1,103 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 114: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4129,
+  lineNumber: 114,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of words Bill could use
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How positive a word is on a scale from -1 (very negative) to +1 (very positive)
+var word_positivity = function(word) {
+    var positivity_map = {
+        'terrible': -1.0,
+        'bad': -0.5,
+        'okay': 0.0,
+        'good': 0.5,
+        'amazing': 1.0
+    }
+    return positivity_map[word]
+}
+
+// The speaker model: given hearts and goals, choose a word
+var speaker = function({person, hearts, honesty_goal_fn, niceness_goal_fn, meanness_goal_fn}) {
+    var honesty = honesty_goal_fn()
+    var niceness = niceness_goal_fn()
+    var meanness = meanness_goal_fn()
+
+    // Build log-probability for each candidate word
+    var log_probs = map(function(w) {
+        // How well does this word match the true feeling? (literal meaning, between 0 and 1)
+        var literal_match = literal_meaning({word: w, hearts: hearts})
+
+        // Niceness bonus: more positive words get a boost proportional to niceness goal
+        var niceness_bonus = niceness * Math.max(0, word_positivity(w))
+
+        // Meanness bonus: more negative words get a boost proportional to meanness goal
+        var meanness_bonus = meanness * Math.max(0, -word_positivity(w))
+
+        // Honesty pushes toward the best-matching word
+        var honesty_factor = honesty * literal_match
+
+        // Combine: base from literal match scaled by honesty, plus social goals
+        return honesty_factor + niceness_bonus + meanness_bonus
+    }, words)
+
+    // Normalize to probabilities via softmax
+    var max_lp = max(function(x){return x}, log_probs)
+    var probs = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+    var sum_probs = sum(probs)
+    var normalized_probs = map(function(p) { return p / sum_probs }, probs)
+
+    return categorical({vs: words, ps: normalized_probs})
+}
+
+var model = function() {
+    // Bill's true feeling about the poem: 1 heart (worst) to 5 hearts (best)
+    var hearts = mem(function() { return uniformDraw([1, 2, 3, 4, 5]) })()
+
+    // Bill's communicative goals in this situation, each drawn independently from [0, 1]
+    var honesty_goal_fn = mem(function() { return uniform(0, 1) })
+    var niceness_goal_fn = mem(function() { return uniform(0, 1) })
+    var meanness_goal_fn = mem(function() { return uniform(0, 1) })
+
+    // CONDITIONS
+    // Bill wanted to be honest.
+    condition(honesty_goal_fn() > 0.5)
+
+    // "Your poem was amazing," Bill said to Tom.
+    observe(speaker({person: 'bill', hearts: hearts, honesty_goal_fn: honesty_goal_fn, niceness_goal_fn: niceness_goal_fn, meanness_goal_fn: meanness_goal_fn}), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's poem?
+    return {
+        query1: hearts
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fixes:**
+1. **No variable reassignment**: Instead of trying to overwrite `honesty_goal`, `niceness_goal`, and `meanness_goal` as top-level variables, the goal functions are defined once as `mem()`-wrapped draws inside the model and passed as arguments to `speaker`.
+2. **`speaker` takes goal functions as parameters**: This avoids any dependency on external mutable state and keeps everything properly scoped within the model.
+3. **All functions are defined before use**: `word_positivity` → `speaker` → `model`, respecting the ordering requirement.
+<END_WEBPPL_MODEL>

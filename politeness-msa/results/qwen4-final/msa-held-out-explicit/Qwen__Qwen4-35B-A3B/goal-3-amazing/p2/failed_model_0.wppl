@@ -1,0 +1,124 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpihri3c65.wppl:131
+
+130|   // "Your dance was amazing," Barbara said to Stephanie.
+131|   observe(barbara_said, "amazing")
+     --^
+132|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Barbara's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function(person) {
+    return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+  })
+
+  // Barbara's goal weights for this situation: how much she cares about being honest, nice, and mean.
+  // Each weight is drawn independently from a Beta-like distribution over [0, 1].
+  var barbara_goal_weights = mem(function(person) {
+    return {
+      honest: beta(2, 2),
+      nice:   beta(2, 2),
+      mean:   beta(2, 2)
+    }
+  })
+
+  // The set of words Barbara could use to describe the dance.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // For each word, compute how well it matches Barbara's true feeling (literal meaning score).
+  // literal_meaning returns a value between 0 and 1 indicating how well the word describes the feeling.
+  var wordMeanings = function(hearts_val) {
+    return map(function(word) {
+      return literal_meaning({word: word, hearts: hearts_val})
+    }, utterances)
+  }
+
+  // Given Barbara's true hearts and her goal weights, compute the probability of each utterance.
+  // - Honest goal: probability proportional to the literal meaning match (higher match = more likely).
+  // - Nice goal: probability skewed toward positive words (good, amazing) regardless of truth.
+  // - Mean goal: probability skewed toward negative words (terrible, bad) regardless of truth.
+  var utteranceDistribution = function(hearts_val, goal_weights) {
+    var meanings = wordMeanings(hearts_val)
+
+    // How "positive" each word is on a 0-1 scale (for the nice goal).
+    var positivity = map(function(word) {
+      return literal_meaning({word: word, hearts: 5})
+    }, utterances)
+
+    // How "negative" each word is on a 0-1 scale (for the mean goal).
+    var negativity = map(function(word) {
+      return literal_meaning({word: word, hearts: 1})
+    }, utterances)
+
+    // Compute utility of each word under each goal.
+    // Honest: utility is the literal meaning match (how accurately the word reflects the truth).
+    var honest_utility = meanings
+
+    // Nice: utility is how positive the word is (makes Stephanie feel good).
+    var nice_utility = positivity
+
+    // Mean: utility is how negative the word is (makes Stephanie feel bad).
+    var mean_utility = negativity
+
+    // Combine utilities weighted by goal importance.
+    var total_weight = goal_weights.honest + goal_weights.nice + goal_weights.mean
+    var combined_utility = mapIndexed(function(i, _) {
+      return (goal_weights.honest * honest_utility[i] +
+              goal_weights.nice * nice_utility[i] +
+              goal_weights.mean * mean_utility[i]) / Math.max(total_weight, 0.001)
+    }, utterances)
+
+    // Convert utilities to probabilities via softmax.
+    var max_util = max(function(x) {return x}, combined_utility)
+    var exp_utils = map(function(u) { return Math.exp(5 * (u - max_util)) }, combined_utility)
+    var sum_exp = sum(exp_utils)
+    var probs = map(function(e) { return e / sum_exp }, exp_utils)
+
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // Barbara's actual utterance depends on her true feeling and goal weights.
+  var barbara_said = function() {
+    var h = hearts('barbara')
+    var gw = barbara_goal_weights('barbara')
+    return sample(utteranceDistribution(h, gw))
+  }
+
+  // Determine which single goal was most dominant for Barbara.
+  var barbara_goal = function() {
+    var gw = barbara_goal_weights('barbara')
+    return argMax(function(goal) { return gw[goal] }, ['honest', 'nice', 'mean'])
+  }
+
+  // CONDITIONS
+  // Barbara actually felt that Stephanie's dance deserved 3 out of 5 hearts.
+  condition(hearts('barbara') == 3)
+  // "Your dance was amazing," Barbara said to Stephanie.
+  observe(barbara_said, "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: barbara_goal() == "honest",
+    query2: barbara_goal() == "nice",
+    query3: barbara_goal() == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

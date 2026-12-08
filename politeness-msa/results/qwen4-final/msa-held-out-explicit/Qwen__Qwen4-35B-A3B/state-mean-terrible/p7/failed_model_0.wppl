@@ -1,0 +1,91 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 49: Unexpected token (
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.expect (original-msa-replication/node_modules/esprima/dist/esprima.js:716:19)
+    at Parser.parseFormalParameters (original-msa-replication/node_modules/esprima/dist/esprima.js:2663:23)
+    at Parser.parseFunctionExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:2755:38)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:931:38)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 1705,
+  lineNumber: 49,
+  description: 'Unexpected token ('
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: map a word to its valence on a 1-5 heart scale (how many hearts the word "deserves")
+var word_hearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var hearts_map = [1, 2, 3, 4, 5]
+    return categorical({ps: map(function(w) {return w === word ? 1 : 0}, words), vs: hearts_map})
+}
+
+// Helper: Jake's utterance distribution given his true feeling and goal weights
+var jakes_utterance = cache(function(hearts('jake'), honesty('jake'), niceness('jake'), meanness('jake')) {
+    return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(['terrible', 'bad', 'okay', 'good', 'amazing'])
+        // How well this word matches Jake's true feeling (0 to 1)
+        var match = literal_meaning({word: word, hearts: hearts('jake')})
+        // The word's own valence on the 1-5 heart scale
+        var word_h = word_hearts(word)
+        // Normalize word valence to a -1..+1 push direction (0 for neutral)
+        var valence_push = (word_h - 3) / 2
+        // Combine pressures: honesty pulls toward truth, niceness pushes positive, meanness pushes negative
+        var logit = honesty('jake') * match + niceness('jake') * valence_push - meanness('jake') * valence_push
+        factor(logit)
+        return word
+    }})
+})
+
+// Helper: whether Jake wanted to be mean (derived from his meanness weight)
+var wanted_to_be_mean = function(person) {
+    return meanness(person) > 0.5
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Jake's internal feeling about the painting: 1 heart (worst) to 5 hearts (best).
+    // We use a continuous latent that we round to the nearest integer heart level.
+    var hearts = mem(function(person) {
+        return Math.max(1, Math.min(5, Math.round(gaussian(3, 1.2))))
+    })
+
+    // Goal weights: each person has different strengths for honesty, niceness, and meanness.
+    // These are real-valued weights drawn independently per person.
+    var honesty = mem(function(person) {
+        return gamma({a: 2, b: 2})  // Mean ~1, mostly positive
+    })
+
+    var niceness = mem(function(person) {
+        return gamma({a: 2, b: 2})  // Mean ~1, mostly positive
+    })
+
+    var meanness = mem(function(person) {
+        return gamma({a: 2, b: 2})  // Mean ~1, mostly positive
+    })
+
+    // CONDITIONS
+    // Jake wanted to be mean.
+    condition(wanted_to_be_mean('jake'))
+    // "Your painting was terrible," Jake said to Kevin.
+    observe(jakes_utterance(hearts('jake'), honesty('jake'), niceness('jake'), meanness('jake')), 'terrible')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's painting?
+    return {
+        query1: hearts('jake')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

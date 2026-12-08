@@ -1,0 +1,97 @@
+/* ERROR:
+Error: Too many arguments. Distributions take at most one argument.
+    at original-msa-replication/node_modules/webppl/src/dists/index.js:142
+
+141|         if (arguments.length > 4) {
+142|             throw new Error('Too many arguments. Distributions take at most one argument.');
+     ------------------^
+143|         }
+
+    at /tmp/tmp33zrwjwj.wppl:82
+
+81|   // Latent quality of Jasmine's song (0-1 scale, centered around 0.5)
+82|   var song_quality = Beta(2, 2)()
+    ---------------------^
+83|
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, RSA models of politeness and meanness.
+
+// set of possible utterances and their implied valence levels (0 = worst, 1 = best)
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_valences = [0.0, 0.25, 0.5, 0.75, 1.0]
+
+// Compute utility of each utterance given felt valence and goal weights
+// goal_weights is [honesty_weight, niceness_weight, meanness_weight], summing to 1
+var utterance_utility = function(felt_valence, goal_weights) {
+  var honesty_w = goal_weights[0]
+  var niceness_w = goal_weights[1]
+  var meanness_w = goal_weights[2]
+
+  return mapIndexed(function(i, u) {
+    var implied_v = utterance_valences[i]
+
+    // Honesty: how literally accurate is this word for the true feeling? (uses literal_meaning)
+    var hearts_for_lm = Math.max(1, Math.min(5, Math.round(felt_valence * 4) + 1))
+    var honesty_score = literal_meaning({word: u, hearts: hearts_for_lm})
+
+    // Niceness: reward when implied valence exceeds true feeling (uplift for listener)
+    var niceness_score = Math.max(0, implied_v - felt_valence)
+
+    // Meanness: reward when implied valence falls below true feeling (downgrade for listener)
+    var meanness_score = Math.max(0, felt_valence - implied_v)
+
+    return honesty_w * honesty_score + niceness_w * niceness_score + meanness_w * meanness_score
+  }, utterances)
+}
+
+// Softmax choice over utterances with temperature parameter
+var choose_utterance = function(utilities, temp) {
+  var max_u = max(function(x) { return x }, utilities)
+  var exp_utilities = map(function(u) { return Math.exp((u - max_u) / temp) }, utilities)
+  var total_exp = sum(exp_utilities)
+  var probs = map(function(e) { return e / total_exp }, exp_utilities)
+  return categorical(probs, utterances)
+}
+
+var model = function() {
+  // Latent quality of Jasmine's song (0-1 scale, centered around 0.5)
+  var song_quality = Beta(2, 2)()
+
+  // Victoria's felt valence depends on song quality with individual variation (noisy perception)
+  var felt_valence_raw = gaussian(song_quality, 0.2)
+  var felt_valence = Math.max(0, Math.min(1, felt_valence_raw))
+
+  // Goal weights: honesty, niceness, meanness drawn from Dirichlet(1,1,1) = uniform over simplex
+  var raw = dirichlet([1, 1, 1])
+  var goal_weights = [raw[0], raw[1], raw[2]]
+
+  // Whether Victoria wanted to be mean (meanness is the dominant communicative goal)
+  var wanted_to_be_mean = goal_weights[2] > 0.4
+
+  // What Victoria said: stochastic choice via softmax over utterances
+  var utilities = utterance_utility(felt_valence, goal_weights)
+  var victoria_said = choose_utterance(utilities, 0.3)
+
+  // Map felt valence to hearts (1-5 scale)
+  var felt_hearts = Math.max(1, Math.min(5, Math.round(felt_valence * 4) + 1))
+
+  // CONDITIONS
+  // Victoria wanted to be mean.
+  condition(wanted_to_be_mean)
+
+  // "Your song was okay," Victoria said to Jasmine.
+  observe(categorical(map(function(u) { return u === victoria_said ? 1 : 0 }, utterances), utterances), 'okay')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's song?
+  return {
+    query1: felt_hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

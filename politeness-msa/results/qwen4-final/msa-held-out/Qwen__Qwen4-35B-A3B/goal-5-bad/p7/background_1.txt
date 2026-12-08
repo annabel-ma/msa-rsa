@@ -1,0 +1,123 @@
+# score: 8.0
+<START_SCRATCHPAD>
+In this scenario, Jenny baked a cookie and asked Karen how it tasted. Karen had already tasted the cookie and formed a genuine internal evaluation of it on a 1-to-5 heart scale (1 = worst, 5 = best). Karen also has a communicative goal that influences what she says to Jenny. Her goal could be to be honest (truthfully report her true feeling), to be nice (say something positive regardless of her true feeling, perhaps to spare Jenny's feelings or because she wants to encourage Jenny), or to be mean (say something negative regardless of her true feeling, perhaps to hurt Jenny's feelings or be sarcastic).
+
+Karen's actual feeling about the cookie is independent of her communicative goal — her taste buds gave her an honest assessment before any social considerations arise. However, her goal determines how she translates that feeling into an utterance. If her goal is honesty, she maps her hearts directly onto the appropriate word using the literal meaning function: terrible for 1 heart, bad for 2 hearts, okay for 3 hearts, good for 4 hearts, amazing for 5 hearts. If her goal is to be nice, she tends to upgrade her description — saying something more positive than her true feeling warrants. If her goal is to be mean, she tends to downgrade her description — saying something more negative than her true feeling warrants.
+
+The key reasoning challenge here is that we observe Karen said "bad" but we know her true feeling was 5 hearts (amazing territory). This strong mismatch between what she felt and what she said should lead us to update our beliefs about her goal: it becomes very unlikely she was being honest (since honesty would have led her to say "amazing"), and more likely she was either being nice (sarcasm/irony where "nice" doesn't fit well) or mean (deliberately saying something negative). Actually, being "nice" would involve saying something positive, so saying "bad" when she felt 5 hearts is inconsistent with niceness too. Being "mean" involves saying something negative, which aligns with saying "bad." So the evidence strongly points toward a mean goal.
+
+The model structure:
+- Each person has a prior over goals (honest, nice, mean) drawn from some baseline distribution.
+- Each person has an actual feeling (hearts) on a 1-5 scale, drawn independently of their goal.
+- Given the goal and the hearts, the speaker chooses a word. The mapping depends on the goal:
+  - Honest: uses literal_meaning to map hearts to words.
+  - Nice: shifts upward — picks a word more positive than warranted by hearts.
+  - Mean: shifts downward — picks a word more negative than warranted by hearts.
+- We condition on karen_hearts == 5 and observe that Karen said "bad."
+- We then query the posterior probability of each goal.
+
+Concept dependencies:
+- goalPrior: baseline distribution over goals
+- heartsPrior: baseline distribution over hearts (1-5)
+- chooseWord: given goal and hearts, produces a distribution over words {terrible, bad, okay, good, amazing}
+- karen_goal: the goal for Karen
+- karen_hearts: Karen's actual feeling
+- karen_said: the word Karen says, depending on goal and hearts
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- goalPrior
+- heartsPrior
+- chooseWord
+  - depends on: goalPrior, heartsPrior, literal_meaning
+- karen_goal
+  - depends on: goalPrior
+- karen_hearts
+  - depends on: heartsPrior
+- karen_said
+  - depends on: karen_goal, karen_hearts, chooseWord
+</END_CONCEPT_TRACE>
+
+Now I will write the WebPPL code based on this model.
+
+```javascript
+// Helper: get the prior distribution over goals
+var goalPrior = function() {
+  return categorical([0.6, 0.2, 0.2], ['honest', 'nice', 'mean'])
+};
+
+// Helper: get the prior distribution over hearts (1-5)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+};
+
+// Helper: given a goal and hearts, produce a distribution over words
+var chooseWord = function(goal, hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  if (goal === 'honest') {
+    // Map hearts to words via literal_meaning scores
+    // Build a distribution proportional to literal_meaning for each word at this hearts level
+    var scores = map(function(w) {
+      return literal_meaning({word: w, hearts: hearts});
+    }, words);
+    // Normalize to probabilities
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    return categorical(probs, words);
+  } else if (goal === 'nice') {
+    // Shift hearts upward: pretend the cookie deserves more hearts than it does
+    // Use shifted hearts (add 2, capped at 5) for the literal meaning
+    var shiftedHearts = Math.min(hearts + 2, 5);
+    var scores = map(function(w) {
+      return literal_meaning({word: w, hearts: shiftedHearts});
+    }, words);
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    return categorical(probs, words);
+  } else {
+    // mean: shift hearts downward (subtract 2, floored at 1)
+    var shiftedHearts = Math.max(hearts - 2, 1);
+    var scores = map(function(w) {
+      return literal_meaning({word: w, hearts: shiftedHearts});
+    }, words);
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    return categorical(probs, words);
+  }
+};
+
+var model = function() {
+  // Karen's goal
+  var karen_goal_val = mem(function() {
+    return goalPrior();
+  });
+
+  // Karen's actual hearts (conditioned to be 5)
+  var karen_hearts_val = mem(function() {
+    return heartsPrior();
+  });
+  condition(karen_hearts_val('karen') === 5);
+
+  // What Karen said
+  var wordDist = chooseWord(karen_goal_val('karen'), karen_hearts_val('karen'));
+  observe(wordDist, 'bad');
+
+  // Return queries
+  return {
+    goal: karen_goal_val('karen')
+  };
+};
+
+// Query 1: How likely is it that Karen's goal was to be honest?
+var q1 = Infer({method: 'enumerate', model: model});
+console.log('Query 1 - P(honest):', q1.condition(function(sample) { return sample.goal === 'honest'; }).probability());
+
+// Query 2: How likely is it that Karen's goal was to be nice?
+var q2 = Infer({method: 'enumerate', model: model});
+console.log('Query 2 - P(nice):', q2.condition(function(sample) { return sample.goal === 'nice'; }).probability());
+
+// Query 3: How likely is it that Karen's goal was to be mean?
+var q3 = Infer({method: 'enumerate', model: model});
+console.log('Query 3 - P(mean):', q3.condition(function(sample) { return sample.goal === 'mean'; }).probability());
+```
+<END_SCRATCHPAD>

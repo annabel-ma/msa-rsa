@@ -1,0 +1,107 @@
+# score: 3.0
+<START_SCRATCHPAD>
+Justine gave a presentation and wants to know how people thought about it. She asked Kelly, who saw the presentation, for their opinion.
+
+Kelly has a private, genuine feeling about the quality of the presentation, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This is drawn from some prior distribution over heart values (e.g., uniformly or with a mild prior centered around 3).
+
+Kelly also has a social intention: she may want to be mean (i.e., say something harsher than she truly feels) or not mean (i.e., be honest or even kind). Whether Kelly wanted to be mean is given as evidence in this scenario.
+
+Given Kelly's true feeling (hearts) and her intention (mean or not), she chooses what to say. The available utterances are: "terrible", "bad", "okay", "good", "amazing". 
+
+If Kelly does NOT want to be mean, she tends to report honestly — her utterance roughly matches her true feeling via the literal meaning function, which maps each word to how well it describes a given heart level. So "amazing" is most likely when hearts are high, "terrible" when hearts are low, etc.
+
+If Kelly DOES want to be mean, she deliberately says something more negative than her true feeling warrants. For instance, if she felt the presentation was good (4 hearts), being mean might lead her to say "bad" or "terrible." Her utterance distribution shifts toward more negative words relative to her true feeling. The degree of meanness can be modeled by shifting the word-choice distribution downward (toward more negative evaluations) compared to the honest case.
+
+The listener (Justine) hears what Kelly said but does not directly observe Kelly's true feeling or her intentions. A pragmatic listener reasons about both Kelly's true feeling and her communicative intent to infer how Kelly actually felt. Since we condition on Kelly wanting to be mean, the listener knows that Kelly's statement is exaggeratedly positive (or at least not straightforwardly reflective of her true feelings), so hearing "amazing" from someone who wanted to be mean is surprising and suggests Kelly's true feeling might have been quite high (since even a mean person said something very positive) or it could suggest sarcasm/irony patterns.
+
+Key causal structure:
+- Kelly's true feeling (hearts) is drawn first.
+- Kelly's intention (mean or not mean) is determined.
+- Kelly's utterance depends on both her true feeling and her intention.
+- The listener observes the utterance and infers the true feeling.
+
+The concept trace captures these dependencies:
+
+- kellys_hearts_about_presentation (the true feeling, 1-5 hearts)
+- wanted_to_be_mean (boolean intention)
+- literalMeanings (mapping words to heart levels via literal_meaning)
+- kelly_said_to_justine (distribution over utterances given hearts and meanness intention)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- kellys_hearts_about_presentation
+
+- wanted_to_be_mean
+
+- literalMeanings
+  - depends on: kellys_hearts_about_presentation
+
+- kelly_said_to_justine
+  - depends on: kellys_hearts_about_presentation, wanted_to_be_mean, literalMeanings
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL model:
+
+```javascript
+// Helper: prior over Kelly's true feeling about the presentation (1-5 hearts)
+var kellys_hearts_about_presentation = function() {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+// Whether Kelly wanted to be mean
+var wanted_to_be_mean_fn = function(name) {
+  return mem(function() {
+    // Prior: maybe 50% chance Kelly wants to be mean
+    return flip(0.5);
+  })();
+};
+
+// Literal meanings: probability of each word given hearts, based on literal_meaning
+var literalMeanings = function(hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var scores = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts});
+  }, words);
+  // Normalize into a distribution
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  return categorical(probs, words);
+};
+
+// What Kelly says given her true hearts and whether she wants to be mean
+var kelly_said_to_justine = function(utterance) {
+  var hearts = kellys_hearts_about_presentation();
+  var mean = wanted_to_be_mean_fn('kelly');
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+  // If not mean, use literal meanings
+  var honestDist = literalMeanings(hearts);
+
+  // If mean, shift toward more negative words
+  // Model meanness by using the literal meanings for a lower heart value
+  // e.g., pretend the hearts are shifted down by 2 (capped at 1)
+  var meanHearts = Math.max(1, hearts - 2);
+  var meanDist = literalMeanings(meanHearts);
+
+  var dist = mean ? meanDist : honestDist;
+  return observe(dist, utterance);
+};
+
+var model = function() {
+  // CONDITIONS
+  // Kelly wanted to be mean.
+  condition(wanted_to_be_mean_fn('kelly'));
+
+  // "Your presentation was amazing," Kelly said to Justine.
+  observe(kelly_said_to_justine('amazing'), 'amazing');
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt?
+  return kellys_hearts_about_presentation();
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,148 @@
+# score: 9.0
+<START_SCRATCHPAD>
+In this scenario, Grace gave a presentation and Heather is asked for her opinion. We need to model how Heather's internal feeling translates into an utterance ("good") given her competing social goals (honesty, niceness, meanness).
+
+**Causal Structure:**
+1.  **Heather's Feeling (`hearts`)**: This is the ground truth of how Heather perceived the presentation. It is measured on a scale of 1 to 5 hearts. In this specific instance, it is conditioned to be 5 hearts (the best possible).
+2.  **Heather's Goals (`goal`)**: Before speaking, Heather selects a primary communicative goal. The options are "honest" (tell the truth), "nice" (make Grace feel good), or "mean" (make Grace feel bad). These goals have prior probabilities; typically, people are more likely to be honest or nice than mean.
+3.  **The Utterance (`utterance`)**: Heather chooses a word from the set {terrible, bad, okay, good, amazing} based on her `feeling` and her selected `goal`.
+    *   If the goal is **Honest**, she chooses the word that best matches her actual feeling. Since she felt 5 hearts, "amazing" is the most likely choice, but she might say "good" if there is noise or uncertainty in expression.
+    *   If the goal is **Nice**, she chooses a word that is positive. Even though she felt 5 hearts, "nice" might imply exaggeration (e.g., "amazing") or standard positivity ("good").
+    *   If the goal is **Mean**, she would choose a negative word. However, since she actually liked it (5 hearts), saying something negative would be lying. A "mean" speaker might still try to be truthful if forced, or simply lie. Given the high positive feeling, a mean utterance is highly unlikely unless the "meanness" drive overrides the truth significantly.
+4.  **Observation**: We observe that Heather said "good". We must infer which goal distribution makes saying "good" when feeling "5 hearts" the most probable.
+
+**Concept Dependencies:**
+- `hearts`: The latent variable for the true feeling (conditioned to 5).
+- `goal`: The latent variable for the communicative intent.
+- `speaker_said`: The function determining the probability of the utterance given the feeling and goal.
+- `utterance`: The observed output.
+
+<START_CONCEPT_TRACE>
+- hearts
+- goal
+- speaker_said
+  - depends on: hearts, goal
+- utterance
+  - depends on: speaker_said
+</END_CONCEPT_TRACE>
+</START_SCRATCHPAD>
+
+```webppl
+// Helper functions provided in prompt context
+var argMax = function(f, ar){ return maxWith(f, ar)[0] };
+var max = function(f, ar){ return maxWith(f, ar)[1] };
+var argMin = function(f, ar){ return minWith(f, ar)[0] };
+var min = function(f, ar){ return minWith(f, ar)[1] };
+var mean = function(ar){ return sum(ar) / ar.length };
+var geometric = function(p) { return flip(p) ? 1 + geometric(p) : 1 };
+
+// Model Definition
+
+var model = function() {
+  
+  // 1. Heather's Feeling
+  // Condition: Heather actually felt that Grace's presentation deserved 5 out of 5 hearts.
+  var heather_feeling = mem(function() {
+     // We define the distribution, then condition it outside or inside. 
+     // Following the instruction to use condition(...) for evidence:
+     var h = categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+     condition(h === 5);
+     return h;
+  });
+
+  // 2. Heather's Goal
+  // Prior probabilities for goals. 
+  // Assumption: People are generally honest or nice, rarely mean.
+  var current_goal = mem(function() {
+    return categorical([0.6, 0.35, 0.05], ["honest", "nice", "mean"]);
+  });
+
+  // 3. The Utterance
+  // Function to determine what Heather says given her feeling (1-5) and goal.
+  // Uses literal_meaning helper to map hearts to words.
+  var get_utterance_distribution = function(hearts_val, goal_type) {
+    var words = ["terrible", "bad", "okay", "good", "amazing"];
+    
+    // Calculate the "truthfulness" alignment for each word.
+    // literal_meaning returns 0-1 score of how well a word describes the feeling.
+    var truth_scores = map(function(w) {
+      return literal_meaning({word: w, hearts: hearts_val});
+    }, words);
+
+    // Determine weights based on the goal
+    var probs = [];
+    
+    if (goal_type === "honest") {
+      // High weight on truth scores. Softmax-like behavior or simple weighting.
+      // We add a small epsilon to avoid zero probabilities for unexpected slips.
+      probs = map(function(s) { return s + 0.01; }, truth_scores);
+    } 
+    else if (goal_type === "nice") {
+      // Wants to make the person feel good. 
+      // Prefers positive words (okay, good, amazing).
+      // If the feeling is already high (5), "amazing" is natural. 
+      // If feeling was low, "nice" would involve lying (upward bias).
+      // Here, we boost positive words.
+      probs = mapIndexed(function(i, s) {
+        var base_score = s + 0.01;
+        // Indices: 0:terrible, 1:bad, 2:okay, 3:good, 4:amazing
+        if (i >= 2) { // Okay, Good, Amazing
+           return base_score * 2.0; // Boost positive
+        } else {
+           return base_score * 0.1; // Suppress negative
+        }
+      }, words);
+    } 
+    else if (goal_type === "mean") {
+      // Wants to make the person feel bad.
+      // Prefers negative words (terrible, bad).
+      // If feeling is high (5), this requires lying.
+      // We boost negative words.
+      probs = mapIndexed(function(i, s) {
+        var base_score = s + 0.01;
+        if (i <= 1) { // Terrible, Bad
+           return base_score * 2.0; // Boost negative
+        } else {
+           return base_score * 0.1; // Suppress positive
+        }
+      }, words);
+    }
+
+    // Normalize probabilities
+    var total = sum(probs);
+    var normalized_probs = map(function(p) { return p / total; }, probs);
+    
+    return categorical(normalized_probs, words);
+  };
+
+  // Draw the utterance
+  var utterance = mem(function() {
+    var dist = get_utterance_distribution(heather_feeling(), current_goal());
+    return sample(dist);
+  });
+
+  // Condition: "Your presentation was good," Heather said to Grace.
+  observe(utterance, "good");
+
+  // Return the variables of interest for inference
+  return {
+    goal: current_goal()
+  };
+};
+
+// Inference
+var samples = Infer({method: 'rejection', samples: 1000}, model);
+
+// Query 1: Likelihood of goal being "honest"
+var prob_honest = mean(map(function(s) { return s.goal === "honest" ? 1 : 0; }, samples));
+print("Probability of Honest goal:", prob_honest);
+
+// Query 2: Likelihood of goal being "nice"
+var prob_nice = mean(map(function(s) { return s.goal === "nice" ? 1 : 0; }, samples));
+print("Probability of Nice goal:", prob_nice);
+
+// Query 3: Likelihood of goal being "mean"
+var prob_mean = mean(map(function(s) { return s.goal === "mean" ? 1 : 0; }, samples));
+print("Probability of Mean goal:", prob_mean);
+```
+<END_SCRATCHPAD>

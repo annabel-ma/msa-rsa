@@ -1,0 +1,88 @@
+<START_WEBPPL_MODEL>
+// A social communication model where Molly evaluates Kara's painting and communicates her opinion.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Molly's true feeling about the painting on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: uniform over the five levels, reflecting general uncertainty about her aesthetic judgment.
+    var molly_hearts_prior = mem(function() {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Mapping from each possible word to the number of hearts it represents.
+    // "terrible" = 1 heart, "bad" = 2 hearts, "okay" = 3 hearts, "good" = 4 hearts, "amazing" = 5 hearts.
+    var word_to_hearts = function(word) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var hearts = [1, 2, 3, 4, 5]
+      return hearts[words.indexOf(word)]
+    }
+
+    // Whether Molly wanted to be mean. This is a latent variable drawn from a prior.
+    // We condition on it being true in this scenario.
+    var molly_wanted_to_be_mean = mem(function() {
+      return flip(0.2) // 20% prior chance someone wants to be mean
+    })
+
+    // Molly's utterance depends on her true feeling and her communicative goals.
+    // She chooses among the five words by weighing how well each word matches her true feeling (honesty),
+    // how nice or mean it would come across, modulated by whether she wanted to be mean.
+    // When she wants to be mean, she is biased toward negative words regardless of her true feelings.
+    var molly_said_to_kara = mem(function() {
+      var hearts = molly_hearts_prior()
+      var is_mean = molly_wanted_to_be_mean()
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // For each candidate word, compute a utility that balances honesty, niceness, and meanness.
+      var utilities = mapIndexed(function(i, word) {
+        var word_hearts = word_to_hearts(word)
+
+        // Honesty component: how well the word literally describes her true feeling.
+        // Uses literal_meaning which maps hearts to a 0-1 score for each word.
+        var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+        // Niceness/mean component: if she wants to be mean, she prefers words
+        // that convey lower quality than her true feeling. If not mean, she may
+        // lean slightly positive.
+        var meanness_bonus = is_mean ? (5 - word_hearts) / 4 : 0  // higher for more negative words when mean
+        var niceness_bonus = !is_mean ? (word_hearts - 1) / 4 : 0  // higher for more positive words when not mean
+
+        // Weighted combination: honesty is always important, but meanness/niceness adds bias.
+        // When mean, the meanness bonus is weighted heavily.
+        var mean_weight = is_mean ? 2.0 : 0.0
+        var nice_weight = !is_mean ? 0.5 : 0.0
+
+        return honesty_score + mean_weight * meanness_bonus + nice_weight * niceness_bonus
+      }, words)
+
+      // Choose word via softmax-like selection using factor.
+      return Infer({method: 'enumerate', model: function() {
+        var chosen_word = categorical({vs: words, ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+        var idx = words.indexOf(chosen_word)
+        factor(utilities[idx])
+        return chosen_word
+      }})
+    })
+
+    // Query: Molly's actual feeling about the painting (1-5 hearts).
+    var molly_hearts_about_painting = mem(function() {
+      return molly_hearts_prior()
+    })
+
+    // CONDITIONS
+    // Molly wanted to be mean.
+    condition(molly_wanted_to_be_mean())
+    // "Your painting was bad," Molly said to Kara.
+    observe(molly_said_to_kara(), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Molly actually felt about Kara's painting?
+    return {
+      query1: molly_hearts_about_painting()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

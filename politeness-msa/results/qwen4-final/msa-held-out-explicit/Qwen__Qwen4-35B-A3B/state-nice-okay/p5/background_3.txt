@@ -1,0 +1,116 @@
+# score: 4.0
+<START_SCRATCHPAD>
+Grace composed a song and asked Heather for feedback. We need to model how Heather's actual feeling about the song relates to what she said, given that she wanted to be nice.
+
+Heather has an actual feeling about the song on a scale from 1 heart (terrible) to 5 hearts (amazing). This is drawn from some prior distribution over feelings — perhaps a uniform or slightly concentrated distribution around the middle, since we have no information about Grace's song quality beforehand.
+
+Heather has multiple communicative goals: being honest (saying what she truly thinks), being nice (making Grace feel good), and being mean (making Grace feel bad). Each goal has a weight that varies by person and situation. Here we are told Heather "wanted to be nice," which means her niceness goal is high relative to other goals.
+
+Given her actual feeling and her goals, Heather chooses a word from {terrible, bad, okay, good, amazing}. The probability of choosing each word depends on how well it matches her true feeling (honesty component) and how much it would make Grace feel good or bad (niceness/meanness components). A pragmatic speaker model captures this: each candidate utterance gets a utility score combining honesty (how literally accurate it is via literal_meaning) and niceness (how much it inflates Grace's perception above her true feeling), weighted by the respective goal strengths.
+
+The listener (us, reasoning about Heather) does not know Heather's goals or actual feeling directly. We observe that Heather said "okay." We infer her actual feeling by reasoning backwards: given that someone who wants to be nice said "okay," what did they likely feel? If Heather wanted to be nice, saying "okay" (a middling-positive word) suggests her true feeling was probably lower than "okay" — because if she genuinely thought it was good or amazing, being nice would push her toward even more positive words. Conversely, if she truly felt it was terrible or bad, being nice might lead her to say "okay" rather than something negative. So the inference should shift downward from the prior.
+
+Key causal structure:
+- actual_feeling_hearts('heather'): Heather's true feeling, 1–5 hearts, drawn from a prior.
+- goals: Heather's weights on honesty, niceness, and meanness. Conditioned on wanting to be nice (high niceness weight).
+- said({speaker:'heather', listener:'grace'}): Heather's utterance, chosen pragmatically based on actual feeling and goals. Each word's probability is proportional to exp(alpha * utility), where utility combines literal_meaning match to true feeling (honesty) and a niceness bonus (how much the word elevates the listener's perception).
+- actual_feeling_hearts('heather'): queried after observing the utterance.
+
+The model uses a pragmatic speaker with alpha controlling rationality. The niceness component rewards words whose literal meaning exceeds the true feeling (upward inflation). The honesty component rewards words whose literal meaning matches the true feeling. Given "wanted_to_be_nice" is conditioned, the niceness weight is set high.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- actual_feeling_hearts
+- goal_weights
+- literalListener
+  - depends on: actual_feeling_hearts
+- said
+  - depends on: actual_feeling_hearts, goal_weights, literalListener
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map hearts to words
+var heartsToWords = [
+  {hearts: 1, word: 'terrible'},
+  {hearts: 2, word: 'bad'},
+  {hearts: 3, word: 'okay'},
+  {hearts: 4, word: 'good'},
+  {hearts: 5, word: 'amazing'}
+];
+
+var wordToHearts = function(word) {
+  var entry = find(function(e) { return e.word === word; }, heartsToWords);
+  return entry.hearts;
+};
+
+// Actual feeling: uniform over 1-5 hearts
+var actual_feeling_hearts = function(name) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+// Goal weights: honesty, niceness, meanness
+// Returns {honesty: number, niceness: number, meanness: number}
+var goal_weights = function(name) {
+  return mem(function() {
+    // Draw from Dirichlet-like distribution
+    var raw = [
+      gamma(2, 1),  // honesty
+      gamma(2, 1),  // niceness
+      gamma(2, 1)   // meanness
+    ];
+    var total = sum(raw);
+    return {
+      honesty: raw[0] / total,
+      niceness: raw[1] / total,
+      meanness: raw[2] / total
+    };
+  })();
+};
+
+// Pragmatic speaker: chooses word based on actual feeling and goals
+var said = function(args) {
+  var name = args.speaker;
+  var feeling = actual_feeling_hearts(name);
+  var weights = goal_weights(name);
+  
+  var alpha = 5.0; // rationality parameter
+  
+  var utilities = map(function(entry) {
+    var wordHearts = entry.hearts;
+    var lm = literal_meaning({word: entry.word, hearts: feeling});
+    
+    // Niceness: how much the word inflates perception (positive if word > feeling)
+    var niceness_score = (wordHearts - feeling) / 4.0;
+    
+    // Meanness: how much the word deflates perception (negative if word < feeling)
+    var meanness_score = -(wordHearts - feeling) / 4.0;
+    
+    // Combined utility
+    var u = weights.honesty * lm + 
+            weights.niceness * niceness_score + 
+            weights.meanness * meanness_score;
+    
+    return u;
+  }, heartsToWords);
+  
+  var words = map(function(e) { return e.word; }, heartsToWords);
+  
+  return categorical(map(function(u) { return Math.exp(alpha * u); }, utilities), words);
+};
+
+// CONDITIONS
+// Heather wanted to be nice.
+condition(goal_weights('heather').niceness > 0.4);
+
+// "Your song was okay," Heather said to Grace.
+observe(said({speaker: 'heather', listener: 'grace'}), "okay");
+
+// QUERIES
+// Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's song?
+actual_feeling_hearts('heather');
+```
+<END_SCRATCHPAD>

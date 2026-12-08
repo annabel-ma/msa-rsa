@@ -1,0 +1,84 @@
+/* ERROR:
+Error: Parameter "scale" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpcfl14i18.wppl:51
+
+50|         return {
+51|             honest: gamma({shape: 2, rate: 2}),
+    --------------------^
+52|             nice: gamma({shape: 2, rate: 2}),
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // Colin actually felt that Greg's app deserved 3 out of 5 hearts.
+    var colins_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each communicative goal matters to Colin in this situation.
+    // Higher weight means the goal more strongly influences word choice.
+    var goal_weights = mem(function() {
+        return {
+            honest: gamma({shape: 2, rate: 2}),
+            nice: gamma({shape: 2, rate: 2}),
+            mean: gamma({shape: 2, rate: 2})
+        }
+    })
+
+    // Possible utterances Colin could use
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Utility of saying a given word, combining all three goals weighted by their importance.
+    // literal_meaning returns how well a word describes a feeling of a given heart level (0 to 1).
+    var word_utility = function(utterance) {
+        var hearts = colins_hearts()
+        var weights = goal_weights()
+        var lm = literal_meaning({word: utterance, hearts: hearts})
+        return weights.honest * lm + weights.nice * (1 - lm) + weights.mean * lm * (1 - lm)
+    }
+
+    // Colin's pragmatic word choice: softmax over utilities weighted by temperature.
+    var colin_said = cache(function() {
+        var utilities = map(word_utility, utterances)
+        var max_util = max(function(u) { return u }, utilities)
+        var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(eu) { return eu / total }, exp_utilities)
+        return categorical({vs: utterances, ps: probs})
+    })
+
+    // Which goal dominates Colin's communication (highest weight wins).
+    var colin_goal = mem(function() {
+        var weights = goal_weights()
+        return argMax(function(goal) { return weights[goal] }, ['honest', 'nice', 'mean'])
+    })
+
+    // CONDITIONS
+    // Colin actually felt that Greg's app deserved 3 out of 5 hearts.
+    condition(colins_hearts() == 3)
+    // "Your app was good," Colin said to Greg.
+    observe(colin_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: colin_goal() == "honest",
+        query2: colin_goal() == "nice",
+        query3: colin_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,85 @@
+<START_WEBPPL_MODEL>
+// Helper: the five possible utterances Henry could use, ordered from worst to best.
+var utterance_labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The five heart levels, 1 (worst) to 5 (best).
+var heart_levels = [1, 2, 3, 4, 5]
+
+// Prior over how many hearts Henry actually felt about the poem.
+// Uniform prior over the five levels.
+var heartsPrior = function() {
+  return uniformDraw(heart_levels)
+}
+
+// Prior probability that a given person wants to be honest when giving feedback.
+var honestyPrior = function() {
+  return flip(0.7) // most people generally want to be honest
+}
+
+// How well each word literally describes a given heart level, between 0 and 1.
+var wordFit = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Softmax temperature controlling how strongly a speaker prefers
+// the most literally accurate word. Higher = more randomness.
+var softmax_temperature = 2
+
+// Compute normalized probabilities for an honest speaker given hearts.
+var honestSpeakerProbs = function(hearts) {
+  var ps = map(function(w) {
+    return Math.exp(wordFit(w, hearts) / softmax_temperature)
+  }, utterance_labels)
+  var total = sum(ps)
+  return map(function(p) { return p / total }, ps)
+}
+
+// Compute normalized probabilities for a dishonest (polite) speaker given hearts.
+// They shift their effective rating upward by 2 (punch up).
+var dishonestSpeakerProbs = function(hearts) {
+  var shifted_hearts = Math.min(hearts + 2, 5)
+  var ps = map(function(w) {
+    return Math.exp(wordFit(w, shifted_hearts) / softmax_temperature)
+  }, utterance_labels)
+  var total = sum(ps)
+  return map(function(p) { return p / total }, ps)
+}
+
+// Check whether a person is honest.
+var honest = cache(function(person) {
+  return honestyPrior()
+})
+
+// Speaker returns a DISTRIBUTION over what they would say.
+// This uses Infer to produce a proper distribution object with .score().
+var speaker = cache(function(person, listener) {
+  return Infer({method: 'enumerate', model: function() {
+    var h = heartsPrior()
+    var is_honest = honest(person)
+    var probs = is_honest ? honestSpeakerProbs(h) : dishonestSpeakerProbs(h)
+    var utt = categorical({vs: utterance_labels, ps: probs})
+    return utt
+  }})
+})
+
+var model = function() {
+  // Draw Henry's true feeling about the poem (1-5 hearts).
+  var henry_hearts = heartsPrior()
+
+  // CONDITIONS
+  // Henry wanted to be honest.
+  condition(honest('henry'))
+  // "Your poem was bad," Henry said to George.
+  observe(speaker('henry', 'george'), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Henry actually felt about George's poem?
+  return {
+    query1: henry_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

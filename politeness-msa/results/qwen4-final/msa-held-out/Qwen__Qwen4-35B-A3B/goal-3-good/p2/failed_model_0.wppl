@@ -1,0 +1,102 @@
+/* ERROR:
+Error: sample() expected a distribution but received ""amazing"".
+    at original-msa-replication/node_modules/webppl/src/header.js:87
+
+86|     if (!dists.isDist(dist)) {
+87|       throw new Error('sample() expected a distribution but received \"' + JSON.stringify(dist) + '\".');
+    ------------^
+88|     }
+
+    at /tmp/tmp1he1960j.wppl:100
+
+ 99|         var dist = kelly_utterance_dist(goal, hearts)
+100|         return sample(dist)
+     ---------------^
+101|     })
+*/
+<START_WEBPPL_MODEL>
+// Helper: map hearts (1-5) to the corresponding word
+var hearts_to_word = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    return words[hearts - 1]
+};
+
+// Given a goal and true hearts, compute distribution over what Kelly says.
+// An honest speaker mostly says the true word with some noise.
+// A nice speaker biases toward more positive words.
+// A mean speaker biases toward more negative words.
+var kelly_utterance_dist = function(goal, hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var true_idx = hearts - 1 // 0-indexed position of the true feeling
+
+    if (goal == 'honest') {
+        // Mostly says the true word, with some noise in either direction
+        var probs = mapIndexed(function(i, x) {
+            var dist = Math.abs(i - true_idx)
+            return dist == 0 ? 0.7 : (dist == 1 ? 0.15 : 0.05)
+        }, words)
+        var total = sum(probs)
+        return categorical(map(function(p) { return p / total }, probs), words)
+    } else if (goal == 'nice') {
+        // Biases toward more positive words (higher index)
+        var probs = mapIndexed(function(i, x) {
+            var shift = i - true_idx // positive means saying something better than felt
+            return shift >= 0 ? 0.3 + 0.1 * shift : 0.05
+        }, words)
+        var total = sum(probs)
+        return categorical(map(function(p) { return p / total }, probs), words)
+    } else { // mean
+        // Biases toward more negative words (lower index)
+        var probs = mapIndexed(function(i, x) {
+            var shift = true_idx - i // positive means saying something worse than felt
+            return shift >= 0 ? 0.3 + 0.1 * shift : 0.05
+        }, words)
+        var total = sum(probs)
+        return categorical(map(function(p) { return p / total }, probs), words)
+    }
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Kelly's true feeling about the presentation on a scale from 1 heart (worst) to 5 hearts (best).
+    var kelly_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kelly's communicative goal when answering Justine's question.
+    // Most people default to being somewhat honest or nice rather than mean.
+    var kelly_goal = mem(function() {
+        return categorical([0.5, 0.35, 0.15], ['honest', 'nice', 'mean'])
+    })
+
+    // What Kelly actually says to Justine, given her true feeling and goal.
+    var kelly_said = mem(function() {
+        var hearts = kelly_hearts('kelly')
+        var goal = kelly_goal()
+        var dist = kelly_utterance_dist(goal, hearts)
+        return sample(dist)
+    })
+
+    // CONDITIONS
+    // Kelly actually felt that Justine's presentation deserved 3 out of 5 hearts.
+    condition(kelly_hearts('kelly') == 3)
+
+    // "Your presentation was good," Kelly said to Justine.
+    observe(kelly_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = kelly_goal()
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

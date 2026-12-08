@@ -1,0 +1,82 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmphwnsm9vw.wppl:79
+
+78| 
+79|   return categorical({ps: probs, vs: words})
+    ---------^
+80| }
+*/
+<START_WEBPPL_MODEL>
+// FUNCTIONS
+
+var heartsPrior = function() {
+  // Prior over Sarah's true feeling about the recital: 1 to 5 hearts
+  // Slightly positive prior since she attended the recital voluntarily
+  return categorical({ps: [0.1, 0.15, 0.25, 0.25, 0.25], vs: [1, 2, 3, 4, 5]})
+}
+
+var nicenessPrior = function() {
+  // Disposition toward being nice: most people have some tendency toward niceness
+  return flip(0.7)
+}
+
+var effectiveHearts = function(hearts, niceness) {
+  // When someone wants to be nice, they mentally inflate their rating before speaking.
+  // A nice person shifts their perceived quality upward by 1.5 hearts.
+  // If not nice, effective hearts equals true hearts.
+  var shift = niceness ? 1.5 : 0
+  return Math.min(5, hearts + shift)
+}
+
+var said = function({person, hearts, niceness}) {
+  // Speaker model: given true hearts and niceness, choose a word.
+  // Niceness inflates the effective hearts used for word selection.
+  var eff = effectiveHearts(hearts, niceness)
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Use literal_meaning as unnormalized scores, then convert to probabilities
+  // with a small floor to ensure all entries are strictly positive.
+  var rawScores = map(function(w) {
+    return literal_meaning({word: w, hearts: eff})
+  }, words)
+
+  // Add a small floor so no probability is exactly zero
+  var flooredScores = map(function(s) { return s + 0.001 }, rawScores)
+  var total = sum(flooredScores)
+  var probs = map(function(s) { return s / total }, flooredScores)
+
+  return categorical({ps: probs, vs: words})
+}
+
+// MODEL
+
+var model = function() {
+  var hearts = mem(heartsPrior())
+  var niceness = mem(nicenessPrior())
+
+  // CONDITIONS
+  // Sarah wanted to be nice.
+  condition(niceness)
+
+  // "Your recital performance was terrible," Sarah said to Lucy.
+  observe(said({person: 'sarah', hearts: hearts, niceness: niceness}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's recital performance?
+  return {
+    query1: hearts
+  }
+}
+
+var posterior = Infer({model: model, method: "enumerate"})
+viz(posterior)
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

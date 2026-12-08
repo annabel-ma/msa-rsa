@@ -1,0 +1,158 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Nathan attended Patrick's piano recital and is being asked for his opinion. We need to model how Nathan's internal feeling translates into an utterance through the lens of competing social goals.
+
+Nathan has a private, genuine assessment of the performance, quantified as "hearts" on a scale from 1 (terrible) to 5 (amazing). This represents his actual belief about the quality of the recital.
+
+Simultaneously, Nathan possesses three distinct motivational goals that influence his choice of words: the goal to be honest (telling the truth), the goal to be nice (making Patrick feel good), and the goal to be mean (making Patrick feel bad). These goals are not fixed; they vary in intensity. We can model the strength of each goal as a continuous variable drawn from a distribution, representing how much this specific situation triggers each desire in Nathan.
+
+The final step is the production of speech. Nathan selects a word ("terrible", "bad", "okay", "good", or "amazing") based on a combination of these factors. He calculates the probability of using each word by considering how well the word fits his true feeling (honesty), how well it serves his goal of being nice, and how well it serves his goal of being mean. The word with the highest weighted utility (or probability) is chosen.
+
+We observe the word Nathan said ("terrible"). To answer the queries, we must perform Bayesian inference to determine which goal (honesty, niceness, or meanness) was most likely responsible for this utterance, given that his true feeling was known to be high (5 hearts). Since saying "terrible" contradicts a 5-heart feeling, it suggests either extreme dishonesty, extreme meanness, or perhaps a misunderstanding, but within the model, it forces us to re-evaluate the likelihood of the underlying goals compared to the prior.
+
+<START_CONCEPT_TRACE>
+- nathan_hearts
+- nathan_honesty_goal_strength
+- nathan_niceness_goal_strength
+- nathan_meanness_goal_strength
+- literal_meaning_terrible
+- literal_meaning_bad
+- literal_meaning_okay
+- literal_meaning_good
+- literal_meaning_amazing
+- nathan_said
+- nathan_honesty_posterior
+- nathan_niceness_posterior
+- nathan_meanness_posterior
+<END_CONCEPT_TRACE>
+</START_SCRATCHPAD>
+
+```webppl
+// Helper functions provided in the prompt context
+var argMax = function(f, ar){ return maxWith(f, ar)[0] };
+var max = function(f, ar){ return maxWith(f, ar)[1] };
+var argMin = function(f, ar){ return minWith(f, ar)[0] };
+var min = function(f, ar){ return minWith(f, ar)[1] };
+var mean = function(ar){ return sum(ar) / ar.length };
+
+// Model Definition
+
+// 1. Define the possible words and their corresponding heart values (1 to 5)
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var wordHearts = [1, 2, 3, 4, 5];
+
+// 2. Function to calculate the utility of a word given a goal and a true feeling
+// Utility combines the literal meaning match (honesty) with the goal-specific distortion.
+// If goal is 'honest', utility peaks at trueHearts.
+// If goal is 'nice', utility peaks at 5 (maximizes happiness).
+// If goal is 'mean', utility peaks at 1 (minimizes happiness).
+var calculateWordUtility = function(word, trueHearts, honestyStrength, nicenessStrength, meannessStrength) {
+    var targetHeartForWord = literal_meaning({word: word, hearts: 1}); // Normalized 0-1 score of how positive the word is
+    
+    // Base utility is how well the word matches the truth (Honesty component)
+    // Using Gaussian kernel centered at trueHearts (scaled to 0-1 range roughly)
+    // Note: literal_meaning returns 0-1. We map trueHearts (1-5) to 0-1 for comparison.
+    var normalizedTrueHearts = (trueHearts - 1) / 4; 
+    
+    // Distance between word sentiment and true feeling
+    var distToTruth = Math.pow(targetHeartForWord - normalizedTrueHearts, 2);
+    var honestyScore = Math.exp(-distToTruth / 0.1); 
+
+    // Niceness component: Utility peaks when word implies 5 hearts (targetHeartForWord = 1)
+    var distToNice = Math.pow(targetHeartForWord - 1, 2);
+    var nicenessScore = Math.exp(-distToNice / 0.1);
+
+    // Meanness component: Utility peaks when word implies 1 heart (targetHeartForWord = 0)
+    var distToMean = Math.pow(targetHeartForWord - 0, 2);
+    var meannessScore = Math.exp(-distToMean / 0.1);
+
+    // Total utility is weighted sum
+    return (honestyStrength * honestyScore) + 
+           (nicenessStrength * nicenessScore) + 
+           (meannessStrength * meannessScore);
+};
+
+// 3. The Speaker Model (Pragmatic Speaker)
+// Chooses a word based on utilities derived from goals and true feeling
+var speaker = function(trueHearts, honesty, niceness, meanness) {
+    return Infer({method: 'enumerate', model: function() {
+        // Calculate utilities for all possible words
+        var utilities = map(function(w) {
+            return calculateWordUtility(w, trueHearts, honesty, niceness, meanness);
+        }, words);
+        
+        // Convert utilities to probabilities (Softmax-like selection)
+        // Add small epsilon to avoid division by zero if all utilities are near 0
+        var totalUtility = sum(utilities) + 1e-6;
+        var probs = map(function(u) { return u / totalUtility }, utilities);
+        
+        // Select word based on calculated probabilities
+        var chosenWordIndex = categorical(probs);
+        return words[chosenWordIndex];
+    }});
+};
+
+// 4. Main Inference Model
+var model = function() {
+    // Condition: Nathan actually felt 5 out of 5 hearts
+    condition(nathan_hearts == 5);
+    
+    // Sample the strength of each goal from Beta distributions (flexible priors)
+    var nathan_honesty = mem(function() { return Beta(2, 2) });
+    var nathan_niceness = mem(function() { return Beta(2, 2) });
+    var nathan_meanness = mem(function() { return Beta(2, 2) });
+    
+    // Observe what Nathan said
+    // We use the speaker model to generate the observation
+    observe(speaker(5, nathan_honesty, nathan_niceness, nathan_meanness), 'terrible');
+    
+    // Return the goal strengths for analysis
+    return {
+        honesty: nathan_honesty,
+        niceness: nathan_niceness,
+        meanness: nathan_meanness
+    };
+};
+
+// QUERIES Implementation
+
+// Query 1: Likelihood that honesty was the dominant goal
+// We define dominance as having the highest sampled value among the three goals
+var query_honest_dominant = Infer({method: 'rejection', samples: 1000, model: function() {
+    var state = model();
+    var h = state.honesty;
+    var n = state.niceness;
+    var m = state.meanness;
+    var isHonestDominant = (h > n) && (h > m);
+    factor(isHonestDominant ? 1 : 0);
+    return isHonestDominant;
+}}).probabilityOfTrue();
+
+// Query 2: Likelihood that niceness was the dominant goal
+var query_nice_dominant = Infer({method: 'rejection', samples: 1000, model: function() {
+    var state = model();
+    var h = state.honesty;
+    var n = state.niceness;
+    var m = state.meanness;
+    var isNiceDominant = (n > h) && (n > m);
+    factor(isNiceDominant ? 1 : 0);
+    return isNiceDominant;
+}}).probabilityOfTrue();
+
+// Query 3: Likelihood that meanness was the dominant goal
+var query_mean_dominant = Infer({method: 'rejection', samples: 1000, model: function() {
+    var state = model();
+    var h = state.honesty;
+    var n = state.niceness;
+    var m = state.meanness;
+    var isMeanDominant = (m > h) && (m > n);
+    factor(isMeanDominant ? 1 : 0);
+    return isMeanDominant;
+}}).probabilityOfTrue();
+
+// Output results
+print("Probability Honesty was dominant: " + query_honest_dominant);
+print("Probability Niceness was dominant: " + query_nice_dominant);
+print("Probability Meanness was dominant: " + query_mean_dominant);
+```
+<END_SCRATCHPAD>

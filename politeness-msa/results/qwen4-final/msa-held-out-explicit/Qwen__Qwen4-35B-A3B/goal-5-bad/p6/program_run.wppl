@@ -1,0 +1,104 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// frank_hearts: Frank's private assessment of the poem on a 1-5 heart scale (1=worst, 5=best)
+var frank_hearts = mem(function(person) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+})
+
+// frank_goal: Frank's dominant communicative goal
+var frank_goal = mem(function(person) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// frank_said: what Frank actually says, determined deterministically by his hearts and goal
+var frank_said = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // For each word, compute how well it serves Frank's dominant goal
+  var scores = map(function(word) {
+    var lm = literal_meaning({word: word, hearts: hearts})
+    if (goal === 'honest') {
+      // Honest: prefer words whose meaning matches true feeling
+      return lm
+    } else if (goal === 'nice') {
+      // Nice: prefer words that convey a positive assessment (high hearts in word)
+      return literal_meaning({word: word, hearts: 5})
+    } else {
+      // Mean: prefer words that convey a negative assessment (low hearts in word)
+      return 1 - literal_meaning({word: word, hearts: 1})
+    }
+  }, words)
+
+  // Choose word with probability proportional to exp(alpha * score)
+  var alpha = 5
+  var weights = map(function(s) { return Math.exp(alpha * s) }, scores)
+  return categorical({vs: words, ps: weights})
+}
+
+var model = function() {
+  // Draw latents via mem so they stay consistent within a sample
+  var hearts = mem(function() { return frank_hearts('frank') })
+  var goal = mem(function() { return frank_goal('frank') })
+
+  // CONDITIONS
+  // Frank actually felt that Albert's poem deserved 5 out of 5 hearts.
+  condition(frank_hearts('frank') == 5)
+  // "Your poem was bad," Frank said to Albert.
+  observe(Infer({model: function() { return frank_said(hearts, goal) }}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Frank said, how likely do you think it is that Frank's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Frank said, how likely do you think it is that Frank's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Frank said, how likely do you think it is that Frank's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: frank_goal('frank') == 'honest',
+    query2: frank_goal('frank') == 'nice',
+    query3: frank_goal('frank') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

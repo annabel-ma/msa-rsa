@@ -1,0 +1,83 @@
+/* ERROR:
+dist { params: { a: 2, b: 2 } }
+*/
+<START_WEBPPL_MODEL>
+// A model of Oliver's communication about Robert's cake, using a pragmatic speaker framework.
+
+// Prior over hearts felt: uniform over 1-5 (no strong prior about homemade cakes)
+var prior_hearts = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Goal weights: each person has varying degrees of honesty, niceness, and meanness
+// These are drawn independently from Beta-like distributions on [0, 1]
+var goal_weights = function({person}) {
+    var honesty = beta(2, 2)   // centered around 0.5
+    var niceness = beta(2, 2)  // centered around 0.5
+    var meanness = beta(2, 2)  // centered around 0.5
+    return {honesty: honesty, niceness: niceness, meanness: meanness}
+}
+
+// Oliver's true feeling about the cake (in hearts, 1=worst to 5=best)
+var hearts_felt = function({person, baker}) {
+    return prior_hearts()
+}
+
+// The set of possible utterances
+var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// What Oliver says to Robert, given his true feeling and goal weights.
+// Uses literal_meaning to get how well each word matches the true feeling,
+// then modulates by goal weights (honesty, niceness, meanness).
+// Returns a distribution over utterances via Infer + factor.
+var what_said = function({person, baker}) {
+    return Infer({method: 'enumerate', model: function() {
+        var utt = uniformDraw(utterances)
+        var hearts = hearts_felt({person: person, baker: baker})
+        var goals = goal_weights({person: person})
+
+        // How well this word literally describes the true feeling (0 to 1)
+        var honest_score = literal_meaning({word: utt, hearts: hearts})
+
+        // Niceness: prefer words that rate higher than truth (upgrade)
+        var nice_ideal = Math.min(5, hearts + 2)
+        var nice_score = literal_meaning({word: utt, hearts: nice_ideal})
+
+        // Meanness: prefer words that rate lower than truth (downgrade)
+        var mean_ideal = Math.max(1, hearts - 2)
+        var mean_score = literal_meaning({word: utt, hearts: mean_ideal})
+
+        // Weighted combination of the three goals
+        var total_weight = goals.honesty + goals.niceness + goals.meanness
+        var combined = (goals.honesty * honest_score + 
+                       goals.niceness * nice_score + 
+                       goals.meanness * mean_score) / total_weight
+
+        // Add small epsilon to avoid zero log-probability
+        factor(Math.log(combined + 0.001))
+        return utt
+    }})
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    var hearts = mem(function() { return hearts_felt({person: 'oliver', baker: 'robert'}) })()
+    var goals = mem(function() { return goal_weights({person: 'oliver'}) })()
+
+    // CONDITIONS
+    // Oliver wanted to be honest.
+    condition(goals.honesty > 0.5)
+    // "Your cake was bad," Oliver said to Robert.
+    observe(what_said({person: 'oliver', baker: 'robert'}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Oliver actually felt about Robert's cake?
+    return {
+        query1: hearts
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

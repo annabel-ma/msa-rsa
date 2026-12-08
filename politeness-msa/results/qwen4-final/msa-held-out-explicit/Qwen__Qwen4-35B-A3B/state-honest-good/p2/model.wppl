@@ -1,0 +1,94 @@
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman (2012) / Franke (2011) pragmatic speaker model applied to taste reports.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible heart ratings Frank could have felt, from 1 (worst) to 5 (best).
+    var hearts_scale = [1, 2, 3, 4, 5]
+
+    // The set of words Frank could use to describe the cookie.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Each word is associated with a canonical "hearts" value for literal_meaning lookups.
+    var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Frank's true feeling about the cookie, on a scale from 1 heart (terrible) to 5 hearts (amazing).
+    // Prior reflects general variability in cookie quality and personal taste sensitivity.
+    var frank_hearts_prior = mem(function() {
+        return uniformDraw(hearts_scale)
+    })
+
+    // Frank's communicative goal weights: honesty, niceness, and meanness.
+    // These vary across people and situations. Each weight is drawn from a Beta distribution
+    // centered so that one goal tends to dominate while others are lower.
+    var frank_goal_weights = mem(function() {
+        return {
+            honesty: beta(5, 2),   // mean ~0.71, most goals lean toward some honesty
+            niceness: beta(2, 3),  // mean ~0.40, moderate tendency to be nice
+            meanness: beta(1, 5)   // mean ~0.17, low tendency to be mean
+        }
+    })
+
+    // Whether Frank wanted to be honest: operationalized as the honesty weight being
+    // substantially higher than both niceness and meanness.
+    var frank_wanted_to_be_honest = function() {
+        var weights = frank_goal_weights()
+        return weights.honesty > weights.niceness && weights.honesty > weights.meanness
+    }
+
+    // How well an utterance serves each goal given Frank's true feeling.
+    // Returns a score for each goal dimension.
+    var goal_scores = function(utterance, hearts) {
+        // Honesty: how literally accurate is this word for the true feeling?
+        var honesty_score = literal_meaning({word: utterance, hearts: hearts})
+
+        // Niceness: does this word upgrade the evaluation beyond what was truly felt?
+        // Higher when the word's implied hearts exceed the true hearts.
+        var niceness_score = Math.max(0, (word_hearts[utterance] - hearts) / 4)
+
+        // Meanness: does this word downgrade the evaluation below what was truly felt?
+        // Higher when the word's implied hearts are below the true hearts.
+        var meanness_score = Math.max(0, (hearts - word_hearts[utterance]) / 4)
+
+        return {honesty: honesty_score, niceness: niceness_score, meanness: meanness_score}
+    }
+
+    // Pragmatic speaker model: Frank chooses an utterance by balancing his goals.
+    // The log-probability of choosing a word is proportional to the weighted sum of
+    // how well it serves each goal.
+    var frank_said = mem(function() {
+        var hearts = frank_hearts_prior()
+        var weights = frank_goal_weights()
+
+        return Infer({method: 'enumerate', model: function() {
+            var utterance = uniformDraw(utterances)
+            var scores = goal_scores(utterance, hearts)
+            factor(weights.honesty * scores.honesty +
+                   weights.niceness * scores.niceness +
+                   weights.meanness * scores.meanness)
+            return utterance
+        }})
+    })
+
+    // Frank's actual felt hearts (the query variable).
+    var frank_felt_hearts = function() {
+        return frank_hearts_prior()
+    }
+
+    // CONDITIONS
+    // Frank wanted to be honest.
+    condition(frank_wanted_to_be_honest())
+    // "Your cookie was good," Frank said to Albert.
+    observe(frank_said(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Frank actually felt about Albert's cookie?
+    return {
+        query1: frank_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

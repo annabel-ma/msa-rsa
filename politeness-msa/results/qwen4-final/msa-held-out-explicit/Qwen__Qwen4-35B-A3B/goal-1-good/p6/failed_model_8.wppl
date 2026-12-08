@@ -1,0 +1,98 @@
+/* ERROR:
+dist { params: { shape: 2, scale: 0.5 } }
+*/
+<START_WEBPPL_MODEL>
+// Helper: map each utterance to its literal meaning in hearts (1-5 scale)
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Utility of saying an utterance under the honesty goal:
+// how well does the word match Bill's true feeling?
+var honesty_utility = function(utterance, hearts) {
+  return literal_meaning({word: utterance, hearts: hearts})
+}
+
+// Utility of saying an utterance under the niceness goal:
+// nicer words are those with higher literal hearts (make Tom feel good)
+var niceness_utility = function(utterance) {
+  var heart_val = literal_meaning({word: utterance, hearts: 3})
+  return heart_val
+}
+
+// Utility of saying an utterance under the meanness goal:
+// meaner words are those with lower literal hearts (make Tom feel bad)
+var meanness_utility = function(utterance) {
+  var heart_val = literal_meaning({word: utterance, hearts: 3})
+  return 1 - heart_val
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Bill's true feeling about the movie on a 1-5 hearts scale
+  var bill_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Bill's goal weights: how much each goal matters (honesty, niceness, meanness)
+  // Drawn from a Dirichlet-like distribution over relative importance
+  var goal_weights = mem(function() {
+    // Each weight drawn from gamma(shape=2, scale=0.5), then normalized to sum to 1
+    var raw_honesty = gamma({shape: 2, scale: 0.5})
+    var raw_niceness = gamma({shape: 2, scale: 0.5})
+    var raw_meanness = gamma({shape: 2, scale: 0.5})
+    var total = raw_honesty + raw_niceness + raw_meanness
+    return {
+      honesty: raw_honesty / total,
+      niceness: raw_niceness / total,
+      meanness: raw_meanness / total
+    }
+  })
+
+  // Bill chooses an utterance based on his hearts and goal weights
+  // Returns a distribution over utterances
+  var bill_chose_utterance = function() {
+    var hearts = bill_hearts()
+    var weights = goal_weights()
+
+    // Compute utilities for each utterance
+    var utilities = map(function(utt) {
+      var h_util = honesty_utility(utt, hearts)
+      var n_util = niceness_utility(utt)
+      var m_util = meanness_utility(utt)
+      return weights.honesty * h_util + weights.niceness * n_util + weights.meanness * m_util
+    }, utterances)
+
+    // Softmax-style selection: sample proportional to utilities
+    var eps = 0.01
+    var probs = map(function(u) { return u + eps }, utilities)
+    var total_prob = sum(probs)
+    var normalized_probs = map(function(p) { return p / total_prob }, probs)
+
+    return categorical({vs: utterances, ps: normalized_probs})
+  }
+
+  // CONDITIONS
+  // Bill actually felt that Tom's movie deserved 1 out of 5 hearts.
+  condition(bill_hearts() == 1);
+
+  // "Your movie was good," Bill said to Tom.
+  observe(Infer({method: 'enumerate', model: bill_chose_utterance}), 'good');
+
+  // QUERIES
+  // Query 1: Based on what Bill said, how likely do you think it is that Bill's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Bill said, how likely do you think it is that Bill's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Bill said, how likely do you think it is that Bill's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+
+  var weights = goal_weights()
+
+  return {
+    query1: weights.honesty,
+    query2: weights.niceness,
+    query3: weights.meanness
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

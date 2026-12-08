@@ -1,0 +1,82 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Kara drew a painting and wants to know what people think about it. She asks Molly, who has seen the painting. We need to model how Molly actually felt about the painting, whether she wanted to be mean or nice, and what she chose to say — then reason backward from her utterance to infer her true feelings.
+
+Molly's true feeling about the painting is represented as a number of hearts on a scale from 1 (worst) to 5 (best). Before hearing anything, each heart level is equally likely (uniform prior over {1,2,3,4,5}).
+
+Molly has a dispositional tendency toward meanness or niceness. In this scenario, we are told she wanted to be mean, so we condition on that. This is modeled as a binary variable (mean vs. nice) with some prior probability, conditioned to be "mean."
+
+Given Molly's true hearts and her disposition (mean or nice), Molly chooses an utterance from the set {"terrible", "bad", "okay", "good", "amazing"}. A nice speaker tends to report honestly: the probability of saying a particular word increases when it matches the true feeling, using the literal_meaning function which maps a word and a hearts value to a probability-like score. A mean speaker tends to understate: they shift their reported sentiment downward relative to their true feeling. Specifically, a mean speaker is more likely to say words that correspond to fewer hearts than they truly feel, while a nice speaker is more likely to say words that match or even slightly overstate the true feeling.
+
+The utterance distribution for a mean speaker can be modeled by evaluating literal_meaning at a shifted-down hearts value (e.g., hearts minus some offset, clamped to 1), making them more likely to use negative words. For a nice speaker, the distribution uses the true hearts value directly or shifts upward, making them more likely to use positive words. The utterance is drawn from a categorical distribution proportional to these literal_meaning scores (with some noise/uniform component to avoid zero probabilities).
+
+We observe that Molly said "bad." Since this is something Molly said, we use observe(molly_said, "bad") rather than condition.
+
+From the observed utterance, we want to infer Molly's true hearts. The listener (us) reasons pragmatically: knowing that Molly is mean, we infer that her true feeling was likely worse than what she said, because a mean person understates. So if she said "bad" (corresponding to roughly 2 hearts), her true feeling might be higher (e.g., 3 or 4 hearts), since even though she's being mean, the painting wasn't so terrible that she'd call it "terrible."
+
+Key concepts and dependencies:
+- molly_hearts: Molly's true feeling about the painting (1-5 hearts), uniform prior.
+- wanted_to_be_mean: Whether Molly wanted to be mean or nice (binary), conditioned to be true.
+- utterance_distribution: Given molly_hearts and wanted_to_be_mean, a distribution over possible utterances. Mean speakers shift downward; nice speakers shift upward or stay honest.
+- molly_said: The actual utterance, drawn from utterance_distribution. Observed as "bad."
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- molly_hearts
+- wanted_to_be_mean
+- utterance_distribution
+  - depends on: molly_hearts, wanted_to_be_mean
+- molly_said
+  - depends on: utterance_distribution
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: map utterance to approximate hearts value
+var utteranceToHearts = function(word) {
+  var mapping = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+  return mapping[word];
+};
+
+// Model Molly's utterance distribution given her true hearts and meanness
+var utteranceDistribution = function(hearts, mean) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  // A mean speaker shifts hearts down (understates); a nice speaker shifts up (overstates)
+  var effectiveHearts = mean ? Math.max(1, hearts - 1.5) : Math.min(5, hearts + 1.5);
+  var scores = map(function(w) {
+    return literal_meaning({word: w, hearts: effectiveHearts}) + 0.01;
+  }, words);
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // Molly's true feeling about the painting
+  var molly_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Molly's disposition
+  var wanted_to_be_mean = mem(function() {
+    return flip(0.5);
+  });
+
+  // Molly's utterance
+  var dist = Infer({method: 'enumerate', model: function() {
+    return utteranceDistribution(molly_hearts(), wanted_to_be_mean());
+  }});
+  var molly_said = mem(function() {
+    return dist.sample();
+  });
+
+  // CONDITIONS
+  condition(wanted_to_be_mean() === true);
+  observe(dist, 'bad');
+
+  // QUERIES
+  return molly_hearts();
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

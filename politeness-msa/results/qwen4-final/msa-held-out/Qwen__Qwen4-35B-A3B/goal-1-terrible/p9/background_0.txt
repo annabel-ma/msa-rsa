@@ -1,0 +1,84 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Sarah drew a painting and asked Lucy how it was. Lucy saw the painting and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is Lucy's private assessment of the painting's quality.
+
+Lucy also has a communicative goal that influences what she says. Her goal could be "honest" (she wants to accurately convey her true opinion), "nice" (she wants to make Sarah feel good regardless of her true opinion), or "mean" (she wants to hurt Sarah's feelings). Each goal is equally likely a priori before observing anything.
+
+Given Lucy's true feeling (hearts) and her goal, she chooses an utterance from the set {terrible, bad, okay, good, amazing}. The mapping from hearts to words is mediated by `literal_meaning`, which gives the probability that each word describes a given number of hearts. For example, 1 heart maps strongly to "terrible" and weakly to "bad", while 3 hearts maps most strongly to "okay". However, Lucy's goal modulates this: if her goal is honest, she picks a word proportional to its literal meaning for her true hearts. If her goal is nice, she biases toward positive words (good, amazing) more than their literal meanings warrant. If her goal is mean, she biases toward negative words (terrible, bad) more than their literal meanings warrant — she might even say something worse than she truly believes.
+
+We observe two things: Lucy actually felt 1 heart (the painting deserved only 1 out of 5 hearts), and Lucy said "Your painting was terrible." Given these observations, we want to infer which goal Lucy had. If she were honest, saying "terrible" when she felt 1 heart is perfectly consistent — it matches her true belief. If she were nice, she would have been expected to say something positive despite her low rating, so saying "terrible" would be somewhat surprising but not impossible (perhaps she couldn't fully suppress honesty). If she were mean, saying "terrible" is consistent with wanting to hurt Sarah, but since her true feeling was already very low, meanness doesn't add explanatory power beyond what honesty already provides.
+
+The key reasoning: the observation of both the true hearts (1) and the utterance ("terrible") together inform us about the goal. Under honesty, the utterance is highly expected given 1 heart. Under niceness, the utterance is unlikely because a nice person would soften their message. Under meanness, the utterance is plausible but meanness typically implies exaggeration beyond the truth, and "terrible" at 1 heart is already the worst word, so there's no room to exaggerate further — making meanness slightly less distinctive here.
+
+<START_CONCEPT_TRACE>
+- lucys_hearts
+- lucys_goal
+- speaker_utterance
+  - depends on: lucys_hearts, lucys_goal, literal_meaning
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: map hearts to utterances based on goal
+var utteranceFromGoal = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Get literal meaning probabilities for each word given the hearts
+    var literal_probs = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+    
+    // Normalize literal probs
+    var sum_literal = sum(literal_probs)
+    var normalized_literal = map(function(p) { return p / sum_literal }, literal_probs)
+    
+    // Modulate by goal
+    var adjusted_probs
+    if (goal === 'honest') {
+        // Use literal meanings directly
+        adjusted_probs = normalized_literal
+    } else if (goal === 'nice') {
+        // Bias toward positive words: boost 'good' and 'amazing'
+        var nice_boost = [0.05, 0.1, 0.2, 0.8, 0.9]
+        adjusted_probs = mapIndexed(function(i, p) {
+            return Math.max(0.01, p * (1 + nice_boost[i]))
+        }, normalized_literal)
+    } else { // mean
+        // Bias toward negative words: boost 'terrible' and 'bad'
+        var mean_boost = [0.9, 0.8, 0.2, 0.1, 0.05]
+        adjusted_probs = mapIndexed(function(i, p) {
+            return Math.max(0.01, p * (1 + mean_boost[i]))
+        }, normalized_literal)
+    }
+    
+    // Normalize
+    var total = sum(adjusted_probs)
+    var final_probs = map(function(p) { return p / total }, adjusted_probs)
+    
+    return categorical(final_probs, words)
+}
+
+var model = function() {
+    // Lucy's true feeling about the painting (1-5 hearts)
+    var hearts = mem(uniformDraw([1, 2, 3, 4, 5]))
+    
+    // Lucy's communicative goal
+    var goal = mem(categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']))
+    
+    // What Lucy says
+    var utterance_dist = utteranceFromGoal(hearts, goal)
+    var utterance = sample(utterance_dist)
+    
+    // CONDITIONS
+    // Lucy actually felt that Sarah's painting deserved 1 out of 5 hearts.
+    condition(hearts == 1)
+    // "Your painting was terrible," Lucy said to Sarah.
+    observe(utterance_dist, 'terrible')
+    
+    // QUERIES
+    return {
+        goal: goal
+    }
+}
+
+Infer({method: 'enumerate'}, model)
+```
+<END_SCRATCHPAD>

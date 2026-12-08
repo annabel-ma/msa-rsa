@@ -1,0 +1,82 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpch4j23qy.wppl:89
+
+88|     // "Your monologue was amazing," Jenny said to Karen.
+89|     observe(jennys_speech({speaker: 'jenny', listener: 'karen', topic: 'karens_monologue'}), "amazing")
+    ----^
+90|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Jenny's true feeling about Karen's monologue on a scale of 1 heart (worst) to 5 hearts (best).
+    var jenny_hearts = mem(function(topic) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Jenny's prior over communicative goals before any evidence about what was said.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+    }
+
+    // Available utterances for describing the monologue.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Jenny's goal and true feeling, compute the distribution over what word she would say.
+    // For honest: use literal_meaning directly with her actual hearts.
+    // For nice: shift effective hearts upward toward 5 to be kind.
+    // For mean: shift effective hearts downward toward 1 to be harsh or insincere.
+    var utteranceDistribution = function({goal, hearts}) {
+        var effective_hearts = goal == 'nice' ? Math.min(hearts + 1.5, 5) :
+                               goal == 'mean' ? Math.max(hearts - 1.5, 1) :
+                                               hearts
+        var raw_ps = map(function(word) {
+            return Math.pow(literal_meaning({word: word, hearts: effective_hearts}), 2) + 0.01
+        }, words)
+        // Normalize probabilities to sum to 1
+        var total = sum(raw_ps)
+        var normalized_ps = map(function(p) { return p / total }, raw_ps)
+        return categorical({vs: words, ps: normalized_ps})
+    }
+
+    // Jenny's speech given who is speaking, who is listening, and the topic.
+    var jennys_speech = mem(function({speaker, listener, topic}) {
+        var goal = goalPrior()
+        var hearts = jenny_hearts(topic)
+        return utteranceDistribution({goal: goal, hearts: hearts})
+    })
+
+    // Draw Jenny's goal in the main model so we can query it.
+    var goal = goalPrior()
+
+    // CONDITIONS
+    // Jenny actually felt that Karen's monologue deserved 3 out of 5 hearts.
+    condition(jenny_hearts('karens_monologue') == 3)
+
+    // "Your monologue was amazing," Jenny said to Karen.
+    observe(jennys_speech({speaker: 'jenny', listener: 'karen', topic: 'karens_monologue'}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

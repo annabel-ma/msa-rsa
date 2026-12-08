@@ -1,0 +1,78 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpl1zfkdwk.wppl:64
+
+63|   var normalized = map(function(p) { return p / total }, probs)
+64|   return categorical({vs: words, ps: normalized})
+    ---------^
+65| }
+*/
+<START_WEBPPL_MODEL>
+// Helper: prior distribution over Kelly's actual feeling (1-5 hearts)
+var kelly_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Helper: prior distribution over Kelly's communicative goal
+var goalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+}
+
+// Helper: probability distribution over utterances given Kelly's true feeling and goal.
+// An honest speaker uses literal_meaning directly.
+// A nice speaker shifts toward more positive words by inflating the perceived hearts.
+// A mean speaker shifts toward more negative words by deflating the perceived hearts.
+var utteranceDist = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var adjusted_hearts = goal === 'nice' ? Math.min(hearts + 2, 5) :
+                        goal === 'mean' ? Math.max(hearts - 2, 1) :
+                        hearts
+  var probs = map(function(w) { return literal_meaning({word: w, hearts: adjusted_hearts}) }, words)
+  // Normalize so probabilities sum to 1
+  var total = sum(probs)
+  var normalized = map(function(p) { return p / total }, probs)
+  return categorical({vs: words, ps: normalized})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Kelly's actual feeling about the solo on a scale from 1 heart (worst) to 5 hearts (best).
+  var kelly_hearts = mem(kelly_hearts_prior)
+
+  // Kelly's communicative goal when speaking to Justine.
+  var goal = mem(goalPrior)
+
+  // Kelly's utterance depends on her true feeling and her goal.
+  var kelly_said = Infer({method: 'enumerate', model: function() {
+    return utteranceDist(kelly_hearts, goal)
+  }})
+
+  // CONDITIONS
+  // Kelly actually felt that Justine's solo deserved 1 out of 5 hearts.
+  condition(kelly_hearts == 1)
+
+  // "Your solo was terrible," Kelly said to Justine.
+  observe(kelly_said, "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal === 'honest',
+    query2: goal === 'nice',
+    query3: goal === 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

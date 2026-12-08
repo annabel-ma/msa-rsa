@@ -1,0 +1,116 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Sarah) has tasted something made by another person (Lucy) and is asked for her opinion. The model captures how Sarah's internal feeling interacts with her communicative goals to produce an utterance.
+
+**Internal Feeling (Hearts):**
+Sarah has an actual internal assessment of the cookie, represented as a number of hearts from 1 (worst) to 5 (best). This represents her true, private evaluation of the quality. In this scenario, we are told she felt it deserved 5 hearts.
+
+**Communicative Goals:**
+Before speaking, Sarah adopts a primary communicative goal. There are three possible goals:
+- **Honest**: She wants to accurately convey her true feeling. Her ideal word would match her hearts rating as closely as possible.
+- **Nice**: She wants Lucy to feel good, so her ideal word would be more positive than her true feeling (or at least not negative).
+- **Mean**: She wants Lucy to feel bad, so her ideal word would be more negative than her true feeling.
+
+Each goal is equally likely a priori (each with probability 1/3).
+
+**Utterance Selection:**
+Given her hearts rating and her chosen goal, Sarah selects a word from the set {terrible, bad, okay, good, amazing}. The `literal_meaning` function maps each word to a "hearts" value representing what that word literally communicates (e.g., terrible ≈ 1 heart, bad ≈ 2 hearts, okay ≈ 3 hearts, good ≈ 4 hearts, amazing ≈ 5 hearts).
+
+Sarah's choice of word depends on her goal:
+- If **honest**, she picks the word whose literal meaning is closest to her actual hearts rating.
+- If **nice**, she biases toward words with higher literal meaning (more positive), choosing in a way that makes the listener feel good relative to her true feeling.
+- If **mean**, she biases toward words with lower literal meaning (more negative), choosing in a way that makes the listener feel bad relative to her true feeling.
+
+The selection is probabilistic but follows these directional biases. For the honest goal, the probability of choosing a word is proportional to how well its literal meaning matches her hearts. For nice and mean goals, there is an additional bias shifting the distribution toward more positive or more negative words respectively.
+
+**Observation:**
+We observe that Sarah said "good." We also condition on her actual hearts being 5. Given these observations, we want to infer which goal was most likely driving her utterance. Since saying "good" (≈4 hearts) when the cookie truly deserved 5 hearts is slightly less than perfectly honest but much better than what a mean speaker would say, the inference should favor honesty or niceness over meanness.
+
+<START_CONCEPT_TRACE>
+- sarah_hearts
+- sarah_goal_prior
+- word_set
+- word_meanings
+- literal_listener_distribution
+  - depends on: word_meanings, sarah_hearts
+- nice_bias
+  - depends on: word_meanings
+- mean_bias
+  - depends on: word_meanings
+- sarah_said
+  - depends on: sarah_hearts, sarah_goal_prior, word_set, word_meanings, literal_listener_distribution, nice_bias, mean_bias
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+// Helper: map each word to its literal meaning (hearts equivalent)
+var word_meanings = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var word_set = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// The distribution over words given hearts and goal
+// Uses factor() within nested Infer to score each candidate word
+var sarah_said_dist = function(hearts, goal) {
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(word_set);
+    var lm = word_meanings[word];
+    if (goal == 'honest') {
+      // Probability proportional to closeness of word meaning to true hearts
+      // Use literal_meaning to get how well the word describes the feeling
+      var fit = literal_meaning({word: word, hearts: hearts});
+      factor(fit * 10); // scale up to make differences meaningful
+    } else if (goal == 'nice') {
+      // Bias toward positive words; still somewhat aligned with truth
+      var fit = literal_meaning({word: word, hearts: hearts});
+      var positivity = (lm - 1) / 4; // 0 for terrible, 1 for amazing
+      factor(fit * 5 + positivity * 5);
+    } else if (goal == 'mean') {
+      // Bias toward negative words
+      var fit = literal_meaning({word: word, hearts: hearts});
+      var negativity = (5 - lm) / 4; // 0 for amazing, 1 for terrible
+      factor(fit * 5 + negativity * 5);
+    }
+    return word;
+  }});
+};
+
+var model = function() {
+  // Sarah's actual feeling: conditioned to be 5 hearts
+  var sarah_hearts = mem(function() { return 5; });
+  condition(sarah_hearts() == 5);
+
+  // Sarah's communicative goal: drawn from uniform prior
+  var sarah_goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+
+  // Sarah's utterance depends on her hearts and goal
+  var dist = sarah_said_dist(sarah_hearts(), sarah_goal());
+  observe(dist, 'good');
+
+  return {
+    sarah_goal: sarah_goal()
+  };
+};
+
+var samples = Infer({method: 'rejection', samples: 1000, model: model});
+
+// Query 1: How likely is it that Sarah's goal was to be honest?
+var p_honest = mean(map(function(s) { return s.sarah_goal == 'honest' ? 1 : 0; }, samples));
+print("P(honest):", p_honest);
+
+// Query 2: How likely is it that Sarah's goal was to be nice?
+var p_nice = mean(map(function(s) { return s.sarah_goal == 'nice' ? 1 : 0; }, samples));
+print("P(nice):", p_nice);
+
+// Query 3: How likely is it that Sarah's goal was to be mean?
+var p_mean = mean(map(function(s) { return s.sarah_goal == 'mean' ? 1 : 0; }, samples));
+print("P(mean):", p_mean);
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,113 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Inspired by Frank & Goodman (2012) RSA model and Scontras, Tessler & Franke RSA framework.
+
+// Nathan's true feeling about the monologue on a scale from 1 heart (worst) to 5 hearts (best).
+var heartsPrior = function() {
+  // Uniform prior over 1-5 hearts since we have no strong bias.
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether a person wants to be nice (prioritizes the listener's feelings over honesty).
+var nice = mem(function(person) {
+  // Prior probability of wanting to be nice is moderate.
+  return flip(0.5)
+})
+
+// The canonical hearts values for each utterance word.
+// These represent what each word "means" in terms of hearts.
+var literalMeanings = {
+  terrible: 1,
+  bad: 2,
+  okay: 3,
+  good: 4,
+  amazing: 5
+}
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Speaker optimality parameter (how rationally optimal the speaker is).
+var alpha = 1
+
+// Pragmatic speaker: Nathan chooses an utterance based on his true hearts
+// and whether he wants to be nice. If nice, he inflates his perceived hearts
+// toward more positive words. He then picks the word whose literal meaning
+// best matches the (possibly inflated) hearts value.
+var speaker = mem(function({person, hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var utt = uniformDraw(utterances)
+    // How well does this word match Nathan's true feeling?
+    var trueMatch = literal_meaning({word: utt, hearts: hearts})
+    // If Nathan wants to be nice, he shifts his target hearts upward,
+    // making him prefer more positive words than his true feeling warrants.
+    var desiredHearts = nice(person) ? Math.min(hearts + 2, 5) : hearts
+    var niceMatch = literal_meaning({word: utt, hearts: desiredHearts})
+    // Blend between honesty and niceness depending on disposition.
+    var blend = nice(person) ? 0.7 * niceMatch + 0.3 * trueMatch : trueMatch
+    factor(alpha * blend)
+    return utt
+  }})
+})
+
+var model = function() {
+  // Query variable: Nathan's true feeling about the monologue (1-5 hearts).
+  var hearts = heartsPrior()
+
+  // CONDITIONS
+  // Nathan wanted to be nice.
+  condition(nice('nathan'))
+  // "Your monologue was okay," Nathan said to Patrick.
+  observe(speaker({person: 'nathan', hearts: hearts}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Nathan actually felt about Patrick's monologue?
+  return {
+    query1: hearts
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

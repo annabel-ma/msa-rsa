@@ -1,0 +1,128 @@
+# score: 1.0
+<START_SCRATCHPAD>
+Emma baked cookies and wants to know how they taste. She asks Wendy, who has just tasted a cookie. The model captures the causal chain from the actual quality of the cookie through Wendy's subjective feeling, her communicative intent, and finally her utterance.
+
+The true quality of Emma's cookie is unknown to both Emma and the listener. It is drawn from a prior distribution over possible qualities (e.g., centered around a moderate value with some spread). This represents the objective deliciousness of the cookie.
+
+Wendy's actual feeling about the cookie depends on the true quality of the cookie. A better-tasting cookie leads to a more positive feeling. Wendy's feeling is modeled as a function of the cookie quality plus some noise, producing a continuous or discrete rating. However, for this scenario, we can model Wendy's feeling directly on the 1-to-5 hearts scale, where higher values indicate more positive feelings. The feeling is influenced by the cookie quality but also includes individual variation in how Wendy rates things.
+
+Wendy has a dispositional tendency toward being mean or kind. In this scenario, we condition on Wendy wanting to be mean, which means she intends to say something harsher than she truly feels. Her desire to be mean is a separate latent variable that influences what she says but not necessarily how she actually feels.
+
+Given Wendy's actual feeling (on the hearts scale) and her intention (mean vs. kind), Wendy chooses what to say. She maps her internal feeling to one of five utterances: "terrible," "bad," "okay," "good," or "amazing." If Wendy wants to be kind, she uses literal_meaning to map her hearts rating to the most appropriate word. If she wants to be mean, she deliberately picks a word that is worse than what her feeling would suggest—she underreports the quality. For example, if she felt 3 hearts (okay), a mean speaker might say "bad" or "terrible" instead.
+
+Emma does not know Wendy's true feeling or whether Wendy is being mean. She only hears Wendy's utterance. The listener (us) must infer Wendy's actual feeling by reasoning backwards: given that Wendy wanted to be mean and said "terrible," what was her likely true feeling? Since a mean speaker exaggerates negativity, the actual feeling is likely better than "terrible" suggests. The inference requires modeling the probability of each utterance given each possible feeling and the speaker's intent.
+
+Key dependencies:
+- Cookie quality is drawn from a prior.
+- Wendy's feeling depends on cookie quality (with noise).
+- Wendy's intent (mean/kind) is conditioned on in this scenario.
+- Wendy's utterance depends on her feeling and her intent.
+- We observe the utterance and query the feeling.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- cookie_quality_prior
+
+- wendys_feeling
+  - depends on: cookie_quality_prior
+
+- wanted_to_be_mean
+  - (conditioned externally)
+
+- what_wendy_said
+  - depends on: wendys_feeling, wanted_to_be_mean, literal_meaning
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: sample cookie quality from a prior (0 to 1 scale)
+var cookieQualityPrior = function() {
+  return Beta(2, 2)  // centered around 0.5, moderate uncertainty
+};
+
+// Wendy's feeling in hearts (1-5), depends on cookie quality + noise
+var wendysFeeling = function(cookieQuality) {
+  // Map quality [0,1] to hearts [1,5] with some noise
+  var baseHearts = 1 + cookieQuality * 4;  // linear mapping to 1..5
+  var noise = Normal(0, 0.5);
+  var raw = baseHearts + noise;
+  // Clamp to [1, 5]
+  return Math.max(1, Math.min(5, raw));
+};
+
+// Given a feeling (continuous hearts) and intent, produce an utterance distribution
+var utteranceDist = function(feeling, isMean) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heartsOptions = [1, 2, 3, 4, 5];
+  
+  if (!isMean) {
+    // Kind speaker: use literal meaning probabilities
+    var probs = map(function(h) {
+      return literal_meaning({word: 'okay', hearts: h}); // placeholder
+    }, heartsOptions);
+    // Actually compute properly for each word
+    var logProbs = mapIndexed(function(i, h) {
+      // Score each word based on how well it matches the feeling
+      var wordScores = map(function(w) {
+        return literal_meaning({word: w, hearts: h});
+      }, words);
+      // Pick word with highest score (softly via softmax-like weighting)
+      return wordScores[i];
+    }, heartsOptions);
+    
+    // Better approach: for each possible heart level, compute prob of each word
+    // Then weight by posterior of feeling
+    // But since feeling is continuous, let's discretize
+    
+    // Simpler: compute probability of each word given exact feeling
+    var wordProbs = map(function(w) {
+      // Interpolate literal_meaning at the feeling value
+      // Use nearest heart levels and interpolate
+      var lower = Math.floor(feeling);
+      var upper = Math.ceil(feeling);
+      var frac = feeling - lower;
+      var lmLower = literal_meaning({word: w, hearts: lower});
+      var lmUpper = literal_meaning({word: w, hearts: upper});
+      return frac * lmUpper + (1 - frac) * lmLower;
+    }, words);
+    
+    // Normalize
+    var total = sum(wordProbs) || 1;
+    var normalizedProbs = map(function(p) { return p / total; }, wordProbs);
+    return categorical(normalizedProbs, words);
+  } else {
+    // Mean speaker: shift the perceived hearts down before applying literal meaning
+    // They pretend the cookie is worse than it is
+    var shiftedFeeling = Math.max(1, feeling - 2);  // shift down by ~2 hearts
+    var wordProbs = map(function(w) {
+      var lower = Math.floor(shiftedFeeling);
+      var upper = Math.ceil(shiftedFeeling);
+      var frac = shiftedFeeling - lower;
+      var lmLower = literal_meaning({word: w, hearts: lower});
+      var lmUpper = literal_meaning({word: w, hearts: upper});
+      return frac * lmUpper + (1 - frac) * lmLower;
+    }, words);
+    
+    var total = sum(wordProbs) || 1;
+    var normalizedProbs = map(function(p) { return p / total; }, wordProbs);
+    return categorical(normalizedProbs, words);
+  }
+};
+
+var model = function() {
+  var quality = mem(cookieQualityPrior());
+  var feeling = mem(wendysFeeling(quality));
+  var isMean = mem(flip(0.5));  // prior on being mean
+  
+  condition(isMean === true);  // Wendy wanted to be mean
+  
+  var dist = utteranceDist(feeling, isMean);
+  observe(dist, 'terrible');
+  
+  return {
+    wendys_feeling: feeling
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

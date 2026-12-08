@@ -1,0 +1,130 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, Chapter 3, https://www.problang.org/chapters/03-social-pragmatics.html
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Bill watched Tom's movie and developed a genuine feeling about its quality.
+    // The actual feeling is on a scale from 1 heart (worst) to 5 hearts (best).
+    // It is drawn from a uniform prior over the five levels.
+    var actual_feeling = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Bill has three communicative goals whose weights vary per person and situation:
+    // honesty (convey the truth), niceness (make the listener feel good), meanness (make the listener feel bad).
+    // We draw each weight independently from a Gaussian distribution, clamped to be positive.
+    var goal_weights = mem(function({person}) {
+        var honesty_weight = Math.max(gaussian(0.5, 0.25), 0.01)
+        var niceness_weight = Math.max(gaussian(0.3, 0.2), 0.01)
+        var meanness_weight = Math.max(gaussian(0.2, 0.15), 0.01)
+        return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+    })
+
+    // Whether this person wanted to be honest: true if their honesty weight is the highest among all goals.
+    var wanted_to_be_honest = function({person}) {
+        var weights = goal_weights({person: person})
+        return weights.honesty >= weights.niceness && weights.honesty >= weights.meanness
+    }
+
+    // The set of possible utterances Bill could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute the probability that Bill says each word given his actual feeling and goal weights.
+    // The speaker combines three components:
+    //   - Honesty: choose the word whose literal meaning best matches the true feeling.
+    //   - Niceness: inflate the rating (shift toward better words).
+    //   - Meanness: deflate the rating (shift toward worse words).
+    // The final distribution is a weighted mixture of these three strategies.
+    var speaker_probs = mem(function({speaker, listener}) {
+        var feeling = actual_feeling({person: speaker})
+        var weights = goal_weights({person: speaker})
+        var total_weight = weights.honesty + weights.niceness + weights.meanness
+
+        // For each candidate word, compute the probability it would be chosen.
+        var word_probs = map(function(word) {
+            // --- Honesty component ---
+            // Probability proportional to how well the word describes the true feeling.
+            var honesty_score = literal_meaning({word: word, hearts: feeling})
+
+            // --- Niceness component ---
+            // Shift the perceived feeling upward by 1 heart level (clamped to 1-5).
+            var nice_feeling = Math.min(feeling + 1, 5)
+            var niceness_score = literal_meaning({word: word, hearts: nice_feeling})
+
+            // --- Meanness component ---
+            // Shift the perceived feeling downward by 1 heart level (clamped to 1-5).
+            var mean_feeling = Math.max(feeling - 1, 1)
+            var meanness_score = literal_meaning({word: word, hearts: mean_feeling})
+
+            // Weighted combination of the three goal-driven scores.
+            return (weights.honesty * honesty_score +
+                    weights.niceness * niceness_score +
+                    weights.meanness * meanness_score) / total_weight
+        }, utterances)
+
+        // Normalize into a proper distribution.
+        var sum_probs = sum(word_probs)
+        var normalized_probs = map(function(p) { return p / sum_probs }, word_probs)
+
+        return normalized_probs
+    })
+
+    // CONDITIONS
+    // Bill wanted to be honest.
+    condition(wanted_to_be_honest({person: 'bill'}))
+    // "Your movie was terrible," Bill said to Tom.
+    factor(Math.log(speaker_probs({speaker: 'bill', listener: 'tom'})[0]))
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's movie?
+    return {
+        query1: actual_feeling({person: 'bill'})
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

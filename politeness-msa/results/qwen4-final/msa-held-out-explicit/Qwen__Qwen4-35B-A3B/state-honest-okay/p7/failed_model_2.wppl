@@ -1,0 +1,87 @@
+/* ERROR:
+dist { params: { a: 0, b: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Helper: word utility for a speaker given their feeling and goals
+var word_utility = function({word, hearts, honest_goal, nice_goal, mean_goal}) {
+  // How well the word describes how they actually felt (0 to 1)
+  var accuracy = literal_meaning({word: word, hearts: hearts})
+
+  // Niceness: does the word make the listener feel good?
+  // Map hearts to a "good feeling" score: higher hearts = more positive
+  var niceness_score = literal_meaning({word: word, hearts: 5})
+
+  // Meanness: does the word make the listener feel bad?
+  var meanness_score = literal_meaning({word: word, hearts: 1})
+
+  // Combined utility weighted by goals
+  return honest_goal * accuracy + nice_goal * niceness_score - mean_goal * meanness_score
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Hailey's goals: honesty, niceness, and meanness are latent variables on [0, 1]
+  // Using uniform(0,1) instead of beta(2,2) which is not supported in WebPPL
+  var honest_goal = mem(function(athlete) {
+    return uniform(0, 1)
+  })
+
+  var nice_goal = mem(function(athlete) {
+    return uniform(0, 1)
+  })
+
+  var mean_goal = mem(function(athlete) {
+    // Most people are not mean; prior skewed toward low meanness
+    return uniform(0, 1) * uniform(0, 1)
+  })
+
+  // Hailey's true feeling about the recital: 1 to 5 hearts
+  // Prior is uniform over the five levels
+  var hailey_felt_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Speaker model: returns a distribution over what Hailey could say
+  var speaker_hailey = function() {
+    return Infer({method: 'enumerate', model: function() {
+      var hg = honest_goal('hailey')
+      var ng = nice_goal('hailey')
+      var mg = mean_goal('hailey')
+      var h = hailey_felt_hearts()
+
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var utilities = map(function(word) {
+        return word_utility({word: word, hearts: h, honest_goal: hg, nice_goal: ng, mean_goal: mg})
+      }, words)
+
+      // Softmax-style selection: factor by scaled utility
+      var temperature = 2.0
+      var max_util = max(function(x){return x}, utilities)
+      var log_weights = map(function(u) { return temperature * (u - max_util) }, utilities)
+      var weights = map(function(lw) { return Math.exp(lw) }, log_weights)
+      var total = sum(weights)
+      var probs = map(function(w) { return w / total }, weights)
+
+      var utterance = categorical({vs: words, ps: probs})
+      return utterance
+    }})
+  }
+
+  // CONDITIONS
+  // Hailey wanted to be honest.
+  condition(honest_goal('hailey') > 0.5)
+
+  // "Your recital performance was okay," Hailey said to Mika.
+  observe(speaker_hailey(), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Hailey actually felt about Mika's recital performance?
+  return {
+    query1: hailey_felt_hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,90 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp_h1eyn24.wppl:89
+
+88| 
+89|         return categorical({vs: words, ps: probs})
+    ---------------^
+90|     })
+*/
+<START_WEBPPL_MODEL>
+// Model: Sean's utterance about Chris's cookie, reasoning about his communicative goal.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Sean's internal evaluation of the cookie on a 1-5 hearts scale.
+    // Prior is uniform over 1 to 5 (no strong prior about cookie quality).
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Sean's communicative goal before speaking.
+    // Each goal is equally likely a priori.
+    var goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // How strongly Sean follows his goal vs. just being honest.
+    // Higher values mean more commitment to the goal-driven shift.
+    var goal_strength = mem(function() {
+        return beta(3, 2) // centered around 0.6, reflecting moderate-to-strong goal adherence
+    })
+
+    // Given hearts and goal, Sean selects a word from {terrible, bad, okay, good, amazing}.
+    // Under "honest": picks the word whose literal meaning best matches true hearts.
+    // Under "nice": shifts toward words describing higher hearts (upward bias).
+    // Under "mean": shifts toward words describing lower hearts (downward bias).
+    var sean_said = mem(function() {
+        var h = hearts()
+        var g = goal()
+        var strength = goal_strength()
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // The perceived hearts level depends on the goal:
+        // honest: true hearts; nice: shifted upward; mean: shifted downward.
+        var perceived_hearts = g === 'nice' ? h + strength * (5 - h) :
+                              g === 'mean' ? h - strength * (h - 1) :
+                              h
+
+        // Compute how well each word describes the perceived feeling.
+        var scores = map(function(w) {
+            return literal_meaning({word: w, hearts: perceived_hearts})
+        }, words)
+
+        // Normalize scores into a probability distribution.
+        var total = sum(scores)
+        var probs = map(function(s) { return s / total }, scores)
+
+        return categorical({vs: words, ps: probs})
+    })
+
+    // CONDITIONS
+    // Sean actually felt that Chris's cookie deserved 2 out of 5 hearts.
+    condition(hearts() === 2)
+
+    // "Your cookie was okay," Sean said to Chris.
+    observe(sean_said(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal() === 'honest',
+        query2: goal() === 'nice',
+        query3: goal() === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,110 @@
+/* ERROR:
+ReferenceError: speaker_said is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmpguev_8c_.wppl:131
+
+130| 
+131| var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+     ----------------------^
+132| var __msa_support = __msa_posterior.support();
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+// Based on the RSA signal game framework with social goals.
+
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // Karen's true evaluation of the solo on a hearts scale (1=worst to 5=best).
+  // In general, this would depend on the quality of the performance; here we use a uniform prior over 1-5.
+  var karen_hearts = mem(function(who) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The set of possible utterances Karen could produce.
+  var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+  // Karen's communicative goal when responding to Jenny's question.
+  // Prior: people are somewhat more likely to be nice or honest than mean.
+  var karen_goal = mem(function(who) {
+    return categorical({vs: ["honest", "nice", "mean"], ps: [0.35, 0.45, 0.20]})
+  })
+
+  // How likely Karen is to say each word, given her true hearts and her goal.
+  // Returns an array of probabilities corresponding to the utterances list.
+  var utterance_distribution = function(hearts, goal) {
+    if (goal == "honest") {
+      // Honest speaker: says the word that best matches their true evaluation.
+      // High probability for the matching word, small probability for adjacent words.
+      var idx = hearts - 1
+      var probs = mapIndexed(function(i, x) {
+        var dist_from_true = Math.abs(i - idx)
+        if (dist_from_true == 0) return 0.80
+        if (dist_from_true == 1) return 0.10
+        return 0.03
+      }, utterances)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+
+    } else if (goal == "nice") {
+      // Nice speaker: inflates the evaluation to protect the listener's feelings.
+      // Shifts toward positive words, especially when the true evaluation is low.
+      var shift = hearts <= 2 ? 3 : hearts <= 3 ? 2 : 1
+      var target_heart = Math.min(hearts + shift, 5)
+      var target_idx = target_heart - 1
+      var probs = mapIndexed(function(i, x) {
+        var dist_from_target = Math.abs(i - target_idx)
+        if (dist_from_target == 0) return 0.70
+        if (dist_from_target == 1) return 0.15
+        return 0.05
+      }, utterances)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+
+    } else {
+      // Mean speaker: deflates the evaluation to hurt the listener's feelings.
+      // Shifts toward negative words, especially when the true evaluation is high.
+      var shift = hearts >= 4 ? 3 : hearts >= 3 ? 2 : 1
+      var target_heart = Math.max(hearts - shift, 1)
+      var target_idx = target_heart - 1
+      var probs = mapIndexed(function(i, x) {
+        var dist_from_target = Math.abs(i - target_idx)
+        if (dist_from_target == 0) return 0.70
+        if (dist_from_target == 1) return 0.15
+        return 0.05
+      }, utterances)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+    }
+  }
+
+  // CONDITIONS
+  // Karen actually felt that Jenny's solo deserved 1 out of 5 hearts.
+  condition(karen_hearts('karen') == 1)
+
+  // "Your solo was amazing," Karen said to Jenny.
+  observe(speaker_said({speaker: 'karen', listener: 'jenny'}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Karen said, how likely do you think it is that Karen's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Karen said, how likely do you think it is that Karen's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Karen said, how likely do you think it is that Karen's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: karen_goal('karen') == "honest",
+    query2: karen_goal('karen') == "nice",
+    query3: karen_goal('karen') == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

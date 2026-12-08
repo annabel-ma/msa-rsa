@@ -1,0 +1,130 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp6qo_5t48.wppl:137
+
+136|   // "Your solo was okay," Victoria said to Jasmine.
+137|   observe(what_victoria_said(), "okay")
+     --^
+138|
+*/
+<START_WEBPPL_MODEL>
+// Model: Victoria's word choice when asked about Jasmine's cello solo.
+// Victoria feels a heart rating (1-5), has goal weights for honesty/niceness/meanness,
+// and picks a word balancing those goals against her true feeling.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Victoria's actual feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior: uniform over the five heart levels before any social considerations.
+  var victoria_feeling = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The set of possible utterances Victoria could use.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Victoria's goal weights: how much she cares about being honest, nice, or mean.
+  // Each weight is between 0 and 1. Higher weight means that goal more strongly influences word choice.
+  var honesty_goal = mem(function() {
+    return beta(5, 2) // prior centered around ~0.7, most people lean toward honesty
+  })
+
+  var niceness_goal = mem(function() {
+    return beta(3, 3) // prior centered around ~0.5, moderate tendency to be nice
+  })
+
+  var meanness_goal = mem(function() {
+    return beta(1, 5) // prior centered around ~0.17, most people are not very mean
+  })
+
+  // How well each word matches a given heart rating, using the literal_meaning helper.
+  // Returns a value between 0 and 1 indicating how well the word describes the feeling.
+  var wordFitForFeeling = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // How "nice" a word is perceived to be by the listener (Jasmine), regardless of truth.
+  // Nice words make the listener feel good; mean words make them feel bad.
+  // We model this as a fixed property of each word on a 0-1 scale.
+  var nicenessOfWord = function(word) {
+    var nicenessMap = {
+      terrible: 0.0,
+      bad: 0.15,
+      okay: 0.5,
+      good: 0.85,
+      amazing: 1.0
+    }
+    return nicenessMap[word]
+  }
+
+  // Given Victoria's feeling, goal weights, and a candidate word, compute the
+  // unnormalized log-probability of saying that word.
+  // The speaker combines three forces:
+  //   - Honesty: probability proportional to how well the word fits her true feeling.
+  //   - Niceness: bonus for words that are nice (make listener feel good).
+  //   - Meanness: bonus for words that are mean (make listener feel bad).
+  var wordLogProb = function(word, feeling, h, n, m) {
+    // Honesty component: how well the word matches the true feeling
+    var fit = Math.max(wordFitForFeeling(word, feeling), 0.001)
+    var honestyScore = h * 10 * Math.log(fit)
+
+    // Niceness component: bonus for nice words
+    var nicenessScore = n * 3 * nicenessOfWord(word)
+
+    // Meanness component: bonus for mean words (low niceness = mean)
+    var meannessScore = m * 3 * (1 - nicenessOfWord(word))
+
+    // Combine additively in log space
+    return honestyScore + nicenessScore + meannessScore
+  }
+
+  // What Victoria actually said, given her feeling and goals.
+  var what_victoria_said = mem(function() {
+    var feeling = victoria_feeling()
+    var h = honesty_goal()
+    var n = niceness_goal()
+    var m = meanness_goal()
+
+    // Compute log-probs for each word
+    var logProbs = map(function(w) {
+      return wordLogProb(w, feeling, h, n, m)
+    }, words)
+
+    // Normalize to get probabilities using log-sum-exp trick
+    var maxLP = argMax(function(x) { return x }, logProbs)
+    var probs = map(function(lp) { return Math.exp(lp - maxLP) }, logProbs)
+    var total = sum(probs)
+    var normalizedProbs = map(function(p) { return p / total }, probs)
+
+    return categorical({vs: words, ps: normalizedProbs})
+  })
+
+  // CONDITIONS
+  // Victoria actually felt that Jasmine's solo deserved 5 out of 5 hearts.
+  condition(victoria_feeling() == 5)
+  // "Your solo was okay," Victoria said to Jasmine.
+  observe(what_victoria_said(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honesty_goal(),
+    query2: niceness_goal(),
+    query3: meanness_goal()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

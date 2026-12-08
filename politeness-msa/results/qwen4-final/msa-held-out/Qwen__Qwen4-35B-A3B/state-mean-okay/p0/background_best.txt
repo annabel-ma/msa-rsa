@@ -1,0 +1,108 @@
+<START_SCRATCHPAD>
+In this scenario, Victoria has just seen Jasmine's presentation and is asked how it was. We need to model the gap between Victoria's true feelings and what she says, mediated by her communicative intent.
+
+Victoria's true feeling about the presentation is drawn from a uniform distribution over 1 to 5 hearts (1 = worst, 5 = best). This represents her genuine opinion before any social filtering.
+
+Victoria also has a dispositional tendency toward meanness or kindness. Here we condition on her wanting to be mean, which shapes how she translates her true feelings into an utterance. A mean speaker will systematically understate how good something was — shifting the perceived quality downward — while a kind speaker might overstate or honestly report. The degree of distortion depends on how mean she wants to be.
+
+Given her true hearts rating and her desire to be mean, Victoria chooses a verbal label from {terrible, bad, okay, good, amazing}. The mapping from hearts to these labels is guided by the `literal_meaning` function, which gives the probability that a given heart level corresponds to each label. However, a mean speaker does not simply use the literal meaning; instead, she distorts the mapping by subtracting some amount from her true hearts value before selecting a word, making her more likely to say negative words than her true feelings warrant. The amount of distortion reflects the intensity of her meanness.
+
+A listener (Jasmine, or us as inferers) who hears "okay" must reason backward: what true hearts value, combined with Victoria's mean disposition, would have led her to produce the utterance "okay"? Because Victoria is mean, hearing "okay" suggests her true feelings were actually better than "okay" — perhaps "good" or even "amazing" — since a mean person saying "okay" is being relatively generous compared to what they truly feel.
+
+The key causal chain is: true hearts → (distorted by meanness) → chosen utterance word. The inference runs in reverse: observed word + known meanness → posterior over true hearts.
+
+- heartsPrior
+- wanted_to_be_mean
+- meanness_distortion
+  - depends on: wanted_to_be_mean
+- utterance_distribution
+  - depends on: heartsPrior, meanness_distortion, literal_meaning
+- hearts
+  - depends on: heartsPrior
+- speaker
+  - depends on: utterance_distribution
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- wanted_to_be_mean
+- meanness_distortion
+  - depends on: wanted_to_be_mean
+- utterance_distribution
+  - depends on: heartsPrior, meanness_distortion, literal_meaning
+- hearts
+  - depends on: heartsPrior
+- speaker
+  - depends on: utterance_distribution
+</END_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// Helper: prior over hearts (uniform 1-5)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Whether Victoria wanted to be mean
+var wanted_to_be_mean = function(name) {
+  // Conditioned externally; returns true
+  return true;
+};
+
+// How much a mean speaker distorts downward (in hearts units)
+// A mean speaker shifts the effective hearts down before choosing a word
+var meanness_distortion = function(wanted_mean) {
+  if (!wanted_mean) { return 0; }
+  // Mean speakers distort by roughly 1-2 hearts downward
+  return uniformDraw([1, 1.5, 2]);
+};
+
+// Given true hearts and distortion, compute distribution over utterances
+var utterance_distribution = function(hearts_val, distortion) {
+  // The effective hearts after distortion (clamped to 1-5)
+  var effective_hearts = Math.max(1, Math.min(5, hearts_val - distortion));
+  
+  // Use literal_meaning to get probabilities for each label at the effective hearts level
+  // literal_meaning({word: w, hearts: h}) returns how well word w describes hearts level h
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var scores = map(function(w) {
+    return literal_meaning({word: w, hearts: effective_hearts});
+  }, words);
+  
+  // Convert scores to a probability distribution via softmax-like normalization
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  
+  return categorical(probs, words);
+};
+
+// The speaker function: produces distribution over what Victoria could say
+var speaker = function(hearts_val) {
+  var distortion = meanness_distortion(wanted_to_be_mean('victoria'));
+  return utterance_distribution(hearts_val, distortion);
+};
+
+var model = function() {
+  // Draw Victoria's true feeling
+  var hearts_val = mem('hearts', heartsPrior());
+  
+  // Observe what she said
+  observe(speaker(hearts_val), 'okay');
+  
+  return {
+    hearts: hearts_val
+  };
+};
+
+// CONDITIONS
+// Victoria wanted to be mean.
+//   condition(wanted_to_be_mean('victoria'))  -- handled inside model
+// "Your presentation was okay," Victoria said to Jasmine.
+//   observe(speaker(hearts), 'okay')  -- handled inside model
+
+// QUERIES
+// Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt?
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,91 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpbni9t0lg.wppl:91
+
+90| 
+91|         return categorical({vs: utterances, ps: probs})
+    ---------------^
+92|     })
+*/
+<START_WEBPPL_MODEL>
+// Model of Diana's communicative goal inference
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Diana's true feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+    var diana_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The set of possible words Diana could use to describe the presentation.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Diana's prior over communicative goals: honest, nice, or mean.
+    var diana_goal_prior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+    }
+
+    // Diana's goal for her response.
+    var diana_goal = mem(function() {
+        return diana_goal_prior()
+    })
+
+    // Given Diana's true hearts and her goal, she picks a word.
+    // An honest speaker picks the word whose literal meaning best matches her true feeling.
+    // A nice speaker shifts toward more positive words (exaggerates upward).
+    // A mean speaker shifts toward more negative words (exaggerates downward).
+    // We model this by adjusting the effective "hearts" used to evaluate literal meanings.
+    var diana_said = mem(function() {
+        var hearts = diana_hearts('diana')
+        var goal = diana_goal()
+
+        // Adjusted hearts based on goal:
+        // Honest: uses true hearts
+        // Nice: shifts perception upward (toward 5), making positive words more likely
+        // Mean: shifts perception downward (toward 1), making negative words more likely
+        var adjusted_hearts = goal == 'nice' ? Math.min(hearts + 1.5, 5) :
+                              goal == 'mean' ? Math.max(hearts - 1.5, 1) :
+                              hearts
+
+        // Use literal_meaning to score each word against the adjusted hearts,
+        // then sample proportional to those scores with some noise.
+        var scores = map(function(word) {
+            return literal_meaning({word: word, hearts: adjusted_hearts})
+        }, utterances)
+
+        // Normalize scores to probabilities and add a small floor for noise
+        var total = sum(scores)
+        var probs = map(function(s) { return s / total * 0.9 + 0.025 }, scores)
+
+        return categorical({vs: utterances, ps: probs})
+    })
+
+    // CONDITIONS
+    // Diana actually felt that Ann's presentation deserved 4 out of 5 hearts.
+    condition(diana_hearts('diana') == 4)
+    // "Your presentation was amazing," Diana said to Ann.
+    observe(diana_said(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: diana_goal() == 'honest',
+        query2: diana_goal() == 'nice',
+        query3: diana_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

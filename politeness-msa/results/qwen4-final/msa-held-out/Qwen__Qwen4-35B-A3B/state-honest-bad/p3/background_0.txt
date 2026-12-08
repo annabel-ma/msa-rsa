@@ -1,0 +1,88 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Sean designed a mobile app and has no prior knowledge of people's opinions about it. Chris looked at the app and forms a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). Chris's true feeling is drawn from some prior distribution over these five levels.
+
+Chris also has a disposition toward honesty. If Chris wants to be honest, Chris will try to communicate their true feeling as accurately as possible using the available words. If Chris does not want to be honest, Chris might strategically misrepresent their feelings (e.g., to be polite or to spare Sean's feelings).
+
+The mapping from hearts to words is captured by the `literal_meaning` function: each word (terrible, bad, okay, good, amazing) has a "hearts" value indicating how well it describes a given feeling level. When Chris speaks honestly, Chris chooses the word that best matches their true feeling — i.e., the word whose hearts value is closest to Chris's actual hearts rating. This means Chris picks the word with the highest literal meaning score for their current feeling.
+
+When Chris speaks dishonestly, Chris might choose a word that doesn't match their true feeling, perhaps shifting it up or down.
+
+Sean asked Chris "How was my app?" and Chris responded with "Your app was bad." We observe this utterance. Since we are told Chris wanted to be honest, we condition on Chris being honest, and then reason backward: given that an honest Chris said "bad," what was Chris's most likely true feeling?
+
+The key reasoning is pragmatic: an honest speaker would say "bad" when their feeling is closer to the "bad" word's hearts value than to any other word's hearts value. So hearing "bad" from an honest speaker tells us Chris's feeling was likely around 2 hearts (since "bad" corresponds to roughly 2 hearts), but could be 1 or 3 depending on the exact literal meaning mappings.
+
+Concepts:
+- chris_honesty: whether Chris wants to be honest (binary)
+- chris_hearts: Chris's true feeling about the app (1-5)
+- literalListener / word choice: given hearts, what word would an honest speaker say
+- chris_said: the distribution over words Chris might say, depending on honesty and hearts
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- chris_honesty
+- chris_hearts
+- honest_word_choice
+  - depends on: chris_hearts
+- dishonest_word_choice
+  - depends on: chris_hearts
+- chris_said
+  - depends on: chris_honesty, chris_hearts, honest_word_choice, dishonest_word_choice
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+// CONDITIONS
+var model = function() {
+    // Whether Chris wants to be honest
+    var chris_honesty = mem(function(person) {
+        return flip(0.8); // most people generally want to be honest
+    });
+
+    // Chris's true feeling about the app, on a scale of 1-5 hearts
+    var chris_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // What word an honest speaker would say given their true feeling
+    var honest_word_choice = function(hearts) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+        var scores = map(function(word) {
+            return literal_meaning({word: word, hearts: hearts});
+        }, words);
+        return categorical(scores);
+    };
+
+    // What word a dishonest speaker might say given their true feeling
+    var dishonest_word_choice = function(hearts) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+        // A dishonest speaker might shift their rating up or down
+        // They pick uniformly among words that don't perfectly match
+        var shifted_hearts = clamp(hearts + uniformDraw([-2, -1, 1, 2]), 1, 5);
+        var scores = map(function(word) {
+            return literal_meaning({word: word, hearts: shifted_hearts});
+        }, words);
+        return categorical(scores);
+    };
+
+    // The distribution over what Chris actually says
+    var chris_said_dist = function() {
+        var hearts = chris_hearts();
+        var honest = chris_honesty('chris');
+        return honest ? honest_word_choice(hearts) : dishonest_word_choice(hearts);
+    };
+
+    // Condition: Chris wanted to be honest
+    condition(chris_honesty('chris'));
+
+    // Observe: Chris said "bad"
+    observe(chris_said_dist, 'bad');
+
+    // Return the query variable
+    return {chris_hearts: chris_hearts()};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

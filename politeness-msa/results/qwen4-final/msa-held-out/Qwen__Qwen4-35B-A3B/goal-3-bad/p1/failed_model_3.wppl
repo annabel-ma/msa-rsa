@@ -1,0 +1,79 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpg6nil5rd.wppl:86
+
+85|   // "Your poem was bad," Ann said to Diana.
+86|   observe(categorical({vs: words, ps: map(function(w) { return literal_meaning({word: w, hearts: annGoal === 'nice' ? Math.min(annHearts + 1, 5) : annGoal === 'mean' ? Math.max(annHearts - 1, 1) : annHearts}) }, words)}), "bad")
+    --^
+87|
+*/
+<START_WEBPPL_MODEL>
+// Model: Ann's communicative goal inference given her true feeling and utterance
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Ann's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function(speaker) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The set of possible words Ann could use.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Ann's communicative goal: honest (truthful), nice (shade positive), or mean (shade negative).
+  var goalPrior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.35, 0.25]})
+  }
+
+  // Given Ann's true hearts and her goal, compute a distribution over which word she says.
+  // An honest speaker picks the word whose heart value best matches her true feeling.
+  // A nice speaker shifts her perceived hearts upward by 1 (capped at 5), making her say kinder things.
+  // A mean speaker shifts her perceived hearts downward by 1 (floored at 1), making her say harsher things.
+  var wordFromHeartsAndGoal = function(heartsVal, goal) {
+    var shiftedHearts = goal === 'nice' ? Math.min(heartsVal + 1, 5) :
+                        goal === 'mean' ? Math.max(heartsVal - 1, 1) :
+                        heartsVal
+    // Compute how well each word describes the (possibly shifted) feeling.
+    var scores = map(function(word) {
+      return literal_meaning({word: word, hearts: shiftedHearts})
+    }, words)
+    // Convert scores to a probability distribution via normalization.
+    var total = sum(scores)
+    var probs = map(function(s) { return s / total }, scores)
+    return categorical({vs: words, ps: probs})
+  }
+
+  // Full model: infer Ann's goal from observing her utterance, knowing her true hearts.
+  var annHearts = hearts('ann')
+  var annGoal = goalPrior()
+  var saidDist = wordFromHeartsAndGoal(annHearts, annGoal)
+
+  // CONDITIONS
+  // Ann actually felt that Diana's poem deserved 3 out of 5 hearts.
+  condition(hearts('ann') == 3)
+  // "Your poem was bad," Ann said to Diana.
+  observe(categorical({vs: words, ps: map(function(w) { return literal_meaning({word: w, hearts: annGoal === 'nice' ? Math.min(annHearts + 1, 5) : annGoal === 'mean' ? Math.max(annHearts - 1, 1) : annHearts}) }, words)}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: annGoal == 'honest',
+    query2: annGoal == 'nice',
+    query3: annGoal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

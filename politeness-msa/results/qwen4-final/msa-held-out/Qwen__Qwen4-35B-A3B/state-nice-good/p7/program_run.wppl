@@ -1,0 +1,116 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The true quality of Grace's poem, on a 1-to-5 heart scale (1=worst, 5=best).
+    var poem_quality = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Heather wants to be nice in giving feedback.
+    var wanted_to_be_nice = mem(function(person) {
+      return flip(0.5)
+    })
+
+    // Helper: compute the niceness bonus for a given utterance and niceness disposition.
+    var niceness_bonus_for = function({utt, nice}) {
+      if (!nice) return 0
+      if (utt === 'terrible') return -2
+      if (utt === 'bad') return -1
+      if (utt === 'okay') return 0.5
+      if (utt === 'good') return 2
+      if (utt === 'amazing') return 1.5
+      return 0
+    }
+
+    // Heather's actual feeling about the poem, influenced by its true quality but with individual variation.
+    var actual_feeling = mem(function({poem_q}) {
+      // Prior over feelings given the poem's quality; better poems tend to produce better feelings.
+      var prior_probs = [
+        Math.exp(-Math.abs(1 - poem_q)),
+        Math.exp(-Math.abs(2 - poem_q)),
+        Math.exp(-Math.abs(3 - poem_q)),
+        Math.exp(-Math.abs(4 - poem_q)),
+        Math.exp(-Math.abs(5 - poem_q))
+      ]
+      var total = sum(prior_probs)
+      var normalized = map(function(p) { return p / total }, prior_probs)
+      return categorical({vs: [1, 2, 3, 4, 5], ps: normalized})
+    })
+
+    // Available utterances for describing the poem.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // What Heather says, depending on her actual feeling and whether she wants to be nice.
+    // If she wants to be nice, she shifts toward more positive words.
+    var what_heather_said = mem(function({feeling, nice}) {
+      return Infer({method: 'enumerate', model: function() {
+        var utt = categorical({vs: utterances, ps: [1, 1, 1, 1, 1]})
+        // Literal meaning: how well each word describes her actual feeling (0 to 1).
+        var lm = literal_meaning({word: utt, hearts: feeling})
+        // Niceness bonus: extra weight on positive words when wanting to be nice.
+        var nb = niceness_bonus_for({utt: utt, nice: nice})
+        factor(lm + nb)
+        return utt
+      }})
+    })
+
+  // CONDITIONS
+  // Heather wanted to be nice.
+  condition(wanted_to_be_nice('heather'))
+  // "Your poem was good," Heather said to Grace.
+  observe(what_heather_said({feeling: actual_feeling({poem_q: poem_quality()}), nice: wanted_to_be_nice('heather')}), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's poem?
+  return {
+    query1: actual_feeling({poem_q: poem_quality()})
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

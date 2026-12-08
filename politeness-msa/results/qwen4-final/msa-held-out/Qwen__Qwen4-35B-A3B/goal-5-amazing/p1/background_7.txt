@@ -1,0 +1,107 @@
+# score: 5.0
+<START_SCRATCHPAD>
+Henry baked cookies and asked George, who had just tasted one, how it tasted. Henry has no idea what people think, so he is uncertain about the true quality of his cookie. George's private feeling about the cookie is captured as a number of hearts from 1 (worst) to 5 (best), representing how much George thinks the cookie deserved. This heart rating is determined by George's honest taste perception of the cookie's actual quality.
+
+George then chooses what to say to Henry. Before speaking, George has a goal or communicative intention: he can be honest (reporting his true feeling accurately), nice (saying something more positive than he truly feels, perhaps to spare Henry's feelings or be kind), or mean (saying something negative regardless of how he actually felt). The prior probability of each goal is roughly equal.
+
+George's choice of words depends on both his goal and his actual heart rating. An honest speaker maps their heart rating directly onto the corresponding word using the literal meaning of each word: "terrible" for 1 heart, "bad" for 2, "okay" for 3, "good" for 4, and "amazing" for 5. A nice speaker tends to say something more positive than they truly feel, especially when their true feeling is low; when their true feeling is already very high, being nice and being honest converge. A mean speaker tends to say something more negative than they truly feel, especially when their true feeling is high; when their true feeling is already very low, being mean and being honest converge. The degree of distortion depends on the gap between the speaker's goal orientation and their true rating.
+
+Henry hears George's utterance but does not know George's true heart rating or George's goal. Henry must reason jointly about what George felt and what George's goal was, given what George said. Since George said "amazing" (the most positive word), this is consistent with an honest speaker who genuinely rated the cookie at 5 hearts, a nice speaker who might exaggerate upward from a lower rating, or a mean speaker (who would be unlikely to say something positive unless forced by extremely high ratings). The observation creates inference across all three factors.
+
+The key causal chain is: cookie quality → George's heart rating → George's goal selection + George's word choice (jointly influenced by goal and hearts) → George's utterance heard by Henry. Henry infers backward from the utterance to the goal, taking into account the known heart rating.
+
+- george_hearts
+  - independent draw, 1 to 5
+
+- george_goal_prior
+  - categorical over ['honest', 'nice', 'mean']
+
+- george_says_to_henry
+  - depends on: george_hearts, george_goal_prior
+  - Uses literal_meaning to map hearts and goal to word probabilities
+
+- observe(george_says_to_henry({speaker:'george', listener:'henry'}), "amazing")
+- condition(george_hearts('george') == 5)
+
+- george_goal
+  - depends on: george_hearts, george_says_to_henry
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- george_hearts
+
+- george_goal_prior
+
+- george_says_to_henry
+  - depends on: george_hearts, george_goal_prior
+
+- george_goal
+  - depends on: george_hearts, george_says_to_henry
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper: compute the probability distribution over words given hearts and goal
+var wordDist = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    // Map hearts to a target level for each goal
+    // For honest: say the word matching hearts exactly
+    // For nice: shift toward more positive (add up to +2 hearts, capped at 5)
+    // For mean: shift toward more negative (subtract up to -2 hearts, floored at 1)
+    var targetHearts = 
+        goal === 'honest' ? hearts :
+        goal === 'nice' ? Math.min(5, hearts + uniformDraw([0, 1, 2])) :
+        /* mean */ Math.max(1, hearts - uniformDraw([0, 1, 2]));
+    
+    // Use literal_meaning to get how well each word describes the target feeling
+    var scores = map(function(w) {
+        return literal_meaning({word: w, hearts: targetHearts});
+    }, words);
+    
+    // Convert scores to a probability distribution via softmax-like normalization
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    
+    return categorical(probs, words);
+};
+
+var model = function() {
+    // George's true feeling about the cookie (1-5 hearts)
+    var george_hearts_val = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    })('george');
+
+    // George's goal/prior
+    var george_goal_val = mem(function(person) {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    })('george');
+
+    // What George says depends on hearts and goal
+    var george_says = function(args) {
+        var h = george_hearts_val;
+        var g = george_goal_val;
+        return wordDist(h, g);
+    };
+
+    // CONDITIONS
+    // George actually felt that Henry's cookie deserved 5 out of 5 hearts.
+    condition(george_hearts_val === 5);
+
+    // "Your cookie was amazing," George said to Henry.
+    observe(george_says({speaker: 'george', listener: 'henry'}), 'amazing');
+
+    // QUERIES
+    // Query 1: How likely do you think it is that George's goal was to be honest?
+    var q1 = george_goal_val === 'honest';
+
+    // Query 2: How likely do you think it is that George's goal was to be nice?
+    var q2 = george_goal_val === 'nice';
+
+    // Query 3: How likely do you think it is that George's goal was to be mean?
+    var q3 = george_goal_val === 'mean';
+
+    return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'rejection', samples: 10000, model: model});
+```
+<END_SCRATCHPAD>

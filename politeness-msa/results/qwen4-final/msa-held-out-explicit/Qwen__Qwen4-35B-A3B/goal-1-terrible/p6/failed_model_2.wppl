@@ -1,0 +1,116 @@
+/* ERROR:
+TypeError: categorical.sample is not a function
+    at /tmp/tmpwf3ouk3d.wppl:130
+
+129|     // "Your movie was terrible," Peter said to Ed.
+130|     observe(categorical.sample({vs: utterances, ps: utterance_probs()}), "terrible")
+     ------------------------^
+131|
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, Chapter 3, https://www.problang.org/chapters/03-communication.html
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Peter could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Map each utterance to its "hearts" equivalent for computing utilities.
+    var utterance_to_hearts = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    }
+
+    // Peter's true feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+    // This is independent of what he will say.
+    var peter_hearts = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Peter's goal: being honest (conveying his true feeling), being nice (making Ed feel good), or being mean (making Ed feel bad).
+    // Each person has different weights for these goals in different situations.
+    var peter_goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // How much each goal influences Peter's word choice. These are drawn per situation.
+    // Higher weight means that goal has more influence on the utterance.
+    var honesty_weight = mem(function() {
+      return Math.exp(gaussian(0, 1))
+    })
+    var niceness_weight = mem(function() {
+      return Math.exp(gaussian(0, 1))
+    })
+    var meanness_weight = mem(function() {
+      return Math.exp(gaussian(0, 1))
+    })
+
+    // Given Peter's true feeling and his dominant goal, compute the probability distribution over utterances.
+    // Returns a list of probabilities (not a sampled value).
+    var utterance_probs = function() {
+      var hearts = peter_hearts()
+      var goal = peter_goal()
+      var h_w = honesty_weight()
+      var n_w = niceness_weight()
+      var m_w = meanness_weight()
+
+      // Compute utility for each utterance under each goal.
+      var utilities = map(function(utt) {
+        var utt_hearts = utterance_to_hearts[utt]
+
+        // Honesty utility: how well this word literally describes the true feeling.
+        var honest_utility = literal_meaning({word: utt, hearts: hearts})
+
+        // Niceness utility: how positive the word is (higher hearts = nicer).
+        var nice_utility = (utt_hearts - 1) / 4  // maps 1->0, 5->1
+
+        // Meanness utility: how negative the word is (lower hearts = meaner).
+        var mean_utility = (5 - utt_hearts) / 4  // maps 5->0, 1->1
+
+        // If the goal is honest, boost honesty weight; similarly for nice and mean.
+        var goal_boost = 3
+        var effective_honesty = goal == 'honest' ? h_w * goal_boost : h_w
+        var effective_niceness = goal == 'nice' ? n_w * goal_boost : n_w
+        var effective_meanness = goal == 'mean' ? m_w * goal_boost : m_w
+
+        var combined_utility = effective_honesty * honest_utility +
+                              effective_niceness * nice_utility +
+                              effective_meanness * mean_utility
+
+        return combined_utility
+      }, utterances)
+
+      // Convert utilities to probabilities using softmax.
+      var max_util = max(function(x) {return x}, utilities)
+      var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+      var sum_exp = sum(exp_utilities)
+      var probs = map(function(eu) { return eu / sum_exp }, exp_utilities)
+
+      return probs
+    }
+
+    // CONDITIONS
+    // Peter actually felt that Ed's movie deserved 1 out of 5 hearts.
+    condition(peter_hearts() == 1)
+    // "Your movie was terrible," Peter said to Ed.
+    observe(categorical.sample({vs: utterances, ps: utterance_probs()}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: peter_goal() == 'honest',
+        query2: peter_goal() == 'nice',
+        query3: peter_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

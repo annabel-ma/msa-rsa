@@ -1,0 +1,114 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Bill wrote a poem and asked Tom how it was. We need to model how Tom, having read the poem, formed a genuine feeling about it, and then how he chose what to say to Bill based on that feeling and his communicative goals.
+
+Tom's actual feeling is described on a 1-to-5 heart scale (1 = worst, 5 = best). This is determined by the quality of the poem — we can model this as some base rate distribution over heart levels, since we don't know much about the poem's quality beyond what we observe. In this case, we condition on Tom actually feeling 2 hearts.
+
+Tom has three communicative goals: being honest, being nice, and being mean. Each person has varying degrees to which each goal matters. These are drawn from some prior distribution — perhaps each goal has a weight drawn independently, or Tom picks a primary goal. Since the queries ask about the likelihood of each goal separately, we should model each goal as having an independent strength/importance level (e.g., a continuous value between 0 and 1), and then the chosen utterance depends on all three.
+
+Given Tom's true feeling (hearts) and his goal weights, Tom chooses an utterance from {terrible, bad, okay, good, amazing}. The `literal_meaning` function maps each word to how well it describes a given heart level. For instance, "amazing" with 2 hearts would have a low literal meaning score, while "bad" or "terrible" would have higher scores for 2 hearts.
+
+The speaker model works as follows: Tom weighs each candidate utterance by how well it balances his goals. Being honest means choosing a word whose literal meaning matches his true feeling. Being nice means choosing a word that overstates the quality (makes the person feel better). Being mean means choosing a word that understates the quality. The probability of saying each word is proportional to a weighted combination of these considerations.
+
+Specifically, for each candidate utterance w:
+- Honesty contribution: how well w literally describes the true feeling (using literal_meaning)
+- Niceness contribution: how much w makes Bill feel better than the truth — i.e., how much w overstates the quality (1 - literal_meaning(w, hearts))
+- Meanness contribution: how much w makes Bill feel worse — i.e., how much w understates (literal_meaning(w, hearts) when hearts is high, or more generally, the degree to which w is negative relative to what might be expected)
+
+Actually, let me think about niceness and meanness more carefully:
+- Nice: choose words that make the person feel good → choose words with higher literal meaning than warranted (overstate positively). So niceness score for word w = literal_meaning(w, hearts) but in the direction of making them feel good, so maybe max(0, literal_meaning(w, 5) - literal_meaning(w, hearts)) or simply the degree to which w is positive relative to the truth. A simpler approach: niceness score = literal_meaning(w, 5) represents how positive the word is; if the true feeling is low, saying a very positive word is nice. So niceness could be measured as: how much does saying w make Bill feel better than the truth? That would be literal_meaning(w, hearts_of_bill_after_hearing) minus literal_meaning(w, hearts). But we don't model Bill's inference here. Simpler: niceness score for word w = the extent to which w overstates quality = literal_meaning(w, 5) - literal_meaning(w, hearts) when positive, or just use literal_meaning(w, 5) as a proxy for how "nice" the word is regardless.
+
+Let me reconsider. A cleaner formulation:
+- Honesty score for word w: literal_meaning(w, hearts) — how accurately w reflects the true feeling
+- Niceness score for word w: 1 - literal_meaning(w, hearts) when hearts < 3 (overstating is nice), or more generally, the gap between what the word conveys and the truth in the positive direction. Actually simplest: niceness score = literal_meaning(w, 5) — how positive/lauding the word is. Saying "amazing" is nice because it makes the person feel great.
+- Meanness score for word w: 1 - literal_meaning(w, 5) — how negative/critical the word is. Saying "terrible" is mean.
+
+Wait, but that doesn't capture the relational aspect. Let me think again...
+
+Perhaps the cleanest approach:
+- Honesty: utility of saying w = literal_meaning(w, hearts) — accuracy
+- Niceness: utility of saying w = how much better the listener would feel hearing w vs. the truth. If the true feeling is 2 hearts, saying "amazing" (which maps to ~5 hearts worth of positivity) makes the listener feel much better than reality. So niceness = literal_meaning(w, 5) - literal_meaning(w, hearts) if positive, else 0. Or simply: niceness = max(0, literal_meaning(w, 5) - literal_meaning(w, hearts)).
+- Meanness: utility of saying w = how much worse the listener feels. Meanness = max(0, literal_meaning(w, hearts) - literal_meaning(w, 1)) if the true feeling is above minimum... Actually meanness could be: the word is unnecessarily harsh. Meanness = max(0, literal_meaning(w, 1) - literal_meaning(w, hearts)) ... no that's backwards.
+
+Let me try yet another approach. The key insight is about the relationship between the word and the truth:
+- Honest: say what you truly think → high literal_meaning(w, hearts)
+- Nice: say something more positive than you think → the word implies a higher rating than the truth
+- Mean: say something more negative than you think → the word implies a lower rating than the truth
+
+So:
+- Honesty score = literal_meaning(w, hearts)
+- Niceness score = how much the word overstates = literal_meaning(w, 5) - literal_meaning(w, hearts), clipped to [0, ∞). When hearts=2 and w="amazing", literal_meaning("amazing", 5) is high and literal_meaning("amazing", 2) is low, so this is large → very nice.
+- Meanness score = how much the word understates = literal_meaning(w, 1) - literal_meaning(w, hearts)... No. If hearts=2 and w="terrible", literal_meaning("terrible", 1) is high and literal_meaning("terrible", 2) is also fairly high. Hmm.
+
+Actually, I think the right framing is:
+- Meanness: the word makes the person feel worse than deserved. If the true feeling is 2 hearts, saying "terrible" (which corresponds to 1 heart) makes them feel worse. So meanness = literal_meaning(w, hearts) - literal_meaning(w, 1)? No...
+
+Let me use a different decomposition. For each word w, there's an implied heart level. The difference between the implied level and the true level tells us the direction:
+- If implied > true: the speaker is overstating (nice)
+- If implied ≈ true: the speaker is being honest  
+- If implied < true: the speaker is understating (mean)
+
+But we don't directly have implied heart levels. We have literal_meaning(w, h) for various h. 
+
+Simplest workable approach:
+- Honesty score for w = literal_meaning(w, hearts)
+- Niceness score for w = 1 - literal_meaning(w, hearts) when hearts ≤ 3, else 0. Rationale: when the true feeling is below midpoint, saying something positive is nice. More precisely: niceness = max(0, 0.5 - literal_meaning(w, hearts)) ... no.
+
+OK let me just go with a pragmatic approach that captures the intuition:
+- Honesty score = literal_meaning(w, hearts) — how accurate is the word
+- Niceness score = literal_meaning(w, 5) — how positive/laudatory is the word overall (independent of truth). "Amazing" gets a high niceness score, "terrible" gets a low one.
+- Meanness score = 1 - literal_meaning(w, 5) — how negative/harsh is the word overall.
+
+Then the probability of saying word w is proportional to:
+exp(honesty_weight * honesty_score + niceness_weight * niceness_score + meanness_weight * meanness_score)
+
+This is a softmax over the weighted sum of scores.
+
+Actually wait — I realize there might be a problem with this. If niceness score is just literal_meaning(w, 5), then even when hearts=5, saying "amazing" would get both high honesty AND high niceness. That seems fine actually — when the poem is genuinely amazing, being honest and being nice align.
+
+And when hearts=2, saying "amazing" gets low honesty but high niceness. Saying "terrible" gets moderate honesty (2 hearts is close to terrible) but low niceness and high meanness. This seems reasonable.
+
+Now for the concept trace:
+
+The model structure:
+1. Hearts: Tom's true feeling (conditioned to 2)
+2. Goal weights: honesty_weight, niceness_weight, meanness_weight — drawn from priors
+3. Speaker model: given hearts and goal weights, compute probability distribution over utterances using softmax of weighted scores
+4. Observe that Tom said "amazing"
+
+The queries ask about the posterior probability of each goal being dominant/high. Since goals are modeled as continuous weights, we'd want to report the posterior distribution over each weight, or perhaps the probability that each goal is the "dominant" one (highest weight).
+
+Actually, looking at the queries more carefully: "how likely do you think it is that Tom's goal was to be honest/nice/mean?" — this suggests each goal might be a binary or categorical variable rather than a continuous weight. Perhaps Tom has one primary goal (honest, nice, or mean), and then the utterance choice depends on that goal plus the true feeling.
+
+Let me reconsider: maybe the model is simpler. Tom has ONE goal (categorical: honest, nice, or mean), drawn from some prior. Then given that goal and his true feeling, he picks a word according to a strategy associated with that goal:
+- Honest: pick word w with probability proportional to literal_meaning(w, hearts)
+- Nice: pick word w with probability proportional to literal_meaning(w, 5) (most positive word possible)
+- Mean: pick word w with probability proportional to (1 - literal_meaning(w, 5)) (most negative word possible)
+
+Or perhaps even simpler with some noise. This would make the queries straightforward: what's P(goal = X | observation)?
+
+I think this single-goal categorical model is cleaner and more aligned with the queries. Let me go with:
+
+1. Prior over goals: uniform or near-uniform over {honest, nice, mean}
+2. Given goal and hearts, probability of each utterance:
+   - Honest: softmax(literal_meaning(w, hearts) / temperature) or just proportional to literal_meaning(w, hearts)
+   - Nice: biased toward positive words — proportional to some function favoring high literal_meaning(w, 5)
+   - Mean: biased toward negative words — proportional to some function favoring low literal_meaning(w, 5)
+
+With some noise/randomness in each strategy so that no word is impossible.
+
+<START_CONCEPT_TRACE>
+- hearts
+- goal_prior
+- goal
+  - depends on: goal_prior
+- utterance_options
+- speaker_said
+  - depends on: hearts, goal, utterance_options, literal_meaning
+</START_CONCEPT_TRACE>
+
+Let me refine the description:
+
+Tom read Bill's poem and formed a genuine feeling about it, rated on a 1-to-5 heart scale. Tom also has a communicative goal — he wants to be either honest (tell the truth about the poem), nice (make Bill feel good), or mean (make Bill feel bad). Each goal is equally likely a priori. Given his goal and his true feeling, Tom selects a word from {terrible, bad, okay, good, amazing} to describe the poem. An honest speaker chooses words proportionally to their literal accuracy (how well the word matches the true feeling). A nice speaker biases toward positive words. A mean speaker biases toward negative words. There is some randomness in word choice under each goal, so any word remains possible under any goal. We observe that Tom said "amazing" and that his true feeling was 2 hearts, and we want to infer which goal was most likely driving his choice.
+
+<END_SCRATCHPAD>

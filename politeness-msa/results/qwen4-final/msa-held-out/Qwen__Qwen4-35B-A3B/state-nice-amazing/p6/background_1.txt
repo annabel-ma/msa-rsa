@@ -1,0 +1,85 @@
+# score: 5.0
+<START_SCRATCHPAD>
+Zack filmed a movie, and Steven watched it. Steven's genuine feeling about the movie is captured by a continuous variable called movie_hearts, drawn from some prior distribution over 1 to 5 hearts (e.g., roughly uniform or slightly centered around 3). This represents how Steven actually felt before any social considerations.
+
+Steven has a desire to be nice, which is a binary variable (wanted_to_be_nice) that can be true or false with some base rate (e.g., 50%). This desire influences how Steven chooses what to say to Zack.
+
+When Steven speaks, he chooses among five possible utterances: "terrible," "bad," "okay," "good," or "amazing." His choice depends on both his genuine feeling (movie_hearts) and whether he wants to be nice. The mapping from feeling to utterance uses the literal_meaning function: each utterance word corresponds to a certain number of hearts (terrible=1, bad=2, okay=3, good=4, amazing=5), and literal_meaning gives how well each word describes Steven's actual feeling. If Steven does not care about being nice, he simply picks the word whose literal meaning best matches his true feeling. If Steven does want to be nice, he may inflate his rating — choosing a more positive word than his true feeling warrants, with the degree of inflation depending on how strong his niceness desire is. He never says something worse than what he truly feels (to avoid being unnecessarily harsh when trying to be nice).
+
+Steven's speech is modeled as a pragmatic choice: he samples among the possible utterances with probability proportional to an exponentiated combination of how literally appropriate the utterance is for his feeling and how much saying it aligns with being nice. When he wants to be nice, there is additional weight on positive utterances.
+
+We observe that Steven said "amazing" and that he wanted to be nice. Given these observations, we want to infer his true feeling (movie_hearts). Because he wanted to be nice, saying "amazing" is less informative about his true feelings — he might have genuinely loved the movie, or he might have inflated his praise. The inference should yield a posterior over movie_hearts that is shifted downward compared to if he had no niceness motive.
+
+Key causal chain: movie_hearts → Steven's utterance choice (modulated by wanted_to_be_nice). We condition on the utterance being "amazing" and on wanted_to_be_nice being true, then query movie_hearts.
+
+- movie_hearts
+- wanted_to_be_nice
+- what_steven_said
+  - depends on: movie_hearts, wanted_to_be_nice
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- movie_hearts
+- wanted_to_be_nice
+- what_steven_said
+  - depends on: movie_hearts, wanted_to_be_nice
+</END_CONCEPT_TRACE>
+
+```javascript
+// Model: Steven's movie feedback to Zack
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var wordHearts = [1, 2, 3, 4, 5]
+
+// How likely Steven is to say each word given his true feeling and niceness desire
+var what_steven_said = function({movie_hearts, wanted_to_be_nice}) {
+  return Infer({method: 'enumerate', model: function() {
+    var scores = mapIndexed(function(i, w) {
+      // How well this word literally matches Steven's true feeling
+      var lit = literal_meaning({word: w, hearts: movie_hearts})
+      // Base log-prob from literal fit
+      var score = Math.exp(lit * 5)
+      // If he wants to be nice, boost positive words
+      if (wanted_to_be_nice) {
+        var positivity = (i + 1) / 5  // 0.2 for terrible, 1.0 for amazing
+        score = score * Math.exp(positivity * 2)
+        // Penalize saying something worse than his feeling
+        if (i + 1 < movie_hearts) {
+          score = score * 0.1
+        }
+      }
+      return score
+    }, words)
+    var total = sum(scores)
+    var probs = map(function(s) { return s / total }, scores)
+    return categorical(probs, words)
+  }})
+}
+
+var model = function() {
+  // Steven's true feeling about the movie (continuous-ish, discretized to 1-5 range)
+  var movie_hearts = uniformDraw([1, 2, 3, 4, 5])
+  mem(movie_hearts)
+
+  // Whether Steven wants to be nice
+  var wanted_to_be_nice = flip(0.5)
+  mem(wanted_to_be_nice)
+
+  // What Steven said
+  var said = what_steven_said({movie_hearts: movie_hearts, wanted_to_be_nice: wanted_to_be_nice})
+  mem(said)
+
+  // CONDITIONS
+  // Steven wanted to be nice.
+  condition(wanted_to_be_nice)
+  // "Your movie was amazing," Steven said to Zack.
+  observe(what_steven_said({movie_hearts: movie_hearts, wanted_to_be_nice: wanted_to_be_nice}), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt?
+  return movie_hearts
+}
+
+Infer({method: 'rejection', samples: 5000, trace: true, model: model})
+```
+<END_SCRATCHPAD>

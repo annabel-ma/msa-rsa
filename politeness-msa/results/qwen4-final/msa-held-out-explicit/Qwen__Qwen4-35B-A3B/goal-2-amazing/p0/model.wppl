@@ -1,0 +1,98 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Rebecca's true feeling about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+    var rebecca_heartsPrior = function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Rebecca's communicative goal: honest, nice, or mean. Each is equally likely a priori.
+    var rebecca_goalPrior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    // The set of possible utterances Rebecca could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Rebecca's true hearts and her goal, compute the "expressed hearts" — the heart level she communicates.
+    // An honest speaker expresses their true feeling.
+    // A nice speaker inflates the rating upward (makes the person feel good).
+    // A mean speaker deflates the rating downward (makes the person feel bad).
+    var rebecca_expressed_hearts = function({hearts, goal}) {
+      return Infer({method: 'enumerate', model: function() {
+        if (goal === 'honest') {
+          // Honest speakers express exactly what they feel.
+          return hearts
+        } else if (goal === 'nice') {
+          // Nice speakers inflate: they pick a value at least as high as the truth,
+          // with a bias toward higher values. They can't go below the truth.
+          var inflated = categorical({
+            vs: _.range(hearts, 6),
+            ps: normalize(map(function(h) {
+              // Higher expressed hearts get more weight (stronger niceness).
+              return Math.pow(2, h - hearts)
+            }, _.range(hearts, 6)))
+          })
+          return inflated
+        } else {
+          // Mean speakers deflate: they pick a value at most as low as the truth,
+          // with a bias toward lower values. They can't go above the truth.
+          var deflated = categorical({
+            vs: _.range(1, hearts + 1),
+            ps: normalize(map(function(h) {
+              // Lower expressed hearts get more weight (stronger meanness).
+              return Math.pow(2, hearts - h)
+            }, _.range(1, hearts + 1)))
+          })
+          return deflated
+        }
+      }})
+    }
+
+    // Given expressed hearts, choose an utterance using literal_meaning.
+    // The probability of each word is proportional to how well it describes that heart level.
+    var rebecca_said_dist = function({expressed_hearts}) {
+      return Infer({method: 'enumerate', model: function() {
+        var utt = uniformDraw(utterances)
+        factor(literal_meaning({word: utt, hearts: expressed_hearts}))
+        return utt
+      }})
+    }
+
+    // Draw Rebecca's true hearts (will be conditioned externally).
+    var rebecca_hearts = rebecca_heartsPrior()
+
+    // Draw Rebecca's goal.
+    var rebecca_goal = rebecca_goalPrior()
+
+    // Compute the distribution over expressed hearts given true hearts and goal.
+    var expressed_hearts_dist = rebecca_expressed_hearts({hearts: rebecca_hearts, goal: rebecca_goal})
+
+    // Sample expressed hearts from that distribution.
+    var expressed_hearts = sample(expressed_hearts_dist)
+
+    // Compute the distribution over utterances given expressed hearts.
+    var said_dist = rebecca_said_dist({expressed_hearts: expressed_hearts})
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's monologue deserved 2 out of 5 hearts.
+    condition(rebecca_hearts == 2)
+    // "Your monologue was amazing," Rebecca said to Cheryl.
+    observe(said_dist, "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: rebecca_goal == "honest",
+      query2: rebecca_goal == "nice",
+      query3: rebecca_goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

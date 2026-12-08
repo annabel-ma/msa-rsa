@@ -1,0 +1,97 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmp0rzptjw0.wppl:101
+
+100|   // Grace actually felt that Heather's poem deserved 2 out of 5 hearts.
+101|   condition(hearts == 2)
+     --^
+102|
+*/
+<START_WEBPPL_MODEL>
+// Model of pragmatic word choice when giving feedback on creative work.
+// Grace evaluates a poem (1-5 hearts), has a communicative goal, and picks a word.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Grace's true feeling about the poem: 1 heart (worst) to 5 hearts (best).
+// Returns a distribution over heart ratings.
+var grace_felt_fn = function({poem}) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Grace's primary communicative goal, drawn from a prior.
+var grace_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given a true heart rating and a goal, compute the probability distribution over words.
+// Uses literal_meaning as the base signal, then adjusts for niceness/meanness.
+var word_distribution = function({hearts, goal}) {
+  // For each candidate word, compute a utility based on the goal.
+  var utilities = map(function(word) {
+    var lm = literal_meaning({word: word, hearts: hearts})
+    if (goal === 'honest') {
+      // Honest: prefer words whose literal meaning matches the true feeling.
+      return Math.max(lm, 0.01)
+    } else if (goal === 'nice') {
+      // Nice: shift toward more positive words. Evaluate literal meaning at a higher heart count.
+      var shifted_hearts = Math.min(hearts + 2, 5)
+      var lm_shifted = literal_meaning({word: word, hearts: shifted_hearts})
+      // Mix some honesty with niceness so it's not purely delusional.
+      return Math.max(0.4 * lm + 0.6 * lm_shifted, 0.01)
+    } else {
+      // Mean: shift toward more negative words. Act as if the poem were worse.
+      var shifted_hearts = Math.max(hearts - 2, 1)
+      var lm_shifted = literal_meaning({word: word, hearts: shifted_hearts})
+      return Math.max(0.4 * lm + 0.6 * lm_shifted, 0.01)
+    }
+  }, words)
+
+  // Convert utilities to probabilities via normalization.
+  var total = sum(utilities)
+  var probs = map(function(u) { return u / total }, utilities)
+  return probs
+}
+
+// Grace's utterance given her true feeling and goal.
+// This is a pure function that takes hearts and goal as arguments
+// and returns a distribution over what she could say.
+var grace_said_dist = function({hearts, goal}) {
+  var probs = word_distribution({hearts: hearts, goal: goal})
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Draw latent variables using mem so they stay consistent within a sample.
+  var hearts = mem(function() { return grace_felt_fn({poem: 'heathers_poem'}) })
+  var grace_goal = mem(function() { return grace_goal_prior() })
+
+  // CONDITIONS
+  // Grace actually felt that Heather's poem deserved 2 out of 5 hearts.
+  condition(hearts == 2)
+
+  // "Your poem was okay," Grace said to Heather.
+  observe(grace_said_dist({hearts: hearts, goal: grace_goal}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: grace_goal == "honest",
+    query2: grace_goal == "nice",
+    query3: grace_goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

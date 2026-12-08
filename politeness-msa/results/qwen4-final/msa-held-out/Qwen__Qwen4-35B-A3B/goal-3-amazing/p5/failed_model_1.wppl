@@ -1,0 +1,97 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp2no4n9sh.wppl:101
+
+100|   // "Your solo was amazing," Wendy said to Emma.
+101|   observe(wendys_speech({speaker: 'wendy', actual_hearts: 3}), "amazing")
+     --^
+102|
+*/
+<START_WEBPPL_MODEL>
+
+// Wendy's actual feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+var wendys_actual_feeling = cache(function(person) {
+  // Prior over how many hearts someone might feel about a performance.
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Wendy's communicative goal: honest, nice, or mean.
+var wendys_goal_prior = cache(function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+})
+
+var wendys_goal = cache(function(speaker) {
+  return wendys_goal_prior()
+})
+
+// The set of words Wendy could use to describe the solo.
+var utterance_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given actual hearts and a goal, produce a distribution over what word she says.
+var wendys_speech = cache(function({speaker, actual_hearts}) {
+  var goal = wendys_goal(speaker)
+
+  // For each candidate word, compute how well it matches the true feeling via literal_meaning.
+  var word_scores = map(function(word) {
+    return literal_meaning({word: word, hearts: actual_hearts})
+  }, utterance_words)
+
+  // Under different goals, adjust the scores:
+  // - Honest: use literal meaning directly as the probability signal.
+  // - Nice: boost positive words (good, amazing), suppress negative ones.
+  // - Mean: boost negative words (terrible, bad), suppress positive ones.
+  var adjusted_scores = mapIndexed(function(i, score) {
+    var word = utterance_words[i]
+    var is_positive = (word === 'good' || word === 'amazing')
+    var is_negative = (word === 'terrible' || word === 'bad')
+
+    if (goal === 'honest') {
+      // Use literal meaning raised to a power to sharpen the distribution toward the best match.
+      return Math.pow(score + 0.01, 8)
+    } else if (goal === 'nice') {
+      // Strongly favor positive words regardless of true feeling.
+      return is_positive ? score * 5 + 0.5 : score * 0.1
+    } else { // mean
+      // Strongly favor negative words regardless of true feeling.
+      return is_negative ? score * 5 + 0.5 : score * 0.1
+    }
+  }, word_scores)
+
+  // Normalize to get probabilities.
+  var total = sum(adjusted_scores)
+  var probs = map(function(s) { return s / total }, adjusted_scores)
+
+  return categorical({vs: utterance_words, ps: probs})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Wendy actually felt that Emma's solo deserved 3 out of 5 hearts.
+  condition(wendys_actual_feeling('wendy') == 3)
+  // "Your solo was amazing," Wendy said to Emma.
+  observe(wendys_speech({speaker: 'wendy', actual_hearts: 3}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: wendys_goal('wendy') == "honest",
+    query2: wendys_goal('wendy') == "nice",
+    query3: wendys_goal('wendy') == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

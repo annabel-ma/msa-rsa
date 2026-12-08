@@ -1,0 +1,119 @@
+# score: 8.0
+<START_SCRATCHPAD>
+In this scenario, James wrote a review and asked Kyle what he thought of it. Kyle had read the review and formed an actual feeling about it, measured on a scale from 1 heart (worst) to 5 hearts (best). When communicating this feeling to James, Kyle balances several social goals: being honest (saying what they truly think), being nice (saying something that makes James feel good), and sometimes being mean (saying something that makes James feel bad). The relative importance of each goal varies by person and situation.
+
+Kyle's actual feeling is drawn from a prior distribution over 1–5 hearts. Kyle also has a set of goal weights (honesty, niceness, meanness) that determine how much each goal influences their word choice. Given their actual feeling and their goal priorities, Kyle selects one of five possible utterances: "terrible," "bad," "okay," "good," or "amazing." Each utterance maps to a range of feelings — for instance, "amazing" corresponds most naturally to 5 hearts and "terrible" to 1 heart. A speaker who prioritizes honesty will choose the utterance that best matches their true feeling. A speaker who prioritizes niceness will shift toward more positive words than their true feeling warrants. A speaker who prioritizes meanness will shift toward more negative words.
+
+We observe that Kyle wanted to be nice (his niceness goal was dominant), and that Kyle said "bad." We want to infer Kyle's actual feeling. Since Kyle was being nice, his true feeling is likely lower than what "bad" would suggest under pure honesty — meaning Kyle might have actually felt worse (e.g., 1 or 2 hearts) but softened it slightly, or he genuinely felt around 2 hearts and "bad" is already somewhat generous.
+
+The model works as follows: Kyle's actual feeling is drawn from a uniform prior over {1,2,3,4,5}. Kyle's goal profile determines whether niceness dominates. Given the feeling and the goal profile, Kyle chooses an utterance via a pragmatic model that weighs literal accuracy against social goals. We condition on Kyle wanting to be nice and observing that Kyle said "bad," then query the posterior over Kyle's actual feeling.
+
+- actual_feeling_hearts
+- goal_weights
+  - depends on: nothing (drawn independently)
+- wanted_to_be_nice
+  - depends on: goal_weights
+- kyle_said_about_review
+  - depends on: actual_feeling_hearts, goal_weights
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- actual_feeling_hearts
+- goal_weights
+- wanted_to_be_nice
+  - depends on: goal_weights
+- kyle_said_about_review
+  - depends on: actual_feeling_hearts, goal_weights
+</END_CONCEPT_TRACE>
+
+```webppl
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var hearts_options = [1, 2, 3, 4, 5];
+
+// Map each utterance to which hearts it literally describes well
+var utterance_to_hearts = function(utt) {
+  var mapping = {
+    'terrible': 1,
+    'bad': 2,
+    'okay': 3,
+    'good': 4,
+    'amazing': 5
+  };
+  return mapping[utt];
+};
+
+// Goal weights: how much each person cares about honesty, niceness, and meanness
+var goal_weights = function() {
+  // Draw three weights from a Dirichlet-like distribution
+  var h = gamma(2, 1);
+  var n = gamma(2, 1);
+  var m = gamma(2, 1);
+  var total = h + n + m;
+  return {honesty: h / total, niceness: n / total, meanness: m / total};
+};
+
+// Whether niceness is the dominant goal
+var wanted_to_be_nice = function(gw) {
+  return gw.niceness >= gw.honesty && gw.niceness >= gw.meanness;
+};
+
+// The probability of each utterance given actual feeling and goal weights
+var utterance_distribution = function(hearts, gw) {
+  var log_probs = map(function(utt) {
+    var literal_hearts = utterance_to_hearts(utt);
+    // How accurate is this utterance for the true feeling? (higher = more honest match)
+    var accuracy = literal_meaning({word: utt, hearts: hearts});
+    
+    // Niceness: prefer more positive words (higher literal_hearts)
+    var niceness_score = literal_hearts / 5;
+    
+    // Meanness: prefer more negative words (lower literal_hearts)
+    var meanness_score = 1 - literal_hearts / 5;
+    
+    // Combine: weighted sum of goals
+    var score = gw.honesty * accuracy + gw.niceness * niceness_score + gw.meanness * meanness_score;
+    
+    return score;
+  }, utterances);
+  
+  // Convert scores to probabilities via softmax
+  var max_log = max(function(x){return x}, log_probs);
+  var exp_probs = map(function(lp) { return Math.exp(lp - max_log); }, log_probs);
+  var sum_exp = sum(exp_probs);
+  var probs = map(function(ep) { return ep / sum_exp; }, exp_probs);
+  
+  return categorical(probs, utterances);
+};
+
+// Kyle said something about the review to James
+var kyle_said_about_review = function(person, listener) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = mem('actual_feeling_hearts');
+    var gw = mem('goal_weights');
+    return observe(utterance_distribution(hearts, gw), 'said_utterance');
+  }});
+};
+
+var model = function() {
+  var hearts = mem('actual_feeling_hearts', function() {
+    return uniformDraw(hearts_options);
+  });
+  var gw = mem('goal_weights', goal_weights);
+  
+  // Condition: Kyle wanted to be nice
+  condition(wanted_to_be_nice(gw));
+  
+  // Observe: Kyle said "bad"
+  observe(kyle_said_about_review('kyle', 'james'), 'bad');
+  
+  return {
+    actual_feeling_hearts: hearts
+  };
+};
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Kyle actually felt about James's review?
+var samples = Infer({method: 'rejection', samples: 5000, model: model});
+viz(samples);
+mean(map(function(s) { return s.actual_feeling_hearts; }, samples));
+```
+<END_SCRATCHPAD>

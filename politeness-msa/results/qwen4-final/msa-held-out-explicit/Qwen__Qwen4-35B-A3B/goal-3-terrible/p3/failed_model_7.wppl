@@ -1,0 +1,92 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpl110c129.wppl:99
+
+ 98|     // "Your review was terrible," Larry said to Matt.
+ 99|     observe(categorical({vs: words, ps: larry_said_probs({hearts: larry_hearts(), goal: larry_goal()})}), "terrible")
+     ----^
+100|
+*/
+<START_WEBPPL_MODEL>
+// Model: Larry communicates his assessment of Matt's review, balancing honesty, niceness, and meanness.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Larry could use to describe the review.
+    var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Larry's actual feeling about the review (1-5 hearts scale).
+    var larry_hearts = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Larry's goal weights: how much each goal (honest, nice, mean) matters to him.
+    // These vary from person to person and situation to situation.
+    var goal_weights = mem(function() {
+      var w_honest = uniformDraw(_.range(10)) + 1
+      var w_nice = uniformDraw(_.range(10)) + 1
+      var w_mean = uniformDraw(_.range(10)) + 1
+      var total = w_honest + w_nice + w_mean
+      return {honest: w_honest / total, nice: w_nice / total, mean: w_mean / total}
+    })
+
+    // Which goal Larry prioritizes, drawn based on goal weights.
+    var larry_goal = mem(function() {
+      var weights = goal_weights()
+      return categorical({vs: ["honest", "nice", "mean"], ps: [weights.honest, weights.nice, weights.mean]})
+    })
+
+    // Compute scores for each word given Larry's true feeling (hearts) and his goal.
+    // For honesty: score is dominated by literal meaning match.
+    // For niceness: positive words are boosted.
+    // For meanness: negative words are boosted.
+    var word_scores = function({hearts, goal}) {
+      return map(function(word) {
+        var literal = literal_meaning({word: word, hearts: hearts})
+        var idx = _.indexOf(words, word)
+        var goal_adjustment = goal === "nice" ? (idx - 2) * 0.5 :
+                              goal === "mean" ? (2 - idx) * 0.5 :
+                              0
+        // Combine: literal meaning always matters somewhat, but goal can override
+        var combined = Math.exp(literal * 3 + goal_adjustment)
+        return combined
+      }, words)
+    }
+
+    // Build the word-choice distribution given hearts and goal.
+    // Returns a list of probabilities (not a distribution object).
+    var larry_said_probs = function({hearts, goal}) {
+      var scores = word_scores({hearts: hearts, goal: goal})
+      var total = sum(scores)
+      return map(function(s) { return s / total }, scores)
+    }
+
+    // CONDITIONS
+    // Larry actually felt that Matt's review deserved 3 out of 5 hearts.
+    condition(larry_hearts() == 3)
+    // "Your review was terrible," Larry said to Matt.
+    observe(categorical({vs: words, ps: larry_said_probs({hearts: larry_hearts(), goal: larry_goal()})}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: larry_goal() == "honest",
+        query2: larry_goal() == "nice",
+        query3: larry_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,299 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 123: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 4542,
+  lineNumber: 123,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Kara's true feeling about the presentation on a scale from 1 heart (terrible/worst) to 5 hearts (amazing/best).
+  var felt_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal strengths vary from person to person and situation to situation.
+  // Each goal strength is drawn from a Beta-like distribution over [0, 1].
+  var honesty_goal = mem(function(person) {
+    return beta(2, 2) // centered around 0.5, moderate variance
+  })
+
+  var niceness_goal = mem(function(person) {
+    return beta(2, 2)
+  })
+
+  var meanness_goal = mem(function(person) {
+    return beta(2, 2)
+  })
+
+  // Kara wanted to be mean: her meanness goal is high relative to other goals.
+  var wanted_to_be_mean = function(person) {
+    return meanness_goal(person) > niceness_goal(person) && meanness_goal(person) > honesty_goal(person)
+  }
+
+  // The set of possible utterances Kara could use.
+  var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Kara chooses an utterance based on her true feeling and her three goals.
+  // The probability of choosing each utterance reflects a tradeoff among honesty, niceness, and meanness.
+  var said = function({speaker, hearer}) {
+    var hearts = felt_hearts(speaker)
+    var h = honesty_goal(speaker)
+    var n = niceness_goal(speaker)
+    var m = meanness_goal(speaker)
+
+    // For each utterance option, compute a utility score combining all three goals.
+    var utilities = map(function(word) {
+      // How well this word literally describes how Kara actually feels (honesty component).
+      var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+      // Niceness component: how positive the word makes the hearer feel.
+      // "amazing" makes Molly feel best, "terrible" makes her feel worst.
+      var niceness_score = literal_meaning({word: word, hearts: 5})
+
+      // Meanness component: how negative the word makes the hearer feel.
+      // "terrible" makes Molly feel worst, "amazing" makes her feel best.
+      var meanness_score = literal_meaning({word: word, hearts: 1})
+
+      // Combined utility: weighted sum of the three goal contributions.
+      // Higher weight on a goal means that goal's consideration dominates the choice.
+      return h * honesty_score + n * niceness_score + m * meanness_score
+    }, utterance_options)
+
+    // Convert utilities to probabilities via softmax with temperature parameter.
+    var max_utility = max(function(x) {return x}, utilities)
+    var exp_utilities = map(function(u) { return Math.exp(u - max_utility) }, utilities)
+    var total = sum(exp_utilities)
+    var probs = map(function(eu) { return eu / total }, exp_utilities)
+
+    return categorical({vs: utterance_options, ps: probs})
+  }
+
+  // CONDITIONS
+  // Kara wanted to be mean.
+  condition(wanted_to_be_mean('kara'))
+
+  // "Your presentation was good," Kara said to Molly.
+  observe(said({speaker: 'kara', hearer: 'molly'}), 'good')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's presentation?
+  return {
+    query1: felt_hearts('kara')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — I need to reconsider. The code looks identical to the original. Let me look more carefully at what could cause `dist.score is not a function`. 
+
+The issue might be that `categorical` in WebPPL expects `{ps: ..., vs: ...}` but when `probs` contains NaN or invalid values (e.g., if `total` is 0 or if utilities produce NaN), the resulting distribution might not be valid. But more likely, the real issue is that `observe` needs a distribution and `categorical` does return one...
+
+Actually, re-reading the problem: the error says `dist.score is not a function`. This can happen if `categorical` receives invalid probabilities (like NaN values). If `literal_meaning` returns something unexpected, or if the softmax computation produces NaN, then `categorical` might fail silently and return something that isn't a proper distribution.
+
+But looking again at the structure — the code seems correct syntactically. Let me check if there's a subtle issue with how `max` is called. In WebPPL, `max(f, ar)` uses the provided helper. That should work fine.
+
+One potential issue: if all utilities are equal (e.g., all zeros), then `exp_utilities` would all be 1, `total` would be 5, and `probs` would all be 0.2 — that's fine.
+
+Actually, I think the real problem might be simpler than I thought. Let me re-examine: perhaps the issue is that `categorical` in some versions of WebPPL doesn't accept `{vs: ..., ps: ...}` syntax and instead needs positional arguments. Let me try using `categorical(probs, utterance_options)` instead.
+
+Hmm, but the examples use both styles. Let me just make sure the model works by being explicit.
+
+Actually, I just realized — maybe the problem is that `beta(2,2)` isn't available in WebPPL. Let me replace it with `gamma`-based construction or just use `uniform(0,1)`.
+
+No wait, `beta` should be available. Let me look at this differently. The error is specifically `dist.score is not a function`. In WebPPL, `observe(dist, value)` calls `dist.score(value)`. If `categorical(...)` returns a proper distribution, `.score` should exist. 
+
+Could the issue be that `categorical` is returning `undefined` because of some error inside? If `probs` has NaN values, `categorical` might return undefined or a broken distribution.
+
+Let me add safety guards and also ensure the distribution is properly constructed:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Kara's true feeling about the presentation on a scale from 1 heart (terrible/worst) to 5 hearts (amazing/best).
+  var felt_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal strengths vary from person to person and situation to situation.
+  // Each goal strength is drawn from a Beta-like distribution over [0, 1].
+  var honesty_goal = mem(function(person) {
+    return beta(2, 2) // centered around 0.5, moderate variance
+  })
+
+  var niceness_goal = mem(function(person) {
+    return beta(2, 2)
+  })
+
+  var meanness_goal = mem(function(person) {
+    return beta(2, 2)
+  })
+
+  // Kara wanted to be mean: her meanness goal is high relative to other goals.
+  var wanted_to_be_mean = function(person) {
+    return meanness_goal(person) > niceness_goal(person) && meanness_goal(person) > honesty_goal(person)
+  }
+
+  // The set of possible utterances Kara could use.
+  var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Kara chooses an utterance based on her true feeling and her three goals.
+  // The probability of choosing each utterance reflects a tradeoff among honesty, niceness, and meanness.
+  var said = function({speaker, hearer}) {
+    var hearts = felt_hearts(speaker)
+    var h = honesty_goal(speaker)
+    var n = niceness_goal(speaker)
+    var m = meanness_goal(speaker)
+
+    // For each utterance option, compute a utility score combining all three goals.
+    var utilities = map(function(word) {
+      // How well this word literally describes how Kara actually feels (honesty component).
+      var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+      // Niceness component: how positive the word makes the hearer feel.
+      // "amazing" makes Molly feel best, "terrible" makes her feel worst.
+      var niceness_score = literal_meaning({word: word, hearts: 5})
+
+      // Meanness component: how negative the word makes the hearer feel.
+      // "terrible" makes Molly feel worst, "amazing" makes her feel best.
+      var meanness_score = literal_meaning({word: word, hearts: 1})
+
+      // Combined utility: weighted sum of the three goal contributions.
+      // Higher weight on a goal means that goal's consideration dominates the choice.
+      return h * honesty_score + n * niceness_score + m * meanness_score
+    }, utterance_options)
+
+    // Convert utilities to probabilities via softmax with numerical stability.
+    var max_utility = max(function(x) {return x}, utilities)
+    var exp_utilities = map(function(u) { return Math.exp(u - max_utility) }, utilities)
+    var total = sum(exp_utilities)
+    var probs = map(function(eu) { return eu / total }, exp_utilities)
+
+    return categorical({vs: utterance_options, ps: probs})
+  }
+
+  // CONDITIONS
+  // Kara wanted to be mean.
+  condition(wanted_to_be_mean('kara'))
+
+  // "Your presentation was good," Kara said to Molly.
+  observe(said({speaker: 'kara', hearer: 'molly'}), 'good')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's presentation?
+  return {
+    query1: felt_hearts('kara')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Hmm, this is still essentially the same code. Let me think about what's fundamentally different. The `observe` function in WebPPL takes `(distribution, value)`. The `categorical` function should return a distribution with a `.score` method. 
+
+Wait — could the issue be that `categorical` with `{vs: ..., ps: ...}` where `ps` is an array computed at runtime might not work if the array isn't recognized as a proper list? Or perhaps the issue is that `map` returns something that isn't a plain JS array?
+
+Let me try a different approach — instead of computing probabilities manually, use `factor` inside a nested Infer to build the distribution, or use `categoricalFromScores`:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Kara's true feeling about the presentation on a scale from 1 heart (terrible/worst) to 5 hearts (amazing/best).
+  var felt_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal strengths vary from person to person and situation to situation.
+  // Each goal strength is drawn from a Beta-like distribution over [0, 1].
+  var honesty_goal = mem(function(person) {
+    return beta(2, 2) // centered around 0.5, moderate variance
+  })
+
+  var niceness_goal = mem(function(person) {
+    return beta(2, 2)
+  })
+
+  var meanness_goal = mem(function(person) {
+    return beta(2, 2)
+  })
+
+  // Kara wanted to be mean: her meanness goal is high relative to other goals.
+  var wanted_to_be_mean = function(person) {
+    return meanness_goal(person) > niceness_goal(person) && meanness_goal(person) > honesty_goal(person)
+  }
+
+  // The set of possible utterances Kara could use.
+  var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Kara chooses an utterance based on her true feeling and her three goals.
+  // The probability of choosing each utterance reflects a tradeoff among honesty, niceness, and meanness.
+  var said = function({speaker, hearer}) {
+    var hearts = felt_hearts(speaker)
+    var h = honesty_goal(speaker)
+    var n = niceness_goal(speaker)
+    var m = meanness_goal(speaker)
+
+    // Use Infer to build a distribution over utterances by scoring each option.
+    return Infer({method: 'enumerate', model: function() {
+      var word = uniformDraw(utterance_options)
+
+      // How well this word literally describes how Kara actually feels (honesty component).
+      var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+      // Niceness component: how positive the word makes the hearer feel.
+      var niceness_score = literal_meaning({word: word, hearts: 5})
+
+      // Meanness component: how negative the word makes the hearer feel.
+      var meanness_score = literal_meaning({word: word, hearts: 1})
+
+      // Combined utility: weighted sum of the three goal contributions.
+      var utility = h * honesty_score + n * niceness_score + m * meanness_score
+
+      factor(utility)
+      return word
+    }})
+  }
+
+  // CONDITIONS
+  // Kara wanted to be mean.
+  condition(wanted_to_be_mean('kara'))
+
+  // "Your presentation was good," Kara said to Molly.
+  observe(said({speaker: 'kara', hearer: 'molly'}), 'good')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's presentation?
+  return {
+    query1: felt_hearts('kara')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

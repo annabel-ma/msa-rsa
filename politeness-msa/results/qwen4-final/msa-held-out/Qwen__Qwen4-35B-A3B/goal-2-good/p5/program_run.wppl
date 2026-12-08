@@ -1,0 +1,105 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Stephanie could use
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Stephanie actually felt that Barbara's cookie deserved some number of hearts (1=worst to 5=best).
+    // Prior: each heart level equally likely before any evidence.
+    var hearts = mem(function(who) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Stephanie's communicative goal determines how she maps her true feeling to an utterance.
+    // Prior: roughly equally likely goals.
+    var stephanie_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1, 1, 1]})
+    })
+
+    // Given a goal and true hearts, choose which word Stephanie says.
+    // - Honest: picks the word whose literal meaning best matches her true feeling.
+    // - Nice:   favors positive words regardless of true feeling.
+    // - Mean:   favors negative words regardless of true feeling.
+    var stephanie_said = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var h = hearts('stephanie')
+            var goal = stephanie_goal()
+            var lm = map(function(word) { return literal_meaning({word: word, hearts: h}) }, words)
+            if (goal == 'honest') {
+                // Choose word that best matches true feeling (with noise for natural variation)
+                return categorical({vs: words, ps: map(function(x) { return Math.exp(3 * x) }, lm)})
+            } else if (goal == 'nice') {
+                // Favor positive words regardless of true feeling
+                return categorical({vs: words, ps: map(function(x) { return Math.exp(3 * x) }, lm)})
+            } else {
+                // goal == 'mean': favor negative words regardless of true feeling
+                return categorical({vs: words, ps: map(function(x) { return Math.exp(3 * (1 - x)) }, lm)})
+            }
+        }})
+    }
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's cookie deserved 2 out of 5 hearts.
+    condition(hearts('stephanie') == 2)
+    // "Your cookie was good," Stephanie said to Barbara.
+    observe(stephanie_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var g = stephanie_goal()
+    return {
+        query1: g == "honest",
+        query2: g == "nice",
+        query3: g == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

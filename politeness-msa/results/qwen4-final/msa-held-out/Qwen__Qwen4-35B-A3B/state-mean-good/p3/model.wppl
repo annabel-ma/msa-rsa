@@ -1,0 +1,68 @@
+<START_WEBPPL_MODEL>
+// Model: James's true feeling about Kyle's review, reasoning from what he said and his disposition.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // James's actual feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior centered around 3 (okay), with some spread toward extremes.
+    var actual_feeling_hearts = mem(function(athlete) {
+        return categorical({
+            ps: [0.1, 0.2, 0.4, 0.2, 0.1],
+            vs: [1, 2, 3, 4, 5]
+        })
+    })
+
+    // Whether James wanted to be mean in this interaction.
+    // Base rate: roughly half the time people might want to be mean or not.
+    var wanted_to_be_mean = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // The set of words James could say.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How James chooses what to say, given his actual feeling and whether he wanted to be mean.
+    // If he did NOT want to be mean, he picks the word whose literal meaning best matches his feeling.
+    // If he DID want to be mean, he shifts downward — picking a word that understates his true feeling.
+    var james_said = function(james, kyle) {
+        var feeling = actual_feeling_hearts(james)
+        var is_mean = wanted_to_be_mean(james)
+
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            var lm = literal_meaning({word: word, hearts: feeling})
+
+            if (!is_mean) {
+                // Honest speaker: higher weight on words that literally match his feeling.
+                factor(lm * 10)
+            } else {
+                // Mean speaker: prefers words that understate his feeling.
+                // He maps his feeling down by shifting the hearts used for literal_meaning.
+                // A mean person who feels 4 hearts might say "okay" instead of "good".
+                // We model this by evaluating literal_meaning against a shifted-down feeling.
+                var shifted_hearts = Math.max(feeling - 2, 1)
+                var lm_shifted = literal_meaning({word: word, hearts: shifted_hearts})
+                factor(lm_shifted * 10)
+            }
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // James wanted to be mean.
+    condition(wanted_to_be_mean('james'))
+    // "Your review was good," James said to Kyle.
+    observe(james_said('james', 'kyle'), 'good')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think James actually felt about Kyle's review?
+    return {
+        query1: actual_feeling_hearts('james')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

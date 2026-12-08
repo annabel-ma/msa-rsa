@@ -1,0 +1,95 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 78: Did you mean var s = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by the Rational Speech Act framework applied to politeness and honesty in communication.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of words Frank could use, ordered from most negative to most positive.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How much each word aligns with being honest given Frank's true feeling.
+    // Uses literal_meaning to measure how well each word describes the feeling.
+    var honesty_score = function(heart_level, word) {
+        return literal_meaning({word: word, hearts: heart_level})
+    }
+
+    // How much each word aligns with being nice (making Albert feel good).
+    // More positive words score higher for niceness.
+    var niceness_score = function(word) {
+        var niceness_values = {'terrible': 0.0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1.0}
+        return niceness_values[word]
+    }
+
+    // How much each word aligns with being mean (making Albert feel bad).
+    // More negative words score higher for meanness.
+    var meanness_score = function(word) {
+        return 1 - niceness_score(word)
+    }
+
+    // Softmax temperature controlling how deterministically Frank picks the best word for his dominant goal.
+    var temperature = 2.0
+
+    // Given Frank's feeling and goals, compute the distribution over what he says.
+    // Each active goal contributes its score for each word; inactive goals contribute nothing.
+    // A small baseline ensures no word has zero probability.
+    var frank_said_dist = function(heart_level, honest_flag, nice_flag, mean_flag) {
+        var scores = map(function(word) {
+            var s = 0.01
+            if (honest_flag) { s += honesty_score(heart_level, word) }
+            if (nice_flag)   { s += niceness_score(word) }
+            if (mean_flag)   { s += meanness_score(word) }
+            return s / temperature
+        }, words)
+        return softmax(scores, words)
+    }
+
+    // Prior over Frank's actual feeling: uniformly distributed across 1-5 hearts.
+    var frank_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Priors over Frank's communicative goals.
+    // Each goal is independently active or not, reflecting that multiple goals can matter simultaneously.
+    var frank_goal_honest = mem(function() { return flip(0.5) })
+    var frank_goal_nice   = mem(function() { return flip(0.5) })
+    var frank_goal_mean   = mem(function() { return flip(0.5) })
+
+    // CONDITIONS
+    // Frank actually felt that Albert's review deserved 2 out of 5 hearts.
+    condition(frank_hearts() == 2)
+    // "Your review was terrible," Frank said to Albert.
+    observe(frank_said_dist(frank_hearts(), frank_goal_honest(), frank_goal_nice(), frank_goal_mean()), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Frank said, how likely do you think it is that Frank's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Frank said, how likely do you think it is that Frank's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Frank said, how likely do you think it is that Frank's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: frank_goal_honest(),
+        query2: frank_goal_nice(),
+        query3: frank_goal_mean()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

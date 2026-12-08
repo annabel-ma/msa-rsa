@@ -1,0 +1,102 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpxjvs6yxa.wppl:113
+
+112|     // "Your presentation was okay," Victoria said to Jasmine.
+113|     observe(victoria_said(), "okay")
+     ----^
+114|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The five possible utterances about a presentation, from worst to best.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Victoria's true feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Absent other information, uniform over the five levels.
+    var victoria_felt_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Victoria's communicative goals: how much she prioritizes being honest, nice, or mean.
+    // Each person has varying degrees of these goals.
+    // We draw three independent uniform values and normalize them to sum to 1.
+    var goal_weights = mem(function() {
+        var g1 = uniformDraw(_.range(100)) + 1   // integer 1..100
+        var g2 = uniformDraw(_.range(100)) + 1
+        var g3 = uniformDraw(_.range(100)) + 1
+        var total = g1 + g2 + g3
+        return {honest: g1 / total, nice: g2 / total, mean: g3 / total}
+    })
+
+    // Returns the weight for a given goal ('honest', 'nice', or 'mean').
+    var victoria_goals = function(goal) {
+        return goal_weights()[goal]
+    }
+
+    // How Victoria chose what to say, given her true feeling and her goals.
+    // She blends an honesty component (how well each word literally matches her feeling)
+    // with goal-driven distortions: being nice shifts toward better words, being mean shifts toward worse words.
+    var victoria_said = function() {
+        var felt = victoria_felt_hearts()
+        var weights = goal_weights()
+        var honest_weight = weights.honest
+        var nice_weight = weights.nice
+        var mean_weight = weights.mean
+
+        // For each candidate utterance, compute a score that combines:
+        //   - Honesty: literal_meaning of the word for Victoria's true feeling
+        //   - Niceness: preferring words more positive than her true feeling
+        //   - Meanness: preferring words more negative than her true feeling
+        var scores = mapIndexed(function(i, utt) {
+            // How well this word literally describes Victoria's true feeling (0 to 1)
+            var honesty_score = literal_meaning({word: utt, hearts: felt})
+
+            // Position index of the word on the utterance scale (0=terrible, 4=amazing)
+            var word_pos = i
+            // Position index of the true feeling (0-indexed: 1 heart -> 0, 5 hearts -> 4)
+            var feeling_pos = felt - 1
+
+            // Nice component: preferring words that are more positive than the true feeling
+            var nice_score = Math.max(0, 1 - Math.abs(word_pos - feeling_pos) * 0.3) * (word_pos >= feeling_pos ? 1 : 0.1)
+
+            // Mean component: preferring words that are more negative than the true feeling
+            var mean_score = Math.max(0, 1 - Math.abs(word_pos - feeling_pos) * 0.3) * (word_pos <= feeling_pos ? 1 : 0.1)
+
+            // Weighted combination of all three goals; add small epsilon to avoid zero probs
+            return honest_weight * honesty_score + nice_weight * nice_score + mean_weight * mean_score + 0.001
+        }, utterances)
+
+        // Normalize scores into probabilities, ensuring they sum to 1
+        var total_score = sum(scores)
+        var probs = map(function(s) { return s / total_score }, scores)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Victoria wanted to be mean.
+    condition(victoria_goals('mean') > 0.5)
+    // "Your presentation was okay," Victoria said to Jasmine.
+    observe(victoria_said(), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's presentation?
+    return {
+        query1: victoria_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

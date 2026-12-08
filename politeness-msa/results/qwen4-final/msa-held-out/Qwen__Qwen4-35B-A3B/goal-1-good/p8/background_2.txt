@@ -1,0 +1,151 @@
+# score: 6.0
+<START_SCRATCHPAD>
+Tom baked cookies and asked Bill how they tasted. Bill had just tasted one, forming a genuine feeling about it on a 1-to-5 heart scale (1 = worst, 5 = best). Tom has no prior knowledge of what people think, so he is uncertain about both Bill's true feeling and Bill's communicative goal.
+
+Bill's true feeling (hearts) is drawn from some distribution over {1,2,3,4,5}. We condition that it equals 1.
+
+Bill has a communicative goal, which can be "honest," "nice," or "mean." Each goal is equally likely a priori. The goal influences how Bill maps his true feeling to an utterance.
+
+Given Bill's true feeling and his goal, Bill selects a word from {"terrible", "bad", "okay", "good", "amazing"} according to a strategy:
+- An honest speaker picks the word whose literal meaning best matches the true feeling via the `literal_meaning` function. The probability of choosing each word is proportional to how well that word describes the feeling (using `literal_meaning({word: w, hearts: h})`).
+- A nice speaker tries to make the hearer feel better than the truth warrants. They pick a word whose literal meaning is at least as positive as the true feeling, with probability weighted toward more positive words. Specifically, the probability of saying each word increases with how positive the word is relative to the true feeling — e.g., by using a softmax over the positivity of each word minus a cost for exaggeration, or equivalently weighting words that are more positive than warranted.
+- A mean speaker tries to make the hearer feel worse. They pick a word whose literal meaning is less positive than the truth warrants, with probability weighted toward more negative words.
+
+The listener (Tom) reasons pragmatically: given the utterance heard, he infers Bill's goal by considering which goals would have led Bill to produce that utterance given his true feeling. Since Tom knows Bill's true feeling is 1 heart (conditioned), Tom can reason about which goal makes saying "good" most plausible.
+
+We observe that Bill said "good." This is modeled as `observe(speaker_said(...), "good")`, where `speaker_said` returns a distribution over words given Bill's hearts and goal.
+
+Queries ask for the posterior probability of each goal ("honest," "nice," "mean") given the observation.
+
+Key dependencies:
+- Bill's hearts are conditioned to 1.
+- Bill's goal is drawn from a uniform prior over {honest, nice, mean}.
+- Given hearts and goal, Bill produces an utterance via a goal-dependent word-selection distribution.
+- We observe the utterance was "good."
+- The posterior over goals is the answer.
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- goalPrior
+- speaker_said
+  - depends on: heartsPrior, goalPrior, literal_meaning
+- bill_goal
+  - depends on: goalPrior, speaker_said
+</END_CONCEPT_TRACE>
+
+Now let me refine the description with more specific details about frequencies and probabilities:
+
+Bill's true feeling about the cookie is on a 1-to-5 heart scale. In this scenario, Bill's true feeling is conditioned to be 1 heart (the worst). 
+
+Bill's communicative goal is drawn uniformly from three options: honest, nice, or mean (each with probability 1/3).
+
+Given Bill's true feeling (hearts) and goal, Bill chooses a word from {"terrible", "bad", "okay", "good", "amazing"} as follows:
+
+For each candidate word w, compute its "fit" to the true feeling using `literal_meaning({word: w, hearts: h})`, which gives a value between 0 and 1 indicating how well word w describes a feeling of h hearts.
+
+- **Honest speaker**: Chooses word w with probability proportional to `literal_meaning({word: w, hearts: h})`. This means the speaker is most likely to say the word that best matches their true feeling, but may occasionally deviate due to imprecision in language.
+
+- **Nice speaker**: Chooses word w with probability proportional to `literal_meaning({word: w, hearts: h}) * (1 + alpha * max(0, literal_meaning({word: w, hearts: h}) - literal_meaning({word: 'okay', hearts: h})))` — actually, let me think about this differently. A nice speaker wants to uplift the hearer. They should preferentially choose words that are more positive than warranted. One natural approach: weight each word by `literal_meaning({word: w, hearts: h})` raised to some power, but shifted toward positive words. Alternatively, a simpler model: the nice speaker chooses each word with probability proportional to `literal_meaning({word: w, hearts: h})` plus a bonus for words that are more positive than the true feeling deserves. Let me use a concrete formulation: probability of word w ∝ literal_meaning({word: w, hearts: h}) * exp(beta * (positivity_of_w - average_positivity)), where beta > 0 favors positive words. But we need to keep it simple and grounded.
+
+Actually, let me reconsider. The simplest pragmatic model:
+
+- **Honest**: P(word=w | hearts=h, goal=honest) ∝ literal_meaning({word: w, hearts: h}). The speaker says what best matches their feeling.
+
+- **Nice**: P(word=w | hearts=h, goal=nice) ∝ literal_meaning({word: w, hearts: h}) * (1 + alpha * max(0, w_pos - h/5)) where w_pos is the positivity of word w on a 0-1 scale. Actually, this gets complicated. Let me think about what makes sense.
+
+A cleaner approach: define the "valence" of each word as its position on the scale: terrible=0, bad=1, okay=2, good=3, amazing=4 (out of 4). Then:
+
+- Honest: P(w) ∝ literal_meaning({word: w, hearts: h})
+- Nice: P(w) ∝ literal_meaning({word: w, hearts: h}) * exp(alpha * (valence(w) - valence(h)/5*4)) where alpha > 0 biases toward more positive words than warranted. But this double-counts. 
+
+Let me try yet another approach. Perhaps the cleanest way:
+
+Define a "bias" parameter for each goal:
+- Honest: no bias. P(w) ∝ literal_meaning({word: w, hearts: h}).
+- Nice: bias toward positive words. P(w) ∝ literal_meaning({word: w, hearts: h}) * exp(alpha * valence(w)) where valence maps terrible→0, bad→1, okay→2, good→3, amazing→4, and alpha is a positive constant (e.g., 1).
+- Mean: bias toward negative words. P(w) ∝ literal_meaning({word: w, hearts: h}) * exp(-alpha * valence(w)).
+
+Wait, but this doesn't quite capture the idea correctly either. The nice speaker already knows the feeling is bad (1 heart) and wants to say something nicer. So they should preferentially pick words like "good" or "amazing" even though those don't match the feeling well.
+
+Let me think about this more carefully using the `literal_meaning` function. If hearts=1, then:
+- literal_meaning({word:'terrible', hearts:1}) ≈ high (close to 1)
+- literal_meaning({word:'bad', hearts:1}) ≈ moderate-high
+- literal_meaning({word:'okay', hearts:1}) ≈ low-moderate
+- literal_meaning({word:'good', hearts:1}) ≈ low
+- literal_meaning({word:'amazing', hearts:1}) ≈ very low
+
+An honest speaker would mostly say "terrible" or "bad."
+A nice speaker would still somewhat follow the literal meanings but would boost the probability of more positive words. So maybe: P(w) ∝ literal_meaning({word: w, hearts: h})^gamma where gamma < 1 flattens the distribution, combined with a multiplicative boost for positive words. Or simply: P(w) ∝ (literal_meaning({word: w, hearts: h}) + epsilon) * exp(alpha * valence(w)).
+
+Actually, I think the cleanest formulation that captures the spirit is:
+
+For each goal, define a transformation of the "effective hearts" that the speaker acts as if they believe:
+- Honest: effective_hearts = actual hearts
+- Nice: effective_hearts = min(5, actual_hearts + shift) where shift > 0
+- Mean: effective_hearts = max(1, actual_hearts - shift) where shift > 0
+
+Then P(w) ∝ literal_meaning({word: w, hearts: effective_hearts}).
+
+But this might be too rigid. Let me instead use a mixture / noise model:
+
+P(w | hearts, goal) ∝ literal_meaning({word: w, hearts: h}) * goal_weight(w, goal, h)
+
+where goal_weight adjusts the probability based on whether the word aligns with the goal:
+- For honest: goal_weight = 1 for all words
+- For nice: goal_weight(w, nice, h) = exp(alpha * max(0, valence(w) - valence_from_hearts(h))) where valence_from_hearts maps hearts to a 0-4 scale (hearts 1→0, 2→1, 3→2, 4→3, 5→4). This boosts words that are more positive than the true feeling.
+- For mean: goal_weight(w, mean, h) = exp(alpha * max(0, valence_from_hearts(h) - valence(w))). This boosts words that are more negative than the true feeling.
+
+With alpha being a moderate constant like 1 or 2.
+
+Hmm, but this still might not work perfectly because when hearts=1, almost every word is more positive, so the nice speaker would get boosted on all non-terrible words equally... unless we use the difference in valence.
+
+Let me try: goal_weight(w, nice, h) = exp(alpha * (valence(w) - (h-1))) where valence maps terrible→0, bad→1, okay→2, good→3, amazing→4, and (h-1) maps hearts to 0-4. So for hearts=1, the target valence is 0. Then:
+- terrible: exp(alpha * (0-0)) = 1
+- bad: exp(alpha * (1-0)) = exp(alpha)
+- okay: exp(alpha * (2-0)) = exp(2*alpha)
+- good: exp(alpha * (3-0)) = exp(3*alpha)
+- amazing: exp(alpha * (4-0)) = exp(4*alpha)
+
+Combined with literal_meaning for hearts=1 (which decreases from terrible to amazing), the product would give us a distribution that balances truthfulness with niceness. With alpha around 1-2, this seems reasonable.
+
+For mean: goal_weight(w, mean, h) = exp(alpha * ((h-1) - valence(w)))
+For hearts=1:
+- terrible: exp(alpha * (0-0)) = 1
+- bad: exp(alpha * (0-1)) = exp(-alpha)
+- okay: exp(alpha * (0-2)) = exp(-2*alpha)
+- good: exp(alpha * (0-3)) = exp(-3*alpha)
+- amazing: exp(alpha * (0-4)) = exp(-4*alpha)
+
+This would heavily favor terrible for a mean speaker with hearts=1, which makes sense (they're already at the bottom, so being mean means emphasizing the negativity, but there's not much room to go lower).
+
+Actually wait — if someone already feels the cookie is terrible (1 heart), a mean person wouldn't have much room to be meaner. They'd just confirm it's terrible. A nice person would try to say something positive despite their true feelings. This seems right.
+
+Let me set alpha = 1 for simplicity.
+
+So the final model for speaker_said:
+
+Given hearts h and goal g:
+- Compute valence for each word: terrible=0, bad=1, okay=2, good=3, amazing=4
+- Compute base_fit(w) = literal_meaning({word: w, hearts: h})
+- Compute goal_factor(w):
+  - honest: 1
+  - nice: exp(alpha * (valence(w) - (h-1)))  
+  - mean: exp(alpha * ((h-1) - valence(w)))
+- P(w) ∝ base_fit(w) * goal_factor(w)
+
+Where alpha is a constant (e.g., 1).
+
+We observe that Bill said "good." The queries ask for P(goal | said="good", hearts=1).
+
+Since hearts is conditioned to 1, and we observe the utterance, we can compute the posterior over goals using Bayes' rule within the model.
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- goalPrior  
+- wordValence
+- speaker_said
+  - depends on: heartsPrior, goalPrior, wordValence, literal_meaning
+- bill_goal
+  - depends on: goalPrior, speaker_said
+</END_CONCEPT_TRACE>
+<END_SCRATCHPAD>

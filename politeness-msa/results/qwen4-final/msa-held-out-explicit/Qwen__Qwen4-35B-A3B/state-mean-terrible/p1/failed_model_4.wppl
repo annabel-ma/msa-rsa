@@ -1,0 +1,99 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpjzfmtc8b.wppl:56
+
+55|   // Use three independent gamma(1,1) draws normalized to sum to 1 (Dirichlet(1,1,1))
+56|   var g1 = gamma({a: 1, b: 1})
+    -----------^
+57|   var g2 = gamma({a: 1, b: 1})
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA model extended with multiple communicative goals (honesty, niceness, meanness)
+
+// Helper: the five possible utterances and their corresponding heart levels
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var heart_levels = [1, 2, 3, 4, 5]
+
+// Prior over Jenny's actual feeling about the presentation (1 to 5 hearts)
+var feelingPrior = function() {
+  return uniformDraw(heart_levels)
+}
+
+// Prior over goal strengths for a given speaker. Each goal is drawn from a Dirichlet distribution.
+// We use three independent gamma draws normalized to sum to 1 (Dirichlet(1,1,1)).
+var goalPrior = function({speaker}) {
+  // Use three independent gamma(1,1) draws normalized to sum to 1 (Dirichlet(1,1,1))
+  var g1 = gamma({a: 1, b: 1})
+  var g2 = gamma({a: 1, b: 1})
+  var g3 = gamma({a: 1, b: 1})
+  var total = g1 + g2 + g3
+  return {honesty: g1 / total, niceness: g2 / total, meanness: g3 / total}
+}
+
+// Check if a speaker wanted to be mean (meanness goal is dominant)
+var wanted_to_be_mean = function(speaker) {
+  var goals = goalPrior({speaker: speaker})
+  return goals.meanness > goals.honesty && goals.meanness > goals.niceness
+}
+
+// The speaker model: how Jenny chooses what to say given her true feeling and goals.
+// She picks an utterance weighted by how well it matches her honest feeling,
+// adjusted by her goals (nice pushes toward positive words, mean pushes toward negative words).
+var speaker_said = function({speaker, words}) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = feelingPrior()
+    var goals = goalPrior({speaker: speaker})
+
+    // Score each utterance based on goals
+    // literal_meaning returns how well a word describes a feeling (0 to 1)
+    var scores = map(function(utt) {
+      var honest_score = literal_meaning({word: utt, hearts: hearts})
+      // Niceness goal: prefer positive words regardless of truth
+      var nice_score = literal_meaning({word: utt, hearts: 5})
+      // Meanness goal: prefer negative words regardless of truth
+      var mean_score = literal_meaning({word: utt, hearts: 1})
+      // Combine: weighted sum of honest, nice, and mean scores
+      var combined = goals.honesty * honest_score + 
+                     goals.niceness * nice_score + 
+                     goals.meanness * mean_score
+      return combined
+    }, utterances)
+
+    // Convert scores to probabilities via normalization
+    var total = sum(scores)
+    var probs = map(function(s) { return s / total }, scores)
+
+    var chosen = categorical({vs: utterances, ps: probs})
+    condition(chosen == words)
+    return hearts
+  }})
+}
+
+var model = function() {
+  var hearts = feelingPrior()
+  var goals = goalPrior({speaker: 'jenny'})
+
+  // CONDITIONS
+  // Jenny wanted to be mean.
+  condition(goals.meanness > goals.honesty && goals.meanness > goals.niceness)
+  // "Your presentation was terrible," Jenny said to Karen.
+  observe(speaker_said({speaker: 'jenny', words: 'terrible'}), 'terrible')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jenny actually felt about Karen's presentation?
+  return {
+    query1: hearts
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

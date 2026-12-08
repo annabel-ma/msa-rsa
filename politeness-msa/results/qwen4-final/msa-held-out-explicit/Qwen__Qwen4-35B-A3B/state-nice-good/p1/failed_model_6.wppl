@@ -1,0 +1,123 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpoxcndel3.wppl:121
+
+120|     // Return a proper WebPPL distribution via categorical (positional form returns a dist object)
+121|     return categorical(words, exp_utilities)
+     -----------^
+122|   }
+*/
+<START_WEBPPL_MODEL>
+// Model: Pragmatic communication about a book review
+// Kevin read Jake's review, formed a true feeling (1-5 hearts), and chose a word
+// balancing honesty, niceness, and meanness goals.
+
+var model = function() {
+  // The set of possible words Kevin could use to describe the review
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Kevin's true feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior: uniform over the five levels since we have no prior information.
+  var kevin_true_feeling = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights for Kevin: how much he cares about being honest, nice, and mean.
+  // These vary by person and situation. Each goal weight is drawn independently from Beta(1,2),
+  // giving a distribution skewed toward lower values but allowing any combination.
+  var goal_weights = mem(function({person}) {
+    var honest_weight = beta({a: 1, b: 2})
+    var nice_weight = beta({a: 1, b: 2})
+    var mean_weight = beta({a: 1, b: 2})
+    return {honest: honest_weight, nice: nice_weight, mean: mean_weight}
+  })
+
+  // Whether Kevin wanted to be nice: his niceness weight is the highest among all goals.
+  var wanted_to_be_nice = function(person) {
+    var weights = goal_weights({person: person})
+    return weights.nice >= weights.honest && weights.nice >= weights.mean
+  }
+
+  // The valence of each word: how positive it makes the listener feel (0 = very negative, 1 = very positive).
+  // Based on the literal meaning mapping between words and heart levels.
+  var word_valence = function(word) {
+    var word_heart_map = {
+      'terrible': 1,
+      'bad': 2,
+      'okay': 3,
+      'good': 4,
+      'amazing': 5
+    }
+    return (word_heart_map[word] - 1) / 4  // maps 1->0, 2->0.25, 3->0.5, 4->0.75, 5->1.0
+  }
+
+  // Speaker utility for saying a given word, given true feeling and goal weights.
+  // Balances three goals:
+  //   - Honesty: word should match the true feeling (literal_meaning gives fit)
+  //   - Niceness: word should make the listener feel good (high valence)
+  //   - Meanness: word should make the listener feel bad (low valence)
+  var speaker_utility = function({speaker, word}) {
+    var true_hearts = kevin_true_feeling({person: speaker})
+    var weights = goal_weights({person: speaker})
+    var valence = word_valence(word)
+
+    // How well the word literally describes the true feeling (0 to 1)
+    var honesty_score = literal_meaning({word: word, hearts: true_hearts})
+
+    // Niceness score: higher when the word is more positive
+    var niceness_score = valence
+
+    // Meanness score: higher when the word is more negative
+    var meanness_score = 1 - valence
+
+    // Weighted combination of goal satisfactions
+    return weights.honest * honesty_score +
+           weights.nice * niceness_score +
+           weights.mean * meanness_score
+  }
+
+  // What Kevin said to Jake: chosen pragmatically based on utility of each word.
+  // Uses a softmax-style selection with temperature parameter.
+  var what_kevin_said = function({speaker, listener}) {
+    var utilities = map(function(w) {
+      return speaker_utility({speaker: speaker, word: w})
+    }, words)
+
+    // Softmax selection: exponentiate utilities relative to max and normalize
+    var max_util = max(function(w) { return speaker_utility({speaker: speaker, word: w}) }, words)
+    var exp_utilities = map(function(u) { return Math.exp(5 * (u - max_util)) }, utilities)
+
+    // Return a proper WebPPL distribution via categorical (positional form returns a dist object)
+    return categorical(words, exp_utilities)
+  }
+
+  // Query: Kevin's actual feeling about the review (1-5 hearts)
+  var kevin_felt_about_review = function({person}) {
+    return kevin_true_feeling({person: person})
+  }
+
+  // CONDITIONS
+  // Kevin wanted to be nice.
+  condition(wanted_to_be_nice('kevin'))
+  // "Your review was good," Kevin said to Jake.
+  observe(what_kevin_said({speaker: 'kevin', listener: 'jake'}), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's review?
+  return {
+    query1: kevin_felt_about_review({person: 'kevin'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

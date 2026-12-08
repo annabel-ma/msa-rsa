@@ -1,0 +1,106 @@
+# score: 3.0
+<START_SCRATCHPAD>
+In this scenario, Barbara heard Stephanie's cello solo and is being asked by Stephanie how it was. Barbara has a genuine internal evaluation of the solo on a hearts scale (1-5). We are told her true feeling is 2 hearts (bad). However, she said "amazing" — which is much more positive than she actually felt.
+
+Barbara has a goal that influences what she says. Her possible goals are:
+- **Honest**: She says something that accurately reflects her true feeling. The probability of each utterance depends on how well it matches her true hearts rating via literal_meaning.
+- **Nice**: She wants to make Stephanie feel good, so she tends to exaggerate upward from her true feeling. She picks words that are more positive than warranted.
+- **Mean**: She wants to be cruel or sarcastic, perhaps saying something deliberately misleading in a negative way, though in this context saying "amazing" when she felt 2 hearts doesn't obviously fit "mean" unless we consider sarcasm.
+
+The causal structure:
+1. Barbara's true hearts rating for the solo is drawn (here conditioned to 2).
+2. Barbara's goal is drawn from some prior distribution over {honest, nice, mean}.
+3. Given her goal and her true hearts rating, Barbara chooses what to say. An honest speaker uses literal_meaning to map her hearts to utterances. A nice speaker shifts upward (picks more positive words). A mean speaker might shift downward or use sarcasm.
+
+Since Barbara said "amazing" but truly felt 2 hearts, this strongly suggests she was NOT being honest. It could suggest she was being nice (exaggerating positively to spare Stephanie's feelings) or possibly mean (being sarcastic). The model should reason about which goal best explains this discrepancy.
+
+Key concepts:
+- barbara_hearts: Barbara's true feeling about the solo (1-5 hearts scale), conditioned to 2.
+- barbara_goal: Barbara's communicative goal (honest, nice, mean), drawn from a prior.
+- barbara_said_to_stephanie: What Barbara actually said, determined by her goal and hearts.
+
+For the speaker model:
+- If goal is "honest": utterance probabilities proportional to literal_meaning({word: w, hearts: barbara_hearts}).
+- If goal is "nice": Barbara inflates her assessment, so utterance probabilities are based on a shifted-up hearts value (e.g., 5 hearts or heavily weighted toward positive words).
+- If goal is "mean": Barbara might be sarcastic, saying the opposite of what she means, or deliberately harsh. Saying "amazing" when she feels bad could be sarcastic meanness.
+
+The prior over goals should reflect base rates — most people are somewhat honest or nice in social situations, less commonly openly mean.
+
+Dependencies:
+- barbara_hearts is independent (conditioned externally).
+- barbara_goal depends on nothing (drawn from prior).
+- barbara_said_to_stephanie depends on barbara_goal and barbara_hearts.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- barbara_hearts
+- barbara_goal
+  - depends on: (prior only)
+- barbara_said_to_stephanie
+  - depends on: barbara_goal, barbara_hearts
+</START_CONCEPT_TRACE>
+
+Now I'll write the WebPPL code:
+
+```javascript
+var model = function() {
+    // Barbara's true feeling about the solo (conditioned to 2 hearts)
+    var barbara_hearts = function(solo) {
+        return mem('barbara_hearts')
+    };
+    mem('barbara_hearts')(undefined);
+    
+    // Barbara's goal: honest, nice, or mean
+    var barbara_goal = function() {
+        return mem('barbara_goal');
+    };
+    mem('barbara_goal')(categorical([0.4, 0.4, 0.2], ['honest', 'nice', 'mean']));
+    
+    // What Barbara says given her goal and true hearts
+    var barbara_said_to_stephanie = function() {
+        var hearts = barbara_hearts();
+        var goal = barbara_goal();
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+        
+        if (goal === 'honest') {
+            // Utterance probabilities proportional to literal meaning match
+            var probs = map(function(w) {
+                return literal_meaning({word: w, hearts: hearts}) + 0.01;
+            }, words);
+            var total = sum(probs);
+            return categorical(map(function(p) { return p / total; }, probs), words);
+        } else if (goal === 'nice') {
+            // Nice speaker inflates: uses hearts+3 as effective hearts (shifts up)
+            var inflated_hearts = Math.min(hearts + 3, 5);
+            var probs = map(function(w) {
+                return literal_meaning({word: w, hearts: inflated_hearts}) + 0.01;
+            }, words);
+            var total = sum(probs);
+            return categorical(map(function(p) { return p / total; }, probs), words);
+        } else {
+            // Mean/sarcastic speaker says the opposite of what they feel
+            // Inverts: 1->5, 2->4, 3->3, 4->2, 5->1
+            var sarcastic_hearts = 6 - hearts;
+            var probs = map(function(w) {
+                return literal_meaning({word: w, hearts: sarcastic_hearts}) + 0.01;
+            }, words);
+            var total = sum(probs);
+            return categorical(map(function(p) { return p / total; }, probs), words);
+        }
+    };
+    
+    // CONDITIONS
+    condition(barbara_hearts('stephanie_solo') == 2);
+    observe(barbara_said_to_stephanie(), "amazing");
+    
+    // QUERIES
+    var q1 = barbara_goal() == "honest";
+    var q2 = barbara_goal() == "nice";
+    var q3 = barbara_goal() == "mean";
+    
+    return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

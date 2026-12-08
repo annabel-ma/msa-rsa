@@ -1,0 +1,189 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, Kyle attended James's piano recital and formed a genuine emotional evaluation of the performance. Kyle's actual feeling is represented as a continuous or discrete value on a 1-to-5 heart scale, where 1 heart means terrible and 5 hearts means amazing. This feeling is drawn from some prior distribution over how people typically rate performances, but in this case we condition it to be exactly 5 hearts.
+
+Kyle then needs to communicate this feeling to James by choosing one of five possible words: "terrible", "bad", "okay", "good", or "amazing". The word choice depends on two things: (1) how Kyle actually felt (the hearts), and (2) what communicative goals motivated Kyle.
+
+Kyle's communicative goal is drawn from a categorical distribution over three options: honest, nice, or mean. Each person has different propensities toward these goals. The goal represents which motivation was dominant when choosing words.
+
+Given the hearts and the goal, Kyle chooses a word according to a pragmatic model. The literal meaning of each word maps to a certain number of hearts (e.g., "terrible" maps to ~1 heart, "amazing" maps to ~5 hearts). An honest speaker would choose the word whose literal meaning best matches their actual feeling. A nice speaker would choose a word that is more positive than they truly feel, making the listener feel good. A mean speaker would choose a word that is more negative than they truly feel, making the listener feel bad.
+
+The probability of choosing each word depends on how well the word's heart-rating aligns with the desired output given the goal. For an honest speaker, the probability of saying a word is proportional to how closely its heart-value matches the true hearts. For a nice speaker, the probability shifts toward words with higher heart-values than the truth. For a mean speaker, the probability shifts toward words with lower heart-values than the truth.
+
+We observe that Kyle said "amazing" and that Kyle's hearts were 5. We want to infer which goal (honest, nice, or mean) was most likely given this evidence. Since Kyle truly felt 5 hearts and said "amazing" (which also maps to 5 hearts), all three goals are somewhat consistent, but honest is most naturally expected because the word perfectly matches the feeling. However, a nice person might also say "amazing" about something they felt was 5 hearts (it's already max, so niceness doesn't change much), while a mean person would be less likely to say "amazing" about something they rated highly.
+
+Key variables:
+- kyles_hearts: Kyle's actual feeling (1-5 scale), conditioned to 5
+- kyles_goal: Kyle's communicative goal (honest/nice/mean), drawn from a prior
+- kyles_speech: the word Kyle says, chosen based on hearts and goal
+
+The speech function takes the hearts and goal and returns a distribution over the five words, where the probability of each word depends on how well the word's literal heart-matching aligns with what the goal would produce.
+
+For the queries, we compute the posterior probability of each goal given the observed speech and hearts.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- kyles_hearts
+- kyles_goal
+- wordMeanings
+- kyles_speech
+  - depends on: kyles_hearts, kyles_goal, wordMeanings
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: map words to their literal heart values
+var wordMeanings = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+// Kyle's actual feeling (conditioned externally)
+var kyles_hearts = mem(function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+});
+
+// Kyle's communicative goal
+var kyles_goal = mem(function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+});
+
+// Kyle's speech given hearts and goal
+var kyles_speech = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heartValues = map(function(w) { return wordMeanings[w]; }, words);
+  
+  // Compute log-probability for each word based on goal
+  var logProbs = mapIndexed(function(i, w) {
+    var hv = heartValues[i];
+    if (goal === 'honest') {
+      // Honest: probability peaks when word matches true feeling
+      var diff = Math.abs(hv - hearts);
+      return -diff * diff;
+    } else if (goal === 'nice') {
+      // Nice: shift toward positive words (higher hearts)
+      var diff = hv - hearts;
+      // Prefer words that are at least as good as the truth, penalize being too far above
+      if (hv >= hearts) {
+        return -(hv - hearts) * 0.5;
+      } else {
+        return -(hearts - hv) * 2;
+      }
+    } else { // mean
+      // Mean: shift toward negative words (lower hearts)
+      var diff = hearts - hv;
+      // Prefer words that are worse than the truth, penalize being too far below
+      if (hv <= hearts) {
+        return -(hearts - hv) * 0.5;
+      } else {
+        return -(hv - hearts) * 2;
+      }
+    }
+  }, words);
+  
+  // Convert to probabilities via softmax
+  var maxLog = max(function(x) { return x; }, logProbs);
+  var exps = map(function(lp) { return Math.exp(lp - maxLog); }, logProbs);
+  var total = sum(exps);
+  var probs = map(function(e) { return e / total; }, exps);
+  
+  return categorical(probs, words);
+};
+
+var model = function() {
+  var hearts = kyles_hearts();
+  var goal = kyles_goal();
+  var speech = Infer({method: 'enumerate', model: function() {
+    return kyles_speech(hearts, goal);
+  }});
+  return {hearts: hearts, goal: goal, speech: speech};
+};
+
+// CONDITIONS
+// Kyle actually felt that James's recital performance deserved 5 out of 5 hearts.
+condition(model().hearts == 5);
+// "Your recital performance was amazing," Kyle said to James.
+observe(Infer({method: 'enumerate', model: model}).score ? undefined : undefined, 'amazing');
+```
+
+Hmm, let me restructure this properly following the patterns from the examples:
+
+```webppl
+// Helper: map words to their literal heart values
+var wordMeanings = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+// Kyle's actual feeling (1-5 hearts)
+var kyles_hearts = mem(function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+});
+
+// Kyle's communicative goal
+var kyles_goal = mem(function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+});
+
+// Distribution over what Kyle could say given hearts and goal
+var kyles_speech_dist = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heartValues = map(function(w) { return wordMeanings[w]; }, words);
+  
+  var logProbs = mapIndexed(function(i, w) {
+    var hv = heartValues[i];
+    if (goal === 'honest') {
+      var diff = Math.abs(hv - hearts);
+      return -diff * diff;
+    } else if (goal === 'nice') {
+      if (hv >= hearts) {
+        return -(hv - hearts) * 0.5;
+      } else {
+        return -(hearts - hv) * 2;
+      }
+    } else {
+      if (hv <= hearts) {
+        return -(hearts - hv) * 0.5;
+      } else {
+        return -(hv - hearts) * 2;
+      }
+    }
+  }, words);
+  
+  var maxLog = max(function(x) { return x; }, logProbs);
+  var exps = map(function(lp) { return Math.exp(lp - maxLog); }, logProbs);
+  var total = sum(exps);
+  var probs = map(function(e) { return e / total; }, exps);
+  
+  return categorical(probs, words);
+};
+
+var model = function() {
+  var hearts = kyles_hearts();
+  var goal = kyles_goal();
+  var speech = kyles_speech_dist(hearts, goal);
+  return {hearts: hearts, goal: goal, speech: speech};
+};
+
+// CONDITIONS
+// Kyle actually felt that James's recital performance deserved 5 out of 5 hearts.
+condition(kyles_hearts() == 5);
+// "Your recital performance was amazing," Kyle said to James.
+observe(kyles_speech_dist(kyles_hearts(), kyles_goal()), 'amazing');
+
+// QUERIES
+// Query 1: likelihood Kyle's goal was to be honest
+kyles_goal() == 'honest';
+// Query 2: likelihood Kyle's goal was to be nice
+kyles_goal() == 'nice';
+// Query 3: likelihood Kyle's goal was to be mean
+kyles_goal() == 'mean';
+```
+<END_SCRATCHPAD>

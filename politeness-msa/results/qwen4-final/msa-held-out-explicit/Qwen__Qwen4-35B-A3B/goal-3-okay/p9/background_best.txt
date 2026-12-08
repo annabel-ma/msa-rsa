@@ -1,0 +1,185 @@
+<START_SCRATCHPAD>
+In this scenario, a speaker (Hailey) is giving feedback to the creator of a presentation (Mika). The core of the model revolves around the tension between different communicative goals: honesty, niceness, and meanness.
+
+1.  **Internal State**: Hailey has an internal assessment of the presentation, represented as "hearts" on a scale from 1 (terrible) to 5 (amazing). In this specific instance, we know she felt it deserved 3 hearts.
+2.  **Goals**: Hailey possesses a set of competing goals that influence her choice of words. These are modeled as relative weights or priorities for three categories: 'honest' (truthful), 'nice' (supportive), and 'mean' (critical/harsh). These weights vary by person and situation.
+3.  **Utterance Selection**: Hailey chooses a word ('terrible', 'bad', 'okay', 'good', 'amazing') based on her internal state (hearts) and her active goals.
+    *   If 'honest' dominates, she selects the word that best matches her actual hearts rating using the `literal_meaning` function.
+    *   If 'nice' dominates, she selects a word that shifts the perception of quality upwards (more positive than the reality).
+    *   If 'mean' dominates, she selects a word that shifts the perception downwards.
+4.  **Inference**: Mika (and the observer) hears the word "okay". We must infer which goal was likely driving Hailey. Since "okay" corresponds roughly to 3 hearts, but could also be a "nice" response to a lower rating or a "mean" response to a higher rating, the model must calculate the probability of each goal given the observed utterance and the known internal state.
+
+**Concept Trace Structure**:
+- `hearts`: The ground truth sentiment (1-5).
+- `goal_weights`: The distribution over goals (honest, nice, mean).
+- `utterance_options`: The list of possible words.
+- `speaker`: A function that takes hearts and goal weights and returns a distribution over words. This function encapsulates the logic of how goals translate hearts into words.
+- `said`: The observable output of the speaker function.
+
+<START_CONCEPT_TRACE>
+- hearts
+- goal_weights
+- utterance_options
+- speaker
+  - depends on: hearts, goal_weights, utterance_options, literal_meaning
+- said
+  - depends on: speaker
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+// Helper to define the available words and their "ideal" heart values for mapping purposes
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var word_hearts_map = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+// Define the goals available to the speaker
+var goals = ['honest', 'nice', 'mean'];
+
+// The Speaker Model
+// Determines the probability of saying each word given the true feeling (hearts) 
+// and the relative importance of each goal (weights).
+var speaker = function(hearts, weights) {
+  
+  // Calculate the likelihood of each word under each specific goal strategy.
+  // We use a softmax-like approach where the utility determines the probability.
+  
+  var log_probs = map(function(word) {
+    
+    // 1. Utility for Honesty: How well does this word match the true hearts?
+    // literal_meaning returns 0-1. We treat this as the probability/logit contribution.
+    var honest_utility = literal_meaning({word: word, hearts: hearts});
+    
+    // 2. Utility for Niceness: We want to say something better than the truth.
+    // We boost words that have a higher heart value than the current feeling.
+    // The magnitude of the boost depends on how much "better" it is.
+    var diff_nice = word_hearts_map[word] - hearts;
+    // Use a sigmoid-like or exponential scaling. Here simple linear shift in log space.
+    // If diff > 0, utility increases. If diff < 0, utility decreases.
+    var nice_utility = (diff_nice * 0.5) + 2.0; // Base offset to keep probs non-zero-ish
+    
+    // 3. Utility for Meanness: We want to say something worse than the truth.
+    var diff_mean = hearts - word_hearts_map[word];
+    var mean_utility = (diff_mean * 0.5) + 2.0;
+
+    // Combine utilities based on the weights (which sum to 1 conceptually, acting as mixture proportions)
+    // We treat the weights as mixing coefficients for the log-probabilities (or similar).
+    // Alternatively, simpler: P(word) = w_honest * P(word|honest) + w_nice * P(word|nice) ...
+    
+    // Let's use the mixture approach for clarity and robustness in WebPPL:
+    // P(word | goal) needs to be a valid distribution.
+    
+    var p_honest = Math.exp(honest_utility * 4.0); // Scale factor to sharpen the honest distribution
+    var p_nice = Math.exp(nice_utility * 1.0);     // Flatter distribution for nice
+    var p_mean = Math.exp(mean_utility * 1.0);     // Flatter distribution for mean
+    
+    return {
+      'honest': p_honest,
+      'nice': p_nice,
+      'mean': p_mean
+    };
+    
+  }, words);
+  
+  // Normalize probabilities for each goal to ensure they sum to 1 over words
+  var normalize = function(obj) {
+    var sum = sum(map(function(x){return x}, _.values(obj)));
+    var res = {};
+    _.each(obj, function(val, key) { res[key] = val / sum; });
+    return res;
+  };
+  
+  var normalized_dists = map(function(d) { return normalize(d); }, log_probs);
+  
+  // Extract just the values for the final mixture calculation
+  // Map back to structure: { word: {honest: p, nice: p, mean: p} }
+  var word_goal_probs = {};
+  mapIndexed(function(i, w) {
+    word_goal_probs[w] = normalized_dists[i];
+  }, words);
+  
+  // Final Probability of Word = Sum over Goals ( P(Goal) * P(Word | Goal) )
+  // Note: 'weights' here is an object {honest: w1, nice: w2, mean: w3} summing to 1.
+  
+  return categorical(words, map(function(w) {
+    return weights['honest'] * word_goal_probs[w]['honest'] + 
+           weights['nice'] * word_goal_probs[w]['nice'] + 
+           weights['mean'] * word_goal_probs[w]['mean'];
+  }, words));
+};
+
+var model = function() {
+  
+  // 1. Sample the speaker's goals (prior over motivations)
+  // Dirichlet(1,1,1) gives a uniform distribution over the simplex of weights
+  var weights = dirichlet([1, 1, 1], goals);
+  
+  // 2. Condition on the known internal state
+  // "Hailey actually felt that Mika's presentation deserved 3 out of 5 hearts."
+  var hailey_hearts = mem(function() { return 3; }); 
+  
+  // 3. Determine what she said based on the model
+  // "Your presentation was okay," Hailey said to Mika.
+  observe(speaker(hailey_hearts, weights), "okay");
+  
+  return {
+    weights: weights
+  };
+};
+
+var inference = Infer({method: 'importance', samples: 1000}, model);
+
+// QUERIES
+
+// Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest?
+// We need the marginal probability that 'honest' was the dominant goal or had high weight.
+// Usually, in these problems, we look at the posterior distribution of the weights.
+// However, the query asks "how likely... goal was to be honest". 
+// This implies we might be treating 'goal' as a discrete choice, or looking at the weight.
+// Given the phrasing "goal was to be...", it often implies a discrete selection in simpler models,
+// but our model uses continuous weights. 
+// To answer "likelihood goal was honest", we can check the probability that the 'honest' weight 
+// was the highest among the three, OR simply report the expected weight if appropriate.
+// BUT, looking at the provided solution format in similar tasks, it often expects a discrete inference.
+// Let's refine the model to use a discrete goal choice if that's preferred, 
+// OR interpret the question as "What is the probability mass associated with the honest component?"
+// 
+// Actually, the prompt asks: "how likely do you think it is that Hailey's goal was to be honest?"
+// If we assume the "goal" is a single discrete driver (categorical), the model changes slightly:
+/*
+var model_discrete = function() {
+  var goal = categorical(['honest', 'nice', 'mean']); // Uniform prior
+  // ... logic inside speaker depends heavily on 'goal' ...
+}
+*/
+// However, the background says "How much each of these goals matters differs... so what someone says depends both on how they actually felt and on which goals mattered to them."
+// This supports the continuous weight (mixture) model. 
+// To answer the query with the continuous model: We can compute the probability that `honest` was the *most important* goal.
+
+var prob_honest_dominant = expectation(inference, function(sample) {
+  return sample.weights.honest > sample.weights.nice && sample.weights.honest > sample.weights.mean ? 1 : 0;
+});
+
+var prob_nice_dominant = expectation(inference, function(sample) {
+  return sample.weights.nice > sample.weights.honest && sample.weights.nice > sample.weights.mean ? 1 : 0;
+});
+
+var prob_mean_dominant = expectation(inference, function(sample) {
+  return sample.weights.mean > sample.weights.honest && sample.weights.mean > sample.weights.nice ? 1 : 0;
+});
+
+print("Query 1 (Honest Dominant): " + prob_honest_dominant);
+print("Query 2 (Nice Dominant): " + prob_nice_dominant);
+print("Query 3 (Mean Dominant): " + prob_mean_dominant);
+
+// Alternative Interpretation: 
+// If the user wants the average weight assigned to honesty:
+var avg_honest_weight = mean(map(function(s) { return s.weights.honest; }, inference.samples()));
+print("Average Honest Weight: " + avg_honest_weight);
+```
+<END_SCRATCHPAD>

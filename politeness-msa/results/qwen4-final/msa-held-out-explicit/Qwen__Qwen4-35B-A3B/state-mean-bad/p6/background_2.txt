@@ -1,0 +1,181 @@
+# score: 4.0
+<START_SCRATCHPAD>
+In this scenario, Kevin baked cookies and asked Jake for feedback. We need to model the relationship between what Jake actually felt (internal state) and what he chose to communicate (external utterance), taking into account his specific motivational goals.
+
+**1. Internal State (Hearts Felt):**
+First, we model Jake's actual feeling about the cookie. Since Kevin "had no idea" how people thought and there is no prior information suggesting the cookie was particularly good or bad, we assume a uniform distribution over the 5-heart scale (1 to 5). This represents the ground truth of Jake's experience before social filtering.
+
+**2. Motivational Goals:**
+The prompt states that communication depends on balancing honesty, niceness, and meanness. These are latent variables (goals) that vary by person and situation. We model three distinct goal weights: `honesty_goal`, `niceness_goal`, and `meanness_goal`. Since the prompt emphasizes individual differences, we treat these as independent random variables drawn from a standard normal distribution (mean 0, variance 1) for each person/situation.
+
+**3. Utterance Selection (Pragmatic Speaker):**
+Jake chooses a word (`terrible`, `bad`, `okay`, `good`, `amazing`) based on his internal state and his goals. This is modeled as a probabilistic choice where the probability of saying a specific word is determined by a utility function (softmax). The utility of a word is the weighted sum of how well it matches three criteria:
+*   **Honesty:** How accurately the word describes the actual hearts felt. We use the provided helper `literal_meaning` for this.
+*   **Niceness:** How much the word makes the listener feel good. We approximate this using the inverse of the literal meaning (i.e., a word that is "bad" literally is not "nice").
+*   **Meanness:** How much the word makes the listener feel bad. We approximate this as the direct literal meaning (i.e., a word that is "bad" literally is "mean").
+
+The formula for the score of saying word $W$ given hearts $H$ is:
+$$Score(W, H) = (w_{honest} \times LiteralMeaning(W, H)) + (w_{nice} \times (1 - LiteralMeaning(W, H))) + (w_{mean} \times LiteralMeaning(W, H))$$
+We exponentiate this score to get the probability of choosing that word.
+
+**4. Conditions and Inference:**
+*   **"Jake wanted to be mean":** This is evidence about the latent variable `meanness_goal`. We condition on `jake_meanness > 0` (assuming higher values indicate stronger desire to be mean).
+*   **"Your cookie was bad," Jake said:** This is evidence about the observable output. We observe that the chosen word was "bad".
+*   **Query:** We want to find the distribution of `hearts_felt` conditioned on these observations. This effectively asks: "Given that Jake acted meanly and said 'bad', how bad was the cookie likely to be?" (Likely worse than if he had just said 'bad' without the meanness context, or perhaps confirming it was actually bad).
+
+<START_CONCEPT_TRACE>
+- literal_meaning
+- sample_hearts_felt
+- sample_honesty_goal
+- sample_niceness_goal
+- sample_meanness_goal
+- calculate_utterance_score
+- jake_said_to_kevin
+- wanted_to_be_mean
+- hearts_felt_about_cookie
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```javascript
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){ 
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+};
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper to simulate the softmax selection process
+var sample_categorical_from_scores = function(scores) {
+    var max_score = max(function(x){return x}, scores);
+    // Subtract max for numerical stability
+    var exp_scores = map(function(s){ return Math.exp(s - max_score) }, scores);
+    var total = sum(exp_scores);
+    var probs = map(function(s){ return s / total }, exp_scores);
+    return categorical(probs, range(scores.length));
+}
+
+// CONDITIONS
+// "Jake wanted to be mean."
+// We model the desire to be mean as a latent variable. 
+// Conditioning on > 0 implies a positive drive towards meanness.
+var wanted_to_be_mean = function(person) {
+    var meanness_goal = mem(function() { return Normal({mu: 0, sigma: 1}) });
+    return meanness_goal(person) > 0;
+};
+
+// "Your cookie was bad," Jake said to Kevin.
+// We model the speaker's choice of words based on feelings and goals.
+var jake_said_to_kevin = function() {
+    return Infer({
+        method: 'enumerate',
+        model: function() {
+            // 1. Determine internal state (Hearts 1 to 5)
+            // Uniform prior as per scratchpad description
+            var hearts = sample_hearts_felt('jake');
+            
+            // 2. Determine other goals (Honesty, Niceness)
+            var honesty = sample_honesty_goal('jake');
+            var niceness = sample_niceness_goal('jake');
+            var meanness = sample_meanness_goal('jake'); // Used in scoring
+            
+            // 3. Select word based on utility
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+            var heart_levels = [1, 2, 3, 4, 5];
+            
+            // Calculate scores for each possible word
+            var scores = mapIndexed(function(i, w) {
+                return calculate_utterance_score(w, hearts, honesty, niceness, meanness);
+            }, words);
+            
+            // Sample the index of the chosen word
+            var chosen_index = sample_categorical_from_scores(scores);
+            return words[chosen_index];
+        }
+    });
+};
+
+// QUERIES
+// Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's cookie?
+var hearts_felt_about_cookie = function(params) {
+    return Infer({
+        method: 'rejection',
+        model: function() {
+            // Reconstruct the full generative process to infer the latent state
+            var hearts = sample_hearts_felt(params.person);
+            var honesty = sample_honesty_goal(params.person);
+            var niceness = sample_niceness_goal(params.person);
+            var meanness = sample_meanness_goal(params.person);
+            
+            // Apply conditions from the prompt
+            condition(wanted_to_be_mean(params.person));
+            
+            // Observe the utterance
+            // We manually replicate the observation logic here to ensure consistency with the model structure
+            // Ideally, we would call the speaker function, but for inference we often inline or ensure 
+            // the observed variable matches the model's return value.
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+            var scores = mapIndexed(function(i, w) {
+                 return calculate_utterance_score(w, hearts, honesty, niceness, meanness);
+             }, words);
+             
+             // Instead of sampling inside the inference model (which rejection sampling handles via factor),
+             // we apply the factor corresponding to the observation "bad".
+             // The probability of the model generating "bad" is the softmax prob at index 1.
+             
+             var max_score = max(function(x){return x}, scores);
+             var exp_scores = map(function(s){ return Math.exp(s - max_score) }, scores);
+             var total = sum(exp_scores);
+             var prob_bad = exp_scores[1] / total; // Index 1 corresponds to 'bad'
+             
+             factor(Math.log(prob_bad));
+             
+             return hearts;
+        }
+    });
+};
+
+// --- Model Components Definitions ---
+
+var sample_hearts_felt = function(person) {
+    // Uniform distribution 1 to 5
+    return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+var sample_honesty_goal = function(person) {
+    return Normal({mu: 0, sigma: 1});
+};
+
+var sample_niceness_goal = function(person) {
+    return Normal({mu: 0, sigma: 1});
+};
+
+var sample_meanness_goal = function(person) {
+    return Normal({mu: 0, sigma: 1});
+};
+
+var calculate_utterance_score = function(word, hearts, honesty, niceness, meanness) {
+    // Use the provided helper to get literal meaning (0 to 1)
+    var lm = literal_meaning({word: word, hearts: hearts});
+    
+    // Utility components
+    var u_honesty = honesty * lm;
+    var u_niceness = niceness * (1 - lm); // Nice means NOT literal (or inverse quality)
+    var u_meanness = meanness * lm;       // Mean means emphasizing the badness
+    
+    return u_honesty + u_niceness + u_meanness;
+};
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,100 @@
+# score: 9.0
+<START_SCRATCHPAD>
+Mika gave a presentation and asked Hailey for feedback. Hailey has an actual internal feeling about the quality of the presentation, measured on a hearts scale from 1 (terrible) to 5 (amazing). This is drawn from some prior distribution over heart values.
+
+Hailey then chooses a communicative goal before speaking: she can be honest (report her true opinion), nice (spare Mika's feelings by saying something more positive than she truly feels), or mean (say something more negative than she truly feels). Each goal is equally likely a priori.
+
+Given her goal and her actual hearts rating, Hailey selects a word to say. The word choices are: terrible, bad, okay, good, amazing — each corresponding to a heart level. An honest speaker picks the word that best matches her true hearts value using the literal meaning function. A nice speaker shifts upward (picks a word more positive than her true feeling), and a mean speaker shifts downward (picks a word more negative than her true feeling). The exact mapping involves some noise but is systematically biased in the direction of the goal.
+
+We observe two things: Hailey's actual hearts value is 3, and she said "okay." We want to infer which goal was most likely given these observations. Since saying "okay" when you feel 3 hearts is perfectly aligned with honesty, the inference should favor honesty, but we must account for the possibility that a nice or mean speaker could also coincidentally land on "okay."
+
+- hailey_hearts
+  - Hailey's true feeling about the presentation, drawn from a uniform distribution over {1,2,3,4,5}
+
+- hailey_goal
+  - depends on: nothing (drawn from categorical over ['honest','nice','mean'] with equal probability)
+
+- hailey_said
+  - depends on: hailey_hearts, hailey_goal
+  - Given the true hearts and the goal, Hailey picks a word. Honest speakers map hearts directly to words via literal_meaning. Nice speakers shift one step up. Mean speakers shift one step down. Some noise is added.
+
+- literal_meaning
+  - Built-in helper: maps hearts to the probability distribution over words
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hailey_hearts
+- hailey_goal
+- hailey_said
+  - depends on: hailey_hearts, hailey_goal
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```webppl
+// Helper: map hearts to a word label
+var heartsToWord = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return words[hearts - 1];
+};
+
+// Model
+var model = function() {
+    // Hailey's true feeling about the presentation
+    var hailey_hearts_val = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // Hailey's communicative goal
+    var hailey_goal_val = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+
+    // Distribution over what Hailey says, given hearts and goal
+    var hailey_said_dist = function() {
+        var hearts = hailey_hearts_val();
+        var goal = hailey_goal_val();
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+        // Determine the target heart level based on goal
+        var targetHearts = Infer({method: 'enumerate', model: function() {
+            if (goal === 'honest') {
+                return hearts;
+            } else if (goal === 'nice') {
+                // Shift upward: pick from hearts+1, hearts+2, or stay at hearts
+                var options = [Math.min(hearts + 1, 5), Math.min(hearts + 2, 5), hearts];
+                return uniformDraw(options);
+            } else { // mean
+                // Shift downward: pick from hearts-1, hearts-2, or stay at hearts
+                var options = [Math.max(hearts - 1, 1), Math.max(hearts - 2, 1), hearts];
+                return uniformDraw(options);
+            }
+        }});
+
+        // Now map target hearts to a word with some noise
+        var said = Infer({method: 'enumerate', model: function() {
+            var th = targetHearts();
+            // With probability 0.7 say the matching word, 0.3 spread to neighbors
+            var base = flip(0.7) ? th : clamp(th + uniformDraw([-1, 1]), 1, 5);
+            return heartsToWord(base);
+        }});
+
+        return said;
+    };
+
+    // CONDITIONS
+    condition(hailey_hearts_val() == 3);
+    observe(hailey_said_dist(), 'okay');
+
+    // QUERIES
+    return {
+        honest: hailey_goal_val() == 'honest',
+        nice: hailey_goal_val() == 'nice',
+        mean: hailey_goal_val() == 'mean'
+    };
+};
+
+// Query 1: likelihood of honest goal
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

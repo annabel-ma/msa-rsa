@@ -1,0 +1,157 @@
+# score: 9.0
+<START_SCRATCHPAD>
+The scenario involves a social communication situation where Kevin has tasted Jake's cookie and is asked for feedback. We need to model the causal chain from Kevin's true feeling, through his goal/intention, to what he actually says.
+
+Kevin's true feeling about the cookie is represented as a number of hearts from 1 to 5 (1 = worst, 5 = best). This is the ground truth about how good the cookie was. In this case, we condition on it being 5 hearts.
+
+Kevin's communicative goal determines how he chooses to translate his true feeling into an utterance. His goal can be "honest" (report truthfully), "nice" (spare Jake's feelings by being more positive than warranted), or "mean" (be deliberately harsh, perhaps out of spite or humor). The prior probability of each goal is drawn from some distribution. Each goal leads to a different mapping from hearts to words:
+- If honest: Kevin picks a word that matches his true feeling using the literal meaning scale. A 5-heart feeling maps most strongly to "amazing," with some noise allowing adjacent categories.
+- If nice: Kevin inflates his assessment — he shifts toward more positive words relative to what he truly feels. Even a moderate feeling might get a positive word.
+- If mean: Kevin deflates his assessment — he shifts toward more negative words relative to what he truly feels. Even a good experience might get a negative word.
+
+The utterance options are: "terrible," "bad," "okay," "good," "amazing." These correspond to heart levels roughly 1 through 5. Kevin selects one of these five words based on his goal and his true feeling. There is some stochasticity in word choice even given a goal and feeling (people don't always pick the exact matching word).
+
+We observe that Kevin said "terrible" and that his true feeling was 5 hearts. Given this evidence, we want to infer which goal is most likely. A person who truly felt 5 hearts would only say "terrible" if they were being mean (deliberately lying to hurt or prank) or possibly very dishonest. Being "nice" would push toward positive words, not negative ones. Being "honest" with 5 hearts would lead to "amazing." So the inference should strongly favor "mean" as the goal.
+
+The key reasoning is: observing a mismatch between true feeling and utterance tells us about the speaker's goal. The bigger and more opposite-direction the mismatch, the less likely honesty or niceness become, and the more likely meanness becomes.
+
+Concepts and dependencies:
+- hearts: Kevin's true feeling (1-5), conditioned to 5
+- kevin_goal_prior: prior over goals {honest, nice, mean}
+- kevin_goal: the goal, depends on kevin_goal_prior
+- what_kevin_said: the utterance, depends on hearts and kevin_goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts
+- kevin_goal_prior
+- kevin_goal
+  - depends on: kevin_goal_prior
+- what_kevin_said
+  - depends on: hearts, kevin_goal
+</END_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// FUNCTIONS
+
+var hearts = function() {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+var kevin_goal_prior = function() {
+  var goals = ['honest', 'nice', 'mean'];
+  var probs = [0.6, 0.25, 0.15];
+  return categorical(probs, goals);
+};
+
+var kevin_goal = function() {
+  return mem(kevin_goal_prior);
+};
+
+var word_from_hearts_honest = function(h) {
+  // Honest: mostly matches, with some noise toward adjacent words
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var idx = h - 1;
+  // High probability of correct word, lower for neighbors
+  var probs;
+  if (idx === 0) {
+    probs = [0.7, 0.2, 0.07, 0.02, 0.01];
+  } else if (idx === 1) {
+    probs = [0.15, 0.6, 0.15, 0.07, 0.03];
+  } else if (idx === 2) {
+    probs = [0.05, 0.15, 0.55, 0.15, 0.1];
+  } else if (idx === 3) {
+    probs = [0.02, 0.05, 0.15, 0.6, 0.18];
+  } else {
+    probs = [0.01, 0.02, 0.05, 0.2, 0.72];
+  }
+  return categorical(probs, words);
+};
+
+var word_from_hearts_nice = function(h) {
+  // Nice: shift toward more positive words (inflate the rating)
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var idx = h - 1;
+  // Shift up by ~1-2 levels
+  var newIdx = Math.min(idx + 2, 4);
+  var probs;
+  if (newIdx === 0) {
+    probs = [0.7, 0.2, 0.07, 0.02, 0.01];
+  } else if (newIdx === 1) {
+    probs = [0.15, 0.6, 0.15, 0.07, 0.03];
+  } else if (newIdx === 2) {
+    probs = [0.05, 0.15, 0.55, 0.15, 0.1];
+  } else if (newIdx === 3) {
+    probs = [0.02, 0.05, 0.15, 0.6, 0.18];
+  } else {
+    probs = [0.01, 0.02, 0.05, 0.2, 0.72];
+  }
+  return categorical(probs, words);
+};
+
+var word_from_hearts_mean = function(h) {
+  // Mean: shift toward more negative words (deflate the rating)
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var idx = h - 1;
+  // Shift down by ~2-3 levels
+  var newIdx = Math.max(idx - 3, 0);
+  var probs;
+  if (newIdx === 0) {
+    probs = [0.7, 0.2, 0.07, 0.02, 0.01];
+  } else if (newIdx === 1) {
+    probs = [0.15, 0.6, 0.15, 0.07, 0.03];
+  } else if (newIdx === 2) {
+    probs = [0.05, 0.15, 0.55, 0.15, 0.1];
+  } else if (newIdx === 3) {
+    probs = [0.02, 0.05, 0.15, 0.6, 0.18];
+  } else {
+    probs = [0.01, 0.02, 0.05, 0.2, 0.72];
+  }
+  return categorical(probs, words);
+};
+
+var what_kevin_said_dist = function() {
+  var h = hearts();
+  var goal = kevin_goal();
+  var dist;
+  if (goal === 'honest') {
+    dist = word_from_hearts_honest(h);
+  } else if (goal === 'nice') {
+    dist = word_from_hearts_nice(h);
+  } else {
+    dist = word_from_hearts_mean(h);
+  }
+  return dist;
+};
+
+var what_kevin_said = function() {
+  return sample(what_kevin_said_dist());
+};
+
+// MODEL
+var model = function() {
+  hearts();
+  kevin_goal();
+  
+  // CONDITIONS
+  // Kevin actually felt that Jake's cookie deserved 5 out of 5 hearts.
+  condition(hearts() == 5);
+  // "Your cookie was terrible," Kevin said to Jake.
+  observe(what_kevin_said_dist(), "terrible");
+  
+  // QUERIES
+  // Query 1: How likely do you think it is that Kevin's goal was to be honest?
+  kevin_goal() == "honest";
+  // Query 2: How likely do you think it is that Kevin's goal was to be nice?
+  kevin_goal() == "nice";
+  // Query 3: How likely do you think it is that Kevin's goal was to be mean?
+  kevin_goal() == "mean";
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

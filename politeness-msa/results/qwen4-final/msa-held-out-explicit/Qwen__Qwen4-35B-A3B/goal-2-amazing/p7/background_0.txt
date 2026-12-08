@@ -1,0 +1,174 @@
+# score: 3.0
+<START_SCRATCHPAD>
+The model describes a social communication scenario where Barbara heard Stephanie's cello solo and is asked for her opinion. The causal structure involves Barbara's internal assessment of the performance, her communicative goals, and her resulting verbal response.
+
+1.  **Performance Quality (Hearts):** The process begins with the actual quality of the solo, represented as a "hearts" value on a scale from 1 to 5. This is an objective or subjective rating of how good the work was. In this specific instance, we condition on this value being 2.
+
+2.  **Communicative Goals:** Before speaking, Barbara selects a primary goal for her response. The possible goals are "honest" (telling the truth), "nice" (making the speaker feel good), or "mean" (making the speaker feel bad). The selection of a goal is a random variable drawn from a distribution, representing individual differences in personality or situational context.
+
+3.  **Utterance Selection:** Barbara's choice of words ("utterance") depends causally on two factors:
+    *   **The Performance Quality (Hearts):** How well the word matches the reality (e.g., "amazing" fits high hearts, "terrible" fits low hearts). This is captured by the `literal_meaning` function which maps hearts to a score for each word.
+    *   **The Communicative Goal:** This acts as a weighting factor or bias.
+        *   If the goal is **Honest**, the probability of choosing a word is driven primarily by its literal match to the hearts.
+        *   If the goal is **Nice**, the probability shifts toward words that imply high quality (positive sentiment), regardless of the actual hearts.
+        *   If the goal is **Mean**, the probability shifts toward words that imply low quality (negative sentiment).
+
+4.  **Observation:** We observe the final utterance ("amazing"). The listener (Stephanie) would then use this model to infer the underlying state (Barbara's true feelings and goals). Since we know the hearts (2), we can infer the likelihood of the goals given that Barbara chose a positive word despite low quality.
+
+**Concept Trace:**
+
+- **hearts_felt**: The intrinsic quality of the solo (1-5 hearts). Conditioned to 2.
+- **goal**: Barbara's intention (honest, nice, mean). Drawn from a prior distribution.
+- **utterance_options**: The set of words available ('terrible', 'bad', 'okay', 'good', 'amazing').
+- **word_utility**: A helper to calculate the "valence" or direction of a word (e.g., amazing is +1, terrible is -1).
+- **barbara_said**: The final word spoken. Its distribution depends on `hearts_felt`, `goal`, and `word_utility`.
+- **literal_meaning_match**: The probability of saying a word based purely on honesty (match between word valence and hearts).
+- **goal_bias**: The adjustment to word probability based on the goal (nice/mean/honest).
+
+<START_CONCEPT_TRACE>
+- hearts_felt
+- goal
+- barbara_said
+  - depends on: hearts_felt, goal
+</END_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+// Helper to define the "valence" of the words available.
+// Scale: -2 (Terrible) to +2 (Amazing).
+var wordValence = function(word) {
+    var valences = {
+        'terrible': -2,
+        'bad': -1,
+        'okay': 0,
+        'good': 1,
+        'amazing': 2
+    };
+    return valences[word];
+};
+
+// The Model
+var model = function() {
+    // 1. Barbara's actual feeling about the solo.
+    // Condition: Barbara actually felt that Stephanie's solo deserved 2 out of 5 hearts.
+    var hearts_felt = mem(function() {
+        return 2;
+    });
+
+    // 2. Barbara's communicative goal.
+    // Prior: Uniform distribution over honest, nice, mean.
+    var goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+
+    // 3. Barbara's utterance.
+    // Depends on hearts_felt and goal.
+    var barbara_said = mem(function() {
+        var options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+        
+        // Calculate probabilities for each option based on the goal.
+        var probs = map(options, function(word) {
+            // Base probability from literal meaning (honesty component).
+            // literal_meaning returns 0-1. We treat it as the likelihood of this word being true.
+            var p_honest = literal_meaning({word: word, hearts: hearts_felt()});
+            
+            // Bias components for Nice and Mean.
+            // We shift the probability mass towards positive or negative words.
+            var val = wordValence(word);
+            
+            // Normalize valence to 0-1 range roughly for mixing? 
+            // Let's use a simpler additive/multiplicative logic or explicit distributions.
+            
+            // Alternative approach for robustness:
+            // Define target "hearts" implied by the goal.
+            // Honest -> Target = hearts_felt
+            // Nice -> Target = 5 (or high)
+            // Mean -> Target = 1 (or low)
+            
+            var target_hearts = 0;
+            if (goal() === 'honest') {
+                target_hearts = hearts_felt();
+            } else if (goal() === 'nice') {
+                target_hearts = 5; // Want to make them feel good
+            } else if (goal() === 'mean') {
+                target_hearts = 1; // Want to make them feel bad
+            }
+            
+            // Probability of saying this word is how well it matches the target_hearts.
+            return literal_meaning({word: word, hearts: target_hearts});
+        });
+        
+        // Normalize probabilities (though literal_meaning might not sum to 1, we assume it's a score)
+        // To use categorical, we should ensure they sum to 1 or use a softmax-like approach if needed.
+        // However, standard WebPPL categorical requires normalized weights.
+        var sum_probs = sum(probs);
+        var normalized_probs = map(probs, function(p) { return p / sum_probs; });
+        
+        return categorical(normalized_probs, options);
+    });
+
+    // CONDITIONS
+    // "Your solo was amazing," Barbara said to Stephanie.
+    observe(barbara_said, "amazing");
+
+    // QUERIES
+    
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest?
+    var q1 = Infer({method: 'enumerate'}, function() {
+        return goal() === 'honest';
+    });
+    
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice?
+    var q2 = Infer({method: 'enumerate'}, function() {
+        return goal() === 'nice';
+    });
+    
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean?
+    var q3 = Infer({method: 'enumerate'}, function() {
+        return goal() === 'mean';
+    });
+
+    return {
+        q1: q1,
+        q2: q2,
+        q3: q3
+    };
+};
+
+model();
+```
+<END_SCRATCHPAD>

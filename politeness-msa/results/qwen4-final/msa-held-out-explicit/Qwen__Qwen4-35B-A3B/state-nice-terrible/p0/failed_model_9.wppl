@@ -1,0 +1,121 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/syntax.js:20
+    throw new Error(message);
+    ^
+
+Error: cpsFinalStatement
+    at original-msa-replication/node_modules/webppl/src/syntax.js:20:11
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:52:10)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:309:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsFunction (original-msa-replication/node_modules/webppl/src/transforms/cps.js:36:44)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:112:20)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The actual quality of the cookie, on a scale from 0 to 100.
+  var cookie_quality = mem(function() {
+    return uniformDraw(_.range(101))
+  })
+
+  // Jake's personal taste preference, on a scale from 0 to 100.
+  var jakes_taste_preference = mem(function() {
+    return uniformDraw(_.range(101))
+  })
+
+  // Jake's true feeling about the cookie, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Combines the cookie's quality with Jake's personal taste.
+  var jakes_feeling = mem(function() {
+    var combined_score = 0.6 * cookie_quality() + 0.4 * jakes_taste_preference()
+    var normalized = combined_score / 100
+    var raw_hearts = 1 + normalized * 4
+    return Math.max(1, Math.min(5, raw_hearts))
+  })
+
+  // Jake's communicative goals, each drawn independently from a discrete set.
+  var jakes_honesty_goal = mem(function() {
+    return uniformDraw([0, 0.25, 0.5, 0.75, 1])
+  })
+
+  var jakes_niceness_goal = mem(function() {
+    return uniformDraw([0, 0.25, 0.5, 0.75, 1])
+  })
+
+  var jakes_meanness_goal = mem(function() {
+    return uniformDraw([0, 0.25, 0.5, 0.75, 1])
+  })
+
+  // Whether Jake wanted to be nice: his niceness goal dominates his other goals.
+  var jake_wanted_to_be_nice = function() {
+    return jakes_niceness_goal() > jakes_honesty_goal() &&
+           jakes_niceness_goal() > jakes_meanness_goal()
+  }
+
+  // The five possible utterances Jake could use.
+  var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Helper: safely compute literal_meaning, returning 0 if it fails.
+  var safeLiteralMeaning = function(word, hearts) {
+    try {
+      var result = literal_meaning({word: word, hearts: hearts})
+      return _.isNaN(result) ? 0 : result
+    } catch(e) {
+      return 0
+    }
+  }
+
+  // Jake's speech: he chooses an utterance by pragmatically balancing his goals.
+  // Each utterance maps to a range of feelings via literal_meaning.
+  // Being honest means picking a word that matches his true feeling.
+  // Being nice means upgrading the description; being mean means downgrading it.
+  var jakes_speech = function() {
+    var feeling = jakes_feeling()
+    var honesty = jakes_honesty_goal()
+    var niceness = jakes_niceness_goal()
+    var meanness = jakes_meanness_goal()
+    return Infer({method: 'enumerate', model: function() {
+      var utt = uniformDraw(utterance_options)
+
+      // Literal accuracy: how well the word describes his true feeling (0 to 1)
+      var lm = safeLiteralMeaning(utt, feeling)
+
+      // Goal satisfaction: how much saying this word serves each goal
+      var honesty_utility = lm
+      var niceness_utility = safeLiteralMeaning(utt, 5)
+      var meanness_utility = safeLiteralMeaning(utt, 1)
+
+      var total_utility = honesty * honesty_utility +
+                          niceness * niceness_utility +
+                          meanness * meanness_utility
+
+      factor(total_utility)
+
+      return utt
+    }})
+  }
+
+  // CONDITIONS
+  // Jake wanted to be nice.
+  condition(jake_wanted_to_be_nice())
+  // "Your cookie was terrible," Jake said to Kevin.
+  observe(jakes_speech(), 'terrible')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's cookie?
+  return {
+    query1: jakes_feeling()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

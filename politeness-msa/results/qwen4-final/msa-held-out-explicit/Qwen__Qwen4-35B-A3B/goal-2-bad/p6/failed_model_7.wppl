@@ -1,0 +1,196 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 125: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 5483,
+  lineNumber: 125,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Barbara's actual feeling about the app on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Barbara's three communicative goals, each varying from 0 (not active) to 1 (fully dominant).
+    // These differ from person to person and situation to situation.
+    var honesty_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    var niceness_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    var meanness_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    // Compute the probability distribution over possible words given hearts and goals.
+    // For each word we build a small score vector over the four drivers
+    // (honesty, niceness, meanness, baseline), turn it into a softmax, and then
+    // normalize the resulting per-word weights into a single distribution over words.
+    var word_distribution = function(hearts_val, honesty, niceness, meanness) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        // For each word, compute a score vector across 4 components:
+        // honesty, niceness, meanness, baseline
+        var all_scores = map(function(w) {
+            var h = literal_meaning({word: w, hearts: hearts_val})
+            // Honesty: prefer words that match actual feeling (high h -> high score)
+            var logit_honesty = (h - 0.5) * 6 * honesty
+            // Niceness: prefer words more positive than actual feeling (low h -> high score)
+            var logit_nice = (0.5 - h) * 6 * niceness
+            // Meanness: prefer words more negative than actual feeling (reverse pattern)
+            var logit_mean = (h - 0.5) * (-6) * meanness
+            // Baseline/uniform component (score = 0)
+            return [logit_honesty, logit_nice, logit_mean, 0]
+        }, words)
+        // Softmax within each word's own score vector, giving one weight per word.
+        var word_weights = map(function(scores) {
+            var max_score = argMax(function(x) { return x }, scores)
+            var exps = map(function(s) { return Math.exp(s - max_score) }, scores)
+            return sum(exps)
+        }, all_scores)
+        // Normalize the per-word weights into a proper distribution over the five words.
+        var total = sum(word_weights)
+        return map(function(wt) { return wt / total }, word_weights)
+    }
+
+    // Speaker model: returns a distribution over what words could be said
+    // given a person's hearts and goals.
+    // This function must RETURN the distribution (not call it), so that observe() can work.
+    var speaker_said = function({person}) {
+        var hearts_val = hearts(person)
+        var honesty = honesty_goal(person)
+        var niceness = niceness_goal(person)
+        var meanness = meanness_goal(person)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var probs = word_distribution(hearts_val, honesty, niceness, meanness)
+        return categorical(probs, words)
+    }
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's app deserved 2 out of 5 hearts.
+    condition(hearts('barbara') == 2)
+
+    // "Your app was bad," Barbara said to Stephanie.
+    observe(speaker_said({person: 'barbara'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honesty_goal('barbara') > 0.25 ? 1 : 0,
+        query2: niceness_goal('barbara') > 0.25 ? 1 : 0,
+        query3: meanness_goal('barbara') > 0.25 ? 1 : 0
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — actually, looking more carefully at WebPPL semantics: in WebPPL, `categorical(probs, words)` when called inside a model *does* return a distribution object if used with `observe`. The issue might be something else. Let me re-examine.
+
+In WebPPL, `observe(dist, value)` requires `dist` to be a distribution. When you write `return categorical(probs, words)` inside a function that's called within the model, it should work as a distribution. But the problem might be that `speaker_said` is being called outside the memoized context properly, or there's an issue with how the distribution is constructed.
+
+Actually, looking at the examples more carefully — in the RSA apple example, `speaker(access, observed)` works with `observe`. The key difference is that `speaker` uses `Infer` internally. But in our case, `speaker_said` doesn't use `Infer` — it just returns a `categorical` call. That should still work in WebPPL since `categorical` returns a distribution.
+
+Let me reconsider: perhaps the issue is that `argMax` usage is wrong. In the provided helpers, `argMax(f, ar)` returns the index, and `max(f, ar)` returns the value. So `max(function(x){return x}, scores)` would return the max value. But wait — the original code used `max(function(x) { return x }, scores)` which should work. Let me look again...
+
+Actually, the real issue might be simpler. In WebPPL, `categorical(probs, words)` does return a distribution when used in a stochastic context. But the function `speaker_said` needs to be structured so that the `categorical` call happens within the model's execution trace. Since `speaker_said` is called inside the model function, this should be fine.
+
+Let me try a different approach — maybe the issue is that `categorical` with two arguments isn't working as expected in this context. Let me use the object form:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Barbara's actual feeling about the app on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Barbara's three communicative goals, each varying from 0 (not active) to 1 (fully dominant).
+    // These differ from person to person and situation to situation.
+    var honesty_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    var niceness_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    var meanness_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    // Compute the probability distribution over possible words given hearts and goals.
+    var word_distribution = function(hearts_val, honesty, niceness, meanness) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var all_scores = map(function(w) {
+            var h = literal_meaning({word: w, hearts: hearts_val})
+            var logit_honesty = (h - 0.5) * 6 * honesty
+            var logit_nice = (0.5 - h) * 6 * niceness
+            var logit_mean = (h - 0.5) * (-6) * meanness
+            return [logit_honesty, logit_nice, logit_mean, 0]
+        }, words)
+        var word_weights = map(function(scores) {
+            var max_score = max(function(x) { return x }, scores)
+            var exps = map(function(s) { return Math.exp(s - max_score) }, scores)
+            return sum(exps)
+        }, all_scores)
+        var total = sum(word_weights)
+        return map(function(wt) { return wt / total }, word_weights)
+    }
+
+    // Speaker model: returns a distribution over what words could be said
+    // given a person's hearts and goals.
+    var speaker_said = function({person}) {
+        var hearts_val = hearts(person)
+        var honesty = honesty_goal(person)
+        var niceness = niceness_goal(person)
+        var meanness = meanness_goal(person)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var probs = word_distribution(hearts_val, honesty, niceness, meanness)
+        return categorical({vs: words, ps: probs})
+    }
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's app deserved 2 out of 5 hearts.
+    condition(hearts('barbara') == 2)
+
+    // "Your app was bad," Barbara said to Stephanie.
+    observe(speaker_said({person: 'barbara'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honesty_goal('barbara') > 0.25 ? 1 : 0,
+        query2: niceness_goal('barbara') > 0.25 ? 1 : 0,
+        query3: meanness_goal('barbara') > 0.25 ? 1 : 0
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

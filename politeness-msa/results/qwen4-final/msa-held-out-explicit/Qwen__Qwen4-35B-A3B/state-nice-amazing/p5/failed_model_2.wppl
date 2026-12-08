@@ -1,0 +1,108 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp9j7__91o.wppl:119
+
+118|   // "Your monologue was amazing," Kara said to Molly.
+119|   observe(speaker_said({speaker: 'kara', listener: 'molly', topic: 'monologue'}), "amazing")
+     --^
+120|
+*/
+<START_WEBPPL_MODEL>
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Valence of each word on a scale from -2 (most negative) to +2 (most positive)
+var word_valences = {
+  terrible: -2,
+  bad: -1,
+  okay: 0,
+  good: 1,
+  amazing: 2
+}
+
+// How much Kara actually felt about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+var actual_feeling_hearts = mem(function(speaker) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Each speaker-situation pair has independent goal strengths for honesty, niceness, and meanness.
+// Beta(2,2) gives values in [0,1] centered around 0.5.
+var honesty_goal_strength = mem(function(speaker) {
+  return beta({a: 2, b: 2})
+})
+
+var niceness_goal_strength = mem(function(speaker) {
+  return beta({a: 2, b: 2})
+})
+
+var meanness_goal_strength = mem(function(speaker) {
+  return beta({a: 2, b: 2})
+})
+
+// A speaker wants to be nice if their niceness goal strength is high relative to other goals.
+var wanted_to_be_nice = function(speaker) {
+  var n = niceness_goal_strength(speaker)
+  var h = honesty_goal_strength(speaker)
+  var m = meanness_goal_strength(speaker)
+  return n > h && n > m
+}
+
+// Score each candidate word given the speaker's actual feeling and goal strengths.
+var word_scores = function({speaker, word}) {
+  var feeling = actual_feeling_hearts(speaker)
+  var honesty = honesty_goal_strength(speaker)
+  var niceness = niceness_goal_strength(speaker)
+  var meanness = meanness_goal_strength(speaker)
+
+  // How well this word honestly represents the speaker's actual feeling (0 to 1)
+  var honest_score = literal_meaning({word: word, hearts: feeling})
+
+  // Niceness: prefer positive words (valence ranges from -2 to +2, scaled to 0..1)
+  var valence = word_valences[word]
+  var nice_score = (valence + 2) / 4
+
+  // Meanness: prefer negative words
+  var mean_score = 1 - nice_score
+
+  // Weighted combination of the three goals
+  var total_weight = honesty + niceness + meanness
+  return (honesty * honest_score + niceness * nice_score + meanness * mean_score) / total_weight
+}
+
+// The speaker chooses a word probabilistically based on scores.
+// Returns a distribution over words.
+var speaker_said = function({speaker, listener, topic}) {
+  var scores = map(function(w) { return word_scores({speaker: speaker, word: w}) }, words)
+  var temperature = 0.3
+  var log_probs = map(function(s) { return s / temperature }, scores)
+  var max_log_prob = max(function(x) { return x }, log_probs)
+  var probs = map(function(lp) { return Math.exp(lp - max_log_prob) }, log_probs)
+  var prob_sum = sum(probs)
+  var normalized = map(function(p) { return p / prob_sum }, probs)
+  return categorical({vs: words, ps: normalized})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Kara wanted to be nice.
+  condition(wanted_to_be_nice('kara'))
+  // "Your monologue was amazing," Kara said to Molly.
+  observe(speaker_said({speaker: 'kara', listener: 'molly', topic: 'monologue'}), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's monologue?
+  return {
+    query1: actual_feeling_hearts('kara')
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

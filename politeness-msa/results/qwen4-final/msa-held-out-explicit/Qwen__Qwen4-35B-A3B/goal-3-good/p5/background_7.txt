@@ -1,0 +1,136 @@
+# score: 9.0
+<START_SCRATCHPAD>
+Kara heard Molly's cello solo and formed a genuine feeling about it, rated on a scale from 1 heart (worst) to 5 hearts (best). This is her actual internal evaluation of the performance quality.
+
+When Kara speaks to Molly about the solo, she chooses a word from the set {terrible, bad, okay, good, amazing} to describe it. Her choice depends on two things: (1) how she actually felt (the hearts rating), and (2) what goals motivated her in that moment. Each goal—being honest, being nice, or being mean—pulls her toward different words. Being honest means picking the word that best matches her true feeling. Being nice means picking a word more positive than she truly feels, to make Molly feel good. Being mean means picking a word more negative than she truly feels, to make Molly feel bad.
+
+The relative weight of each goal varies by person and situation. The utterance probability is determined by combining these goal-driven pressures: for each candidate word, the probability reflects how well it serves honesty (matching the literal meaning of the word given the hearts rating via literal_meaning), niceness (favoring more positive words), and meanness (favoring more negative words), weighted by the respective goal strengths.
+
+We condition on the fact that Kara felt 3 out of 5 hearts, and we observe that Kara said "good." From this observation, we want to infer which goal was most likely driving her choice of words.
+
+- hearts
+  - independent prior over 1–5
+
+- kara_goal
+  - categorical over {honest, nice, mean}, drawn with some prior
+
+- honesty_weight
+  - continuous, depends on kara_goal
+
+- niceness_weight
+  - continuous, depends on kara_goal
+
+- meanness_weight
+  - continuous, depends on kara_goal
+
+- utterance_distribution
+  - distribution over {terrible, bad, okay, good, amazing}, depends on hearts, honesty_weight, niceness_weight, meanness_weight, and literal_meaning
+
+- kara_said
+  - depends on utterance_distribution
+
+- kara_goal_posterior
+  - depends on kara_goal, utterance_distribution, hearts
+</START_CONCEPT_TRACE>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// Helper: map hearts (1-5) to ordered word indices (0=terrible ... 4=amazing)
+var WORDS = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Map a word to its position on the valence scale (0..4)
+var wordValence = function(word) {
+  return WORDS.indexOf(word);
+};
+
+// Given hearts (1-5), compute the literal meaning of each word
+// literal_meaning({word: w, hearts: h}) returns 0..1
+var wordLiteralMeaning = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts});
+};
+
+// Compute the utterance distribution given hearts and goal weights
+var utteranceDistribution = function(hearts, honestyWeight, nicenessWeight, meannessWeight) {
+  // For each word, compute three component scores:
+  // Honesty: how well the word matches the literal meaning (higher = better)
+  // Niceness: favor more positive words (higher valence = better for niceness)
+  // Meanness: favor more negative words (lower valence = better for meanness)
+  
+  var logProbs = map(function(word) {
+    var lm = wordLiteralMeaning(word, hearts);       // 0..1, higher = more fitting
+    var val = wordValence(word) / 4;                  // 0..1, 0=terrible, 1=amazing
+    
+    // Honest component: prefer words whose literal meaning is high
+    var honestScore = honestyWeight * lm;
+    
+    // Nice component: prefer positive words regardless of truth
+    var niceScore = nicenessWeight * val;
+    
+    // Mean component: prefer negative words regardless of truth
+    var meanScore = meannessWeight * (1 - val);
+    
+    // Combine additively in log space (softmax-style)
+    return honestScore + niceScore + meanScore;
+  }, WORDS);
+  
+  // Normalize via softmax
+  var maxLog = max(function(w) { return w; }, logProbs);
+  var expScores = map(function(lp) { return Math.exp(lp - maxLog); }, logProbs);
+  var sumExp = sum(expScores);
+  var probs = map(function(e) { return e / sumExp; }, expScores);
+  
+  return categorical(probs, WORDS);
+};
+
+// Model
+var model = function() {
+  // Hearts: conditioned externally to be 3
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+  
+  // Goal: which goal dominates
+  var goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+  
+  // Goal weights: the dominant goal gets a higher weight
+  // Each weight is drawn from a distribution influenced by the goal
+  var weights = Infer({method: 'enumerate', model: function() {
+    var hW = flip(0.5) ? uniformDraw([0.5, 1.0, 1.5]) : uniformDraw([0.1, 0.3]);
+    var nW = flip(0.5) ? uniformDraw([0.5, 1.0, 1.5]) : uniformDraw([0.1, 0.3]);
+    var mW = flip(0.5) ? uniformDraw([0.5, 1.0, 1.5]) : uniformDraw([0.1, 0.3]);
+    return {hW: hW, nW: nW, mW: mW};
+  }});
+  
+  // Boost the weight of the chosen goal
+  var honestyWeight = goal === 'honest' ? weights.hW + 1.0 : weights.hW;
+  var nicenessWeight = goal === 'nice' ? weights.nW + 1.0 : weights.nW;
+  var meannessWeight = goal === 'mean' ? weights.mW + 1.0 : weights.mW;
+  
+  // Generate the utterance distribution
+  var dist = utteranceDistribution(hearts, honestyWeight, nicenessWeight, meannessWeight);
+  
+  return {hearts: hearts, goal: goal, utteranceDist: dist};
+};
+
+// Run inference with conditions
+var posterior = Infer({method: 'rejection', samples: 5000, model: function() {
+  var result = model();
+  condition(result.hearts === 3);
+  observe(result.utteranceDist, 'good');
+  return result;
+}});
+
+// Query 1: likelihood that goal was honest
+var p_honest = posterior.filter(function(s) { return s.goal === 'honest'; }).length / posterior.length;
+p_honest;
+
+// Query 2: likelihood that goal was nice
+var p_nice = posterior.filter(function(s) { return s.goal === 'nice'; }).length / posterior.length;
+p_nice;
+
+// Query 3: likelihood that goal was mean
+var p_mean = posterior.filter(function(s) { return s.goal === 'mean'; }).length / posterior.length;
+p_mean;
+</END_LANGUAGE_TO_WEBPPL_CODE>
+<END_SCRATCHPAD>

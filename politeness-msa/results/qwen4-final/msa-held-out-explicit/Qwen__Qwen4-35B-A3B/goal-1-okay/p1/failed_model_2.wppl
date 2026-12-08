@@ -1,0 +1,114 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpqmnhkdaz.wppl:121
+
+120|     // "Your presentation was okay," Victoria said to Jasmine.
+121|     observe(victoria_said, "okay")
+     ----^
+122|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Victoria's true feeling about the presentation, on a heart scale from 1 (worst) to 5 (best).
+    var victoria_hearts = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Victoria's goals: how much she cares about being honest, nice, and mean.
+    // Each goal weight is drawn independently from a uniform distribution over [0, 1].
+    var victoria_goal_weights = mem(function() {
+      return {
+        honest: gaussian(0.5, 0.3),
+        nice: gaussian(0.5, 0.3),
+        mean: gaussian(0.5, 0.3)
+      }
+    })
+
+    // The set of possible utterances Victoria could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // How likely Victoria is to say each word, given her true hearts and goal weights.
+    // Under the honest goal, probability is proportional to literal_meaning for the actual hearts.
+    // Under the nice goal, probability is proportional to literal_meaning for a very positive feeling (4 hearts).
+    // Under the mean goal, probability is proportional to literal_meaning for a very negative feeling (1 hearts).
+    var victoria_said = function() {
+      var hearts = victoria_hearts()
+      var weights = victoria_goal_weights()
+
+      // Probability of each word under the honest strategy
+      var honest_probs = map(function(u) {
+        return Math.max(literal_meaning({word: u, hearts: hearts}), 0.01)
+      }, utterances)
+
+      // Probability of each word under the nice strategy (make them feel good)
+      var nice_probs = map(function(u) {
+        return Math.max(literal_meaning({word: u, hearts: 4}), 0.01)
+      }, utterances)
+
+      // Probability of each word under the mean strategy (make them feel bad)
+      var mean_probs = map(function(u) {
+        return Math.max(literal_meaning({word: u, hearts: 1}), 0.01)
+      }, utterances)
+
+      // Normalize each set of probabilities
+      var normalize = function(probs) {
+        var total = sum(probs)
+        return map(function(p) { return p / total }, probs)
+      }
+
+      var h_norm = normalize(honest_probs)
+      var n_norm = normalize(nice_probs)
+      var m_norm = normalize(mean_probs)
+
+      // Weighted mixture based on goal importance
+      var total_weight = Math.max(weights.honest + weights.nice + weights.mean, 0.001)
+      var w_honest = weights.honest / total_weight
+      var w_nice = weights.nice / total_weight
+      var w_mean = weights.mean / total_weight
+
+      // Final probability for each utterance
+      var final_probs = mapIndexed(function(i, u) {
+        return w_honest * h_norm[i] + w_nice * n_norm[i] + w_mean * m_norm[i]
+      }, utterances)
+
+      return categorical({vs: utterances, ps: final_probs})
+    }
+
+    // Determine which single goal dominates (has the highest weight)
+    var victoria_goal = mem(function() {
+      var weights = victoria_goal_weights()
+      var goals = ["honest", "nice", "mean"]
+      var goal_weights_list = [weights.honest, weights.nice, weights.mean]
+      return argMax(function(g) { return g }, goal_weights_list)
+    })
+
+    // CONDITIONS
+    // Victoria actually felt that Jasmine's presentation deserved 1 out of 5 hearts.
+    condition(victoria_hearts() == 1)
+    // "Your presentation was okay," Victoria said to Jasmine.
+    observe(victoria_said, "okay")
+
+    // QUERIES
+    // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: victoria_goal() == "honest",
+      query2: victoria_goal() == "nice",
+      query3: victoria_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

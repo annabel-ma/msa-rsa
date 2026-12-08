@@ -1,0 +1,93 @@
+/* ERROR:
+dist { params: { mu: 0.5, sigma: 0.25 } }
+*/
+<START_WEBPPL_MODEL>
+// Source: Uses literal_meaning helper function for word-feeling associations
+
+var model = function() {
+    // Rebecca's actual feeling about the cookie on a scale of 1 heart (worst) to 5 hearts (best)
+    var hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for being honest, nice, and mean; drawn as three independent continuous weights
+    var goal_weights = mem(function(speaker) {
+        var w_honest = gaussian(0.5, 0.25)
+        var w_nice = gaussian(0.5, 0.25)
+        var w_mean = gaussian(0.5, 0.25)
+        return {
+            honest: Math.max(w_honest, 0),
+            nice: Math.max(w_nice, 0),
+            mean: Math.max(w_mean, 0)
+        }
+    })
+
+    // The dominant goal is whichever has the highest weight for Rebecca in this situation
+    var dominant_goal = function(speaker) {
+        var w = goal_weights(speaker)
+        var goals = ['honest', 'nice', 'mean']
+        var weights = [w.honest, w.nice, w.mean]
+        return argMax(function(i) { return i }, weights)
+    }
+
+    // Given Rebecca's true feeling and dominant goal, compute probability distribution over utterances
+    // Utterance labels map to heart levels: terrible=1, bad=2, okay=3, good=4, amazing=5
+    var utterance_distribution = function(speaker) {
+        var h = hearts(speaker)
+        var goal = dominant_goal(speaker)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        if (goal === 'honest') {
+            // Honest speaker picks the word whose literal meaning best matches their true feeling
+            var scores = map(function(w) {
+                return literal_meaning({word: w, hearts: h}) + 0.01
+            }, words)
+            var total = sum(scores)
+            return categorical(map(function(s) { return s / total }, scores), words)
+        } else if (goal === 'nice') {
+            // Nice speaker shifts toward more positive words than the true feeling warrants
+            // Boosts higher-heart words by raising literal meaning to a power < 1
+            var scores = map(function(w) {
+                return Math.pow(literal_meaning({word: w, hearts: h}), 0.3) + 0.01
+            }, words)
+            var total = sum(scores)
+            return categorical(map(function(s) { return s / total }, scores), words)
+        } else {
+            // Mean speaker shifts toward more negative words than the true feeling warrants
+            // Boosts lower-heart words by raising literal meaning to a power > 1
+            var scores = map(function(w) {
+                return Math.pow(literal_meaning({word: w, hearts: h}), 3) + 0.01
+            }, words)
+            var total = sum(scores)
+            return categorical(map(function(s) { return s / total }, scores), words)
+        }
+    }
+
+    // What the speaker actually said, modeled as drawing from the utterance distribution
+    var speaker_said = function(speaker) {
+        return Infer({method: 'enumerate', model: function() {
+            return utterance_distribution(speaker)
+        }})
+    }
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's cookie deserved 1 out of 5 hearts.
+    condition(hearts('rebecca') == 1)
+    // "Your cookie was terrible," Rebecca said to Cheryl.
+    observe(speaker_said({speaker: 'rebecca'}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: dominant_goal('rebecca') == "honest",
+        query2: dominant_goal('rebecca') == "nice",
+        query3: dominant_goal('rebecca') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

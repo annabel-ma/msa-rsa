@@ -1,0 +1,72 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmp6lj_0dcw.wppl:70
+
+69|   var hearts = mem(actual_hearts_prior)
+70|   condition(hearts == 4)
+    --^
+71|
+*/
+<START_WEBPPL_MODEL>
+
+// Prior distribution over how many hearts someone feels about a monologue (1-5 scale)
+var actual_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// The set of possible utterances for describing quality
+var utterance_set = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Goal shift in heart-levels: honest = no shift, nice = +2 (overstate positively), mean = -2 (understate negatively)
+var goal_shift = function(goal) {
+  return goal == 'honest' ? 0 : goal == 'nice' ? 2 : -2
+}
+
+// Given actual hearts and a goal, compute probability of each utterance.
+// The goal shifts the perceived heart level; literal_meaning maps that shifted level to word probabilities.
+// We add a small floor to avoid zero probabilities.
+var utterance_probs = function(hearts, goal) {
+  var shifted = Math.max(1, Math.min(5, hearts + goal_shift(goal)))
+  var raw = map(function(word) {
+    return literal_meaning({word: word, hearts: shifted}) + 0.01
+  }, utterance_set)
+  // Normalize so probabilities sum to 1
+  var total = sum(raw)
+  return map(function(p) { return p / total }, raw)
+}
+
+var model = function() {
+  // Justine actually felt that Kelly's monologue deserved 4 out of 5 hearts.
+  var hearts = mem(actual_hearts_prior)
+  condition(hearts == 4)
+
+  // Draw Justine's communicative goal
+  var goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+  })
+
+  // "Your monologue was bad," Justine said to Kelly.
+  observe(categorical({vs: utterance_set, ps: utterance_probs(hearts, goal)}), "bad")
+
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 2000})
+viz(posterior)
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

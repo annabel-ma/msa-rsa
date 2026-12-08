@@ -1,0 +1,90 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpd5dzv4va.wppl:100
+
+ 99|   // "Your cake was amazing," Colin said to Greg.
+100|   observe(speaker('colin', 'greg', hearts('colin')), "amazing")
+     --^
+101|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Colin's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Colin wanted to be mean. Binary disposition, independent of how the cake tasted.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // The five possible utterances and their corresponding heart levels.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utterance_hearts = [1, 2, 3, 4, 5]
+
+  // When speaking honestly, Colin says the word matching his true feeling with high probability,
+  // occasionally picks an adjacent word, but never jumps far from the truth.
+  var honestUtteranceDistribution = function(actual_hearts) {
+    var ps = map(function(i) {
+      var distance = Math.abs(utterance_hearts[i] - actual_hearts)
+      return distance === 0 ? 0.8 : distance === 1 ? 0.1 : 0.0
+    }, _.range(utterances.length))
+    var total = sum(ps)
+    return categorical(map(function(p) { return p / total }, ps), utterances)
+  }
+
+  // When wanting to be mean, Colin deliberately misrepresents by choosing a word that is at least
+  // 1 step more negative than his true feeling, distributing probability across such options.
+  var meanUtteranceDistribution = function(actual_hearts) {
+    var ps = map(function(i) {
+      var diff = utterance_hearts[i] - actual_hearts
+      if (diff < 0) {
+        // More negative than truth: mean Colin might pick these.
+        return diff === -1 ? 0.5 : diff === -2 ? 0.3 : diff === -3 ? 0.2 : 0.0
+      } else {
+        // Same or more positive: not mean-like.
+        return 0.0
+      }
+    }, _.range(utterances.length))
+    var total = sum(ps)
+    return categorical(map(function(p) { return p / total }, ps), utterances)
+  }
+
+  // Colin chooses his utterance based on his true feeling and whether he wanted to be mean.
+  var speaker = cache(function(colin_person, greg_person, colin_hearts) {
+    var actual_hearts = colin_hearts
+    var is_mean = wanted_to_be_mean(colin_person)
+    if (is_mean) {
+      return meanUtteranceDistribution(actual_hearts)
+    } else {
+      return honestUtteranceDistribution(actual_hearts)
+    }
+  })
+
+  // CONDITIONS
+  // Colin wanted to be mean.
+  condition(wanted_to_be_mean('colin'))
+  // "Your cake was amazing," Colin said to Greg.
+  observe(speaker('colin', 'greg', hearts('colin')), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Colin actually felt about Greg's cake?
+  return {
+    query1: hearts('colin')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

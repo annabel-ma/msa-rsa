@@ -1,0 +1,112 @@
+/* ERROR:
+dist { params: { mu: 4.6, sigma: 0.5 } }
+*/
+<START_WEBPPL_MODEL>
+// Helper: quality of the performance on a 0-1 scale (background knowledge)
+var performance_quality = function() {
+  // A tap dance performance could range from quite bad to quite good
+  return uniformDraw([0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9])
+}
+
+// Mika's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best)
+var felt_hearts = cache(function(person) {
+  var quality = performance_quality()
+  // Map quality (0-1) to hearts (1-5), with some noise in perception
+  var base_hearts = 1 + 4 * quality
+  return Math.max(1, Math.min(5, gaussian(base_hearts, 0.5)))
+})
+
+// Goal weights for Mika - how much each communicative goal matters
+var honesty_weight = cache(function(person) {
+  return uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9])  // How much they want to be honest
+})
+
+var niceness_weight = cache(function(person) {
+  return uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9])  // How much they want to be nice
+})
+
+var meanness_weight = cache(function(person) {
+  return uniformDraw([0.05, 0.1, 0.2, 0.4, 0.7])  // How much they want to be mean (generally lower)
+})
+
+// Whether Mika wanted to be mean (meanness weight is high relative to others)
+var wanted_to_be_mean = cache(function(person) {
+  var mw = meanness_weight(person)
+  var hw = honesty_weight(person)
+  var nw = niceness_weight(person)
+  var total = hw + nw + mw
+  // "Wanted to be mean" if meanness is the dominant or a significant goal
+  return mw / total > 0.35
+})
+
+// The utterance options
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Mika's speaker model: given her felt hearts and goal weights, what does she say?
+var said_by_mika = cache(function() {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = felt_hearts('mika')
+    var hw = honesty_weight('mika')
+    var nw = niceness_weight('mika')
+    var mw = meanness_weight('mika')
+    var total_weight = hw + nw + mw
+
+    // Normalize weights
+    var p_honest = hw / total_weight
+    var p_nice = nw / total_weight
+    var p_mean = mw / total_weight
+
+    // For each utterance, compute probability based on goals
+    // Hearts values corresponding to each word
+    var heart_values = [1, 2, 3, 4, 5]
+
+    // Probability of choosing each utterance
+    var probs = mapIndexed(function(i, utt) {
+      // Honesty component: how well this word matches true feeling
+      var honesty_score = literal_meaning({word: utt, hearts: hearts})
+
+      // Niceness component: how kind this word would be to Hailey
+      // Kind words are those that overstate quality relative to truth
+      var niceness_score = literal_meaning({word: utt, hearts: 5})
+
+      // Meanness component: how mean this word would be to Hailey
+      // Mean words understate quality
+      var meanness_score = literal_meaning({word: utt, hearts: 1})
+
+      // Combined utility: weighted sum of goal satisfactions
+      var utility = p_honest * honesty_score + p_nice * niceness_score + p_mean * meanness_score
+
+      return utility
+    }, utterances)
+
+    // Convert utilities to probabilities via softmax-like normalization
+    var min_prob = 0.01
+    var total_utility = sum(probs) + min_prob * utterances.length
+    var final_probs = map(function(p) {
+      return (p + min_prob) / total_utility
+    }, probs)
+
+    return categorical(utterances, final_probs)
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Mika wanted to be mean.
+  condition(wanted_to_be_mean('mika'))
+
+  // "Your dance was good," Mika said to Hailey.
+  observe(said_by_mika(), 'good')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's dance?
+  return {
+    query1: felt_hearts('mika')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

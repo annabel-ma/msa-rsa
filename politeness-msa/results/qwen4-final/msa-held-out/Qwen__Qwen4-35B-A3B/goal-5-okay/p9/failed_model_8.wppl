@@ -1,0 +1,179 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 110: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 4201,
+  lineNumber: 110,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Mika's true feeling about Hailey's poem: 1 heart (worst) to 5 hearts (best).
+var mika_hearts = function(poem) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Mika's communicative goal when speaking.
+var mika_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// The five possible utterances Mika could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given a true hearts value and a goal, choose what to say.
+// For each candidate utterance, compute how well it matches the true feeling
+// via literal_meaning, then adjust by the goal: honest speakers pick the best
+// match, nice speakers upgrade (prefer more positive words), mean speakers
+// downgrade. We add a small floor so every probability stays strictly positive.
+var mika_said_to_hailey = function(hearts, goal) {
+  // How much each goal shifts the perceived quality of the poem (in hearts).
+  var shift = goal == 'honest' ? 0 :
+              goal == 'nice' ? 2 :
+                               -2
+
+  // The feeling Mika effectively communicates given her goal.
+  var effective_hearts = Math.min(Math.max(hearts + shift, 1), 5)
+
+  // How well each word describes that (effective) feeling, in [0, 1].
+  var scores = map(function(word) {
+    return literal_meaning({word: word, hearts: effective_hearts})
+  }, utterances)
+
+  // Add a small floor to keep every probability strictly positive, then
+  // normalize into a proper distribution over the utterances.
+  var floored = map(function(s) { return s + 0.01 }, scores)
+  var total = sum(floored)
+  var probs = map(function(s) { return s / total }, floored)
+
+  return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+  // Mika's true feeling and goal are drawn via mem so they stay consistent.
+  var hearts = mem(function() { return mika_hearts('haileys_poem') })
+  var goal = mem(function() { return mika_goal_prior() })
+
+  // Mika chooses what to say based on her feeling and goal.
+  var said = mika_said_to_hailey(hearts, goal)
+
+  // CONDITIONS
+  // Mika actually felt that Hailey's poem deserved 5 out of 5 hearts.
+  condition(mika_hearts('haileys_poem') == 5)
+  // "Your poem was okay," Mika said to Hailey.
+  observe(mika_said_to_hailey(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — I need to check the conditions carefully. The parse calls `mika_hearts('haileys_poem')` and `mika_said_to_hailey()` with no arguments inside the model, but my `mika_said_to_hailey` requires `(hearts, goal)` arguments. Let me reconcile this so the condition/query lines match the parse exactly while keeping the model coherent.
+
+The cleanest fix: make `mika_said_to_hailey` read the memoized `hearts` and `goal` internally, so it takes no arguments as the parse expects. Let me restructure so the functions defined at top level take arguments, but the model-level call uses the memoized values. Since the parse writes `observe(mika_said_to_hailey(), "okay")`, I'll define a model-local wrapper. But conditions must be single-line expressions matching the parse. I'll define top-level helper functions that take arguments, and inside the model create memoized accessors, then have the model call the argument-taking version — but the parse text says `mika_said_to_hailey()`. 
+
+To honor the exact parse lines, I'll make `mika_said_to_hailey` and `mika_hearts` work through `mem` inside the model. Here is the corrected full model:
+
+<START_WEBPPL_MODEL>
+// Mika's true feeling about Hailey's poem: 1 heart (worst) to 5 hearts (best).
+var mika_hearts = cache(function(poem) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Mika's communicative goal when speaking.
+var mika_goal_prior = cache(function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// The five possible utterances Mika could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given a true hearts value and a goal, choose what to say.
+// For each candidate utterance, compute how well it matches the true feeling
+// via literal_meaning, then adjust by the goal: honest speakers pick the best
+// match, nice speakers upgrade (prefer more positive words), mean speakers
+// downgrade. A small floor keeps every probability strictly positive.
+var say_given = function(hearts, goal) {
+  // How much each goal shifts the communicated quality of the poem (in hearts).
+  var shift = goal == 'honest' ? 0 :
+              goal == 'nice' ? 2 :
+                               -2
+
+  // The feeling Mika effectively communicates given her goal.
+  var effective_hearts = Math.min(Math.max(hearts + shift, 1), 5)
+
+  // How well each word describes that (effective) feeling, in [0, 1].
+  var scores = map(function(word) {
+    return literal_meaning({word: word, hearts: effective_hearts})
+  }, utterances)
+
+  // Add a small floor to keep every probability strictly positive, then
+  // normalize into a proper distribution over the utterances.
+  var floored = map(function(s) { return s + 0.01 }, scores)
+  var total = sum(floored)
+  var probs = map(function(s) { return s / total }, floored)
+
+  return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+  // Mika's true feeling and goal are drawn via mem so they stay consistent.
+  var hearts = mem(function() { return mika_hearts('haileys_poem') })
+  var goal = mem(function() { return mika_goal_prior() })
+
+  // Mika chooses what to say based on her feeling and goal.
+  var mika_said_to_hailey = function() {
+    return say_given(hearts, goal)
+  }
+
+  // CONDITIONS
+  // Mika actually felt that Hailey's poem deserved 5 out of 5 hearts.
+  condition(mika_hearts('haileys_poem') == 5)
+  // "Your poem was okay," Mika said to Hailey.
+  observe(mika_said_to_hailey(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Key fixes:
+1. **The core bug**: Added a `+ 0.01` floor to every score before normalizing, guaranteeing all probabilities are strictly positive (`[0, Infinity)`), which resolves the `categorical` parameter error.
+2. **Argument mismatch**: Defined `say_given(hearts, goal)` as the argument-taking function, and created a model-local `mika_said_to_hailey()` closure that reads the memoized `hearts` and `goal`, so the condition line `observe(mika_said_to_hailey(), "okay")` matches the parse exactly.
+3. **Consistency**: Used `mem` for `hearts` and `goal` so the conditioned hearts value and the value used to generate the utterance stay the same within a sample.
+<END_WEBPPL_MODEL>

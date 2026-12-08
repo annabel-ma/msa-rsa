@@ -1,0 +1,241 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp7brx4jim.wppl:164
+
+163|             // Draw which goal dominates this utterance choice
+164|             var chosenGoal = categorical({
+     -----------------------------^
+165|                 ps: [pHonest, pNice, pMean],
+*/
+<START_WEBPPL_MODEL>
+// Model of Ann's communicative goals when saying "terrible" about a 1-heart dance
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The words available to describe the performance, ordered from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Ann's actual feeling about the dance: 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over the five levels; we condition on it being 1.
+    var hearts = mem(function() {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Helper: convert unnormalized log-weights to normalized probabilities.
+    var normalizeLogWeights = function(logWeights) {
+        var maxLW = max(function(x) { return x }, logWeights)
+        var weights = map(function(lw) { return Math.exp(lw - maxLW) }, logWeights)
+        var total = sum(weights)
+        return map(function(w) { return w / total }, weights)
+    }
+
+    // How well each word literally describes the true feeling, using the
+    // pre-calibrated literal_meaning function. Returns values in [0,1].
+    var literalMeaningScores = function(h) {
+        return map(function(w) {
+            return literal_meaning({word: w, hearts: h})
+        }, words)
+    }
+
+    // Compute the probability of each word under the honest goal given hearts h.
+    // An honest speaker picks the word whose literal meaning best matches their
+    // true feeling, using a softmax over literal-meaning scores.
+    var honestWordProbs = function(h) {
+        var scores = literalMeaningScores(h)
+        var sharpness = 8
+        var logWeights = map(function(s) { return sharpness * s }, scores)
+        return normalizeLogWeights(logWeights)
+    }
+
+    // Compute the probability of each word under the nice goal given hearts h.
+    // A nice speaker wants Diana to feel good, so they prefer positive-sounding
+    // words, with a small pull toward truth.
+    var niceWordProbs = function(h) {
+        var positivityScores = mapIndexed(function(i, w) {
+            return i / (words.length - 1)  // terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1
+        }, words)
+        var lmScores = literalMeaningScores(h)
+        var blendWeight = 0.2
+        var combined = mapIndexed(function(i, w) {
+            return (1 - blendWeight) * positivityScores[i] + blendWeight * lmScores[i]
+        }, words)
+        var sharpness = 6
+        var logWeights = map(function(s) { return sharpness * s }, combined)
+        return normalizeLogWeights(logWeights)
+    }
+
+    // Compute the probability of each word under the mean goal given hearts h.
+    // A mean speaker wants Diana to feel bad, preferring negative-sounding words.
+    var meanWordProbs = function(h) {
+        var negativityScores = mapIndexed(function(i, w) {
+            return 1 - i / (words.length - 1)  // terrible=1, bad=0.75, okay=0.5, good=0.25, amazing=0
+        }, words)
+        var lmScores = literalMeaningScores(h)
+        var blendWeight = 0.2
+        var combined = mapIndexed(function(i, w) {
+            return (1 - blendWeight) * negativityScores[i] + blendWeight * lmScores[i]
+        }, words)
+        var sharpness = 6
+        var logWeights = map(function(s) { return sharpness * s }, combined)
+        return normalizeLogWeights(logWeights)
+    }
+
+    // Ann's goal weights for honesty, niceness, and meanness.
+    // Each weight is drawn independently from a uniform distribution over [0,1],
+    // reflecting that these vary by person and situation. Higher weight = stronger drive.
+    var goal_weights = mem(function() {
+        return {
+            honest: uniformDraw([0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09,
+                                 0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19,
+                                 0.2, 0.21, 0.22, 0.23, 0.24, 0.25, 0.26, 0.27, 0.28, 0.29,
+                                 0.3, 0.31, 0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.38, 0.39,
+                                 0.4, 0.41, 0.42, 0.43, 0.44, 0.45, 0.46, 0.47, 0.48, 0.49,
+                                 0.5, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57, 0.58, 0.59,
+                                 0.6, 0.61, 0.62, 0.63, 0.64, 0.65, 0.66, 0.67, 0.68, 0.69,
+                                 0.7, 0.71, 0.72, 0.73, 0.74, 0.75, 0.76, 0.77, 0.78, 0.79,
+                                 0.8, 0.81, 0.82, 0.83, 0.84, 0.85, 0.86, 0.87, 0.88, 0.89,
+                                 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.0]),
+            nice:   uniformDraw([0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09,
+                                 0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19,
+                                 0.2, 0.21, 0.22, 0.23, 0.24, 0.25, 0.26, 0.27, 0.28, 0.29,
+                                 0.3, 0.31, 0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.38, 0.39,
+                                 0.4, 0.41, 0.42, 0.43, 0.44, 0.45, 0.46, 0.47, 0.48, 0.49,
+                                 0.5, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57, 0.58, 0.59,
+                                 0.6, 0.61, 0.62, 0.63, 0.64, 0.65, 0.66, 0.67, 0.68, 0.69,
+                                 0.7, 0.71, 0.72, 0.73, 0.74, 0.75, 0.76, 0.77, 0.78, 0.79,
+                                 0.8, 0.81, 0.82, 0.83, 0.84, 0.85, 0.86, 0.87, 0.88, 0.89,
+                                 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.0]),
+            mean:   uniformDraw([0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09,
+                                 0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19,
+                                 0.2, 0.21, 0.22, 0.23, 0.24, 0.25, 0.26, 0.27, 0.28, 0.29,
+                                 0.3, 0.31, 0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.38, 0.39,
+                                 0.4, 0.41, 0.42, 0.43, 0.44, 0.45, 0.46, 0.47, 0.48, 0.49,
+                                 0.5, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57, 0.58, 0.59,
+                                 0.6, 0.61, 0.62, 0.63, 0.64, 0.65, 0.66, 0.67, 0.68, 0.69,
+                                 0.7, 0.71, 0.72, 0.73, 0.74, 0.75, 0.76, 0.77, 0.78, 0.79,
+                                 0.8, 0.81, 0.82, 0.83, 0.84, 0.85, 0.86, 0.87, 0.88, 0.89,
+                                 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.0])
+        }
+    })
+
+    // The speaker (Ann) chooses an utterance by mixing the three goal-driven
+    // distributions according to her goal weights. This version uses factor()
+    // inside an Infer call so it returns a proper distribution compatible with observe().
+    var speaker = cache(function(h) {
+        return Infer({method: 'enumerate', model: function() {
+            var gw = goal_weights()
+            var totalWeight = gw.honest + gw.nice + gw.mean
+            var pHonest = gw.honest / totalWeight
+            var pNice   = gw.nice   / totalWeight
+            var pMean   = gw.mean   / totalWeight
+
+            // Draw which goal dominates this utterance choice
+            var chosenGoal = categorical({
+                ps: [pHonest, pNice, pMean],
+                vs: ['honest', 'nice', 'mean']
+            })
+
+            // Pick the utterance from the corresponding distribution
+            var probs = chosenGoal === 'honest' ? honestWordProbs(h) :
+                        chosenGoal === 'nice'   ? niceWordProbs(h)   :
+                                                  meanWordProbs(h)
+            var word = categorical({ps: probs, vs: words})
+            factor(Math.log(probs[_.indexOf(words, word)]))
+            return word
+        }})
+    })
+
+    // Compute the posterior probability that a specific goal was responsible for
+    // the observed utterance, given the known hearts value. We re-run inference
+    // conditioning on what was said and compute the marginal probability of each goal.
+    var probability_of_goal = function(goalName) {
+        var posteriorGoals = Infer({
+            method: 'SMC',
+            particles: 3000,
+            model: function() {
+                var honest_w = uniformDraw([0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09,
+                                 0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19,
+                                 0.2, 0.21, 0.22, 0.23, 0.24, 0.25, 0.26, 0.27, 0.28, 0.29,
+                                 0.3, 0.31, 0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.38, 0.39,
+                                 0.4, 0.41, 0.42, 0.43, 0.44, 0.45, 0.46, 0.47, 0.48, 0.49,
+                                 0.5, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57, 0.58, 0.59,
+                                 0.6, 0.61, 0.62, 0.63, 0.64, 0.65, 0.66, 0.67, 0.68, 0.69,
+                                 0.7, 0.71, 0.72, 0.73, 0.74, 0.75, 0.76, 0.77, 0.78, 0.79,
+                                 0.8, 0.81, 0.82, 0.83, 0.84, 0.85, 0.86, 0.87, 0.88, 0.89,
+                                 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.0])
+                var nice_w = uniformDraw([0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09,
+                                 0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19,
+                                 0.2, 0.21, 0.22, 0.23, 0.24, 0.25, 0.26, 0.27, 0.28, 0.29,
+                                 0.3, 0.31, 0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.38, 0.39,
+                                 0.4, 0.41, 0.42, 0.43, 0.44, 0.45, 0.46, 0.47, 0.48, 0.49,
+                                 0.5, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57, 0.58, 0.59,
+                                 0.6, 0.61, 0.62, 0.63, 0.64, 0.65, 0.66, 0.67, 0.68, 0.69,
+                                 0.7, 0.71, 0.72, 0.73, 0.74, 0.75, 0.76, 0.77, 0.78, 0.79,
+                                 0.8, 0.81, 0.82, 0.83, 0.84, 0.85, 0.86, 0.87, 0.88, 0.89,
+                                 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.0])
+                var mean_w = uniformDraw([0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09,
+                                 0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19,
+                                 0.2, 0.21, 0.22, 0.23, 0.24, 0.25, 0.26, 0.27, 0.28, 0.29,
+                                 0.3, 0.31, 0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.38, 0.39,
+                                 0.4, 0.41, 0.42, 0.43, 0.44, 0.45, 0.46, 0.47, 0.48, 0.49,
+                                 0.5, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57, 0.58, 0.59,
+                                 0.6, 0.61, 0.62, 0.63, 0.64, 0.65, 0.66, 0.67, 0.68, 0.69,
+                                 0.7, 0.71, 0.72, 0.73, 0.74, 0.75, 0.76, 0.77, 0.78, 0.79,
+                                 0.8, 0.81, 0.82, 0.83, 0.84, 0.85, 0.86, 0.87, 0.88, 0.89,
+                                 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.0])
+                var totalWeight = honest_w + nice_w + mean_w
+                var pHonest = honest_w / totalWeight
+                var pNice   = nice_w   / totalWeight
+                var pMean   = mean_w   / totalWeight
+
+                var chosenGoal = categorical({
+                    ps: [pHonest, pNice, pMean],
+                    vs: ['honest', 'nice', 'mean']
+                })
+
+                var h = 1  // conditioned: hearts = 1
+
+                var probs = chosenGoal === 'honest' ? honestWordProbs(h) :
+                            chosenGoal === 'nice'   ? niceWordProbs(h)   :
+                                                      meanWordProbs(h)
+                var word = categorical({ps: probs, vs: words})
+                factor(Math.log(probs[_.indexOf(words, word)]))
+
+                observe(word, 'terrible')
+
+                return chosenGoal
+            }
+        })
+        return posteriorGoals.score(goalName)
+    }
+
+    // CONDITIONS
+    // Ann actually felt that Diana's dance deserved 1 out of 5 hearts.
+    condition(hearts() === 1)
+    // "Your dance was terrible," Ann said to Diana.
+    observe(speaker(hearts()), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,99 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Victoria's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: reactions to baked goods tend to cluster around moderate ratings but spread across the full range.
+    var victoria_feeling = mem(function(person) {
+        return categorical({
+            ps: [0.15, 0.20, 0.30, 0.20, 0.15],
+            vs: [1, 2, 3, 4, 5]
+        })
+    })
+
+    // Whether Victoria wanted to be honest in her communication.
+    // Most people have a dispositional tendency toward honesty.
+    var wanted_to_be_honest = mem(function(person) {
+        return flip(0.8)
+    })
+
+    // The set of words Victoria could use to describe the cake.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Speaker model: given Victoria's true feeling and whether she wants to be honest,
+    // what word does she say? An honest speaker selects the word whose literal meaning
+    // best matches her actual feeling, with some noise due to imprecision in language.
+    // Always returns a distribution so that observe() can call .score() on it.
+    var speaker = function(person) {
+        return Infer({method: 'enumerate', model: function() {
+            var feeling = victoria_feeling(person)
+            var honest = wanted_to_be_honest(person)
+            var word = uniformDraw(utterances)
+            if (honest) {
+                // Honest speaker: weight by how well the word describes her feeling.
+                factor(Math.pow(literal_meaning({word: word, hearts: feeling}), 3) * 100)
+            }
+            // Dishonest speaker: no additional factor, so all words are equally likely.
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Victoria wanted to be honest.
+    condition(wanted_to_be_honest('victoria'))
+    // "Your cake was terrible," Victoria said to Jasmine.
+    observe(speaker('victoria'), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's cake?
+    return {
+        query1: victoria_feeling('victoria')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

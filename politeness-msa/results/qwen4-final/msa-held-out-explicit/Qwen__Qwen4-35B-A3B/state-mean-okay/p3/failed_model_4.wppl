@@ -1,0 +1,145 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 145: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 5334,
+  lineNumber: 145,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, RSA models of politeness and meanness.
+
+// set of possible utterances and their implied valence levels (0 = worst, 1 = best)
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_valences = [0.0, 0.25, 0.5, 0.75, 1.0]
+
+// hearts scale: maps heart level (1-5) to valence (0-1)
+var heart_to_valence = function(hearts) {
+  return (hearts - 1) / 4
+}
+
+// Compute utility of each utterance given felt valence and goal weights
+// goal_weights is [honesty_weight, niceness_weight, meanness_weight], summing to 1
+var utterance_utility = function(felt_valence, goal_weights) {
+  var honesty_w = goal_weights[0]
+  var niceness_w = goal_weights[1]
+  var meanness_w = goal_weights[2]
+
+  return mapIndexed(function(i, u) {
+    var implied_v = utterance_valences[i]
+
+    // Honesty: how literally accurate is this word for the true feeling? (uses literal_meaning)
+    var honesty_score = literal_meaning({word: u, hearts: Math.round(felt_valence * 4) + 1})
+
+    // Niceness: reward when implied valence exceeds true feeling (uplift for listener)
+    var niceness_score = Math.max(0, implied_v - felt_valence)
+
+    // Meanness: reward when implied valence falls below true feeling (downgrade for listener)
+    var meanness_score = Math.max(0, felt_valence - implied_v)
+
+    return honesty_w * honesty_score + niceness_w * niceness_score + meanness_w * meanness_score
+  }, utterances)
+}
+
+// Softmax choice over utterances with temperature parameter
+var choose_utterance = function(utilities, temp) {
+  var max_u = max(function(x) { return x }, utilities)
+  var exp_utilities = map(function(u) { return Math.exp((u - max_u) / temp) }, utilities)
+  var total_exp = sum(exp_utilities)
+  var probs = map(function(e) { return e / total_exp }, exp_utilities)
+  return categorical(probs, utterances)
+}
+
+// Distribution over what a person could say about something
+var said_by_person = function({person, about}) {
+  return Infer({method: 'enumerate', model: function() {
+    // Latent quality of the work (0-1 scale, centered around 0.5)
+    var song_quality = Beta(2, 2)()
+
+    // Felt valence depends on song quality with individual variation (noisy perception)
+    var felt_valence_raw = gaussian(song_quality, 0.2)
+    var felt_valence = Math.max(0, Math.min(1, felt_valence_raw))
+
+    // Goal weights: honesty, niceness, meanness drawn from Dirichlet(1,1,1) = uniform over simplex
+    var raw = dirichlet([1, 1, 1])
+    var goal_weights = [raw[0], raw[1], raw[2]]
+
+    // Compute utilities for each possible utterance
+    var utilities = utterance_utility(felt_valence, goal_weights)
+
+    // Stochastic choice via softmax (temperature controls rationality)
+    return choose_utterance(utilities, 0.3)
+  }})
+}
+
+// Whether a person wanted to be mean (meanness is the dominant communicative goal)
+var wanted_to_be_mean = function(person) {
+  return Infer({method: 'enumerate', model: function() {
+    var raw = dirichlet([1, 1, 1])
+    var meanness_weight = raw[2]
+    factor(meanness_weight > 0.4 ? 0 : -1e10)
+    return true
+  }})
+}
+
+// On a scale from 1 to 5 hearts, how did a person actually feel about something?
+var felt_hearts = function(person, about) {
+  return Infer({method: 'enumerate', model: function() {
+    var song_quality = Beta(2, 2)()
+    var felt_valence_raw = gaussian(song_quality, 0.2)
+    var felt_valence = Math.max(0, Math.min(1, felt_valence_raw))
+    var hearts = Math.round(felt_valence * 4) + 1
+    return hearts
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Victoria wanted to be mean.
+  condition(wanted_to_be_mean('victoria'))
+
+  // "Your song was okay," Victoria said to Jasmine.
+  observe(said_by_person({person: 'victoria', about: 'jasmine_song'}), 'okay')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's song?
+  return {
+    query1: felt_hearts('victoria', 'jasmine_song')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+```
+
+**Key modeling decisions:**
+
+1. **Song quality → felt valence**: Song quality is drawn from Beta(2,2) (centered at 0.5). Victoria's felt valence is a noisy Gaussian observation of quality, clamped to [0,1].
+
+2. **Goal weights via Dirichlet(1,1,1)**: Uniform over the simplex, so no prior bias toward any goal. The condition `wanted_to_be_mean` filters to worlds where meanness weight > 0.4.
+
+3. **Three-goal utility function**: 
+   - **Honesty** uses `literal_meaning` to score how accurately each word describes the true feeling
+   - **Niceness** rewards saying something better than the truth (`implied > felt`)  
+   - **Meanness** rewards saying something worse than the truth (`felt > implied`)
+
+4. **Softmax choice** with temperature 0.3 allows stochastic but mostly rational utterance selection.
+
+5. **Inference result**: Since Victoria was mean and chose "okay" (valence 0.5) rather than "bad" or "terrible", the model infers her true feeling was likely above "okay" — she restrained her meanness, suggesting she genuinely liked the song.
+<END_WEBPPL_MODEL>

@@ -1,0 +1,135 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // John's actual feeling about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We assume a uniform prior since Bob had no idea what people thought.
+    var actual_feeling = mem(function({person, about}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether a person wants to be nice in this situation.
+    // This is a latent variable that we will condition on.
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // How much a person values honesty vs. niceness.
+    // These weights determine how the speaker balances goals when choosing words.
+    // Drawn from discrete distributions over [0, 0.25, 0.5, 0.75, 1.0] to approximate continuous priors.
+    var honesty_weight = mem(function(person) {
+        return uniformDraw([0, 0.25, 0.5, 0.75, 1.0])
+    })
+
+    var niceness_weight = mem(function(person) {
+        return uniformDraw([0, 0.25, 0.5, 0.75, 1.0])
+    })
+
+    // The set of possible utterances John could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Niceness utility: how much saying this word would make the listener feel good.
+    // Higher for positive words regardless of actual feeling.
+    var niceness_utility = function({word}) {
+        // Words that are more positive give higher niceness utility.
+        var niceness_map = {
+            'terrible': 0.0,
+            'bad': 0.25,
+            'okay': 0.5,
+            'good': 0.75,
+            'amazing': 1.0
+        }
+        return niceness_map[word]
+    }
+
+    // Speaker model: John chooses what to say based on his actual feeling and goals.
+    // He balances honesty (matching words to true feeling) and niceness (saying positive things).
+    var speaker_said = function({person, about}) {
+        return Infer({method: 'enumerate', model: function() {
+            var feeling = actual_feeling({person: person, about: about})
+            var nice = wanted_to_be_nice(person)
+            var h_weight = honesty_weight(person)
+            var n_weight = niceness_weight(person)
+
+            // If John doesn't want to be nice, he's purely honest.
+            // If he does want to be nice, he balances both goals.
+            var effective_honesty = nice ? h_weight : h_weight + n_weight
+            var effective_niceness = nice ? n_weight : 0
+
+            // Compute unnormalized scores for each utterance using factor().
+            // Each word gets a score combining honesty match and niceness utility.
+            map(function(word) {
+                var honesty_score = literal_meaning({word: word, hearts: feeling})
+                var nice_score = niceness_utility({word: word})
+                var combined = effective_honesty * honesty_score + effective_niceness * nice_score
+                // Use log-scale factor to avoid zero-probability issues.
+                // Add small epsilon so even zero-combined words have minimal probability.
+                factor(Math.log(combined + 0.001))
+            }, utterances)
+
+            // Return a uniformly chosen word; the factors above reweight the distribution.
+            return uniformDraw(utterances)
+        }})
+    }
+
+    // CONDITIONS
+    // John wanted to be nice.
+    condition(wanted_to_be_nice('john'))
+
+    // "Your monologue was good," John said to Bob.
+    observe(speaker_said({person: 'john', about: 'monologue'}), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's monologue?
+    return {
+        query1: actual_feeling({person: 'john', about: 'monologue'})
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,96 @@
+<START_WEBPPL_MODEL>
+
+// Mika's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+var hearts = mem(function(who) {
+  // Prior over how many hearts someone might feel an app deserves.
+  uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Mika's goal when responding: honest, nice, or mean.
+var mika_goal = function() {
+  // Each goal is equally likely as a prior.
+  uniformDraw(['honest', 'nice', 'mean'])
+}
+
+// The set of words Mika could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given a goal and true hearts rating, compute the probability distribution over words.
+var wordDistribution = function(goal, h) {
+  // Get literal meaning scores for each word given the true hearts rating.
+  var literalScores = map(function(word) {
+    return literal_meaning({word: word, hearts: h})
+  }, utterances)
+
+  if (goal === 'honest') {
+    // An honest speaker picks the word whose literal meaning best matches her true feeling.
+    // Probability proportional to literal meaning score.
+    var total = sum(literalScores) + 0.001 // small epsilon to avoid division by zero
+    return map(function(s) { return s / total }, literalScores)
+  } else if (goal === 'nice') {
+    // A nice speaker softens feedback: shifts weight toward more positive words.
+    // We shift the hearts used for computing literal meanings upward by 1.
+    var shiftedHearts = Math.min(h + 1, 5)
+    var shiftedScores = map(function(word) {
+      return literal_meaning({word: word, hearts: shiftedHearts})
+    }, utterances)
+    // Blend between honest and shifted scores to model partial softening.
+    var blendedScores = mapIndexed(function(i, s) {
+      return 0.3 * literalScores[i] + 0.7 * shiftedScores[i]
+    }, shiftedScores)
+    var total = sum(blendedScores) + 0.001
+    return map(function(s) { return s / total }, blendedScores)
+  } else {
+    // A mean speaker distorts downward: shifts weight toward more negative words.
+    // We shift the hearts used for computing literal meanings downward by 1.
+    var shiftedHearts = Math.max(h - 1, 1)
+    var shiftedScores = map(function(word) {
+      return literal_meaning({word: word, hearts: shiftedHearts})
+    }, utterances)
+    // Blend between honest and shifted scores to model partial harshness.
+    var blendedScores = mapIndexed(function(i, s) {
+      return 0.3 * literalScores[i] + 0.7 * shiftedScores[i]
+    }, shiftedScores)
+    var total = sum(blendedScores) + 0.001
+    return map(function(s) { return s / total }, blendedScores)
+  }
+}
+
+// Speaker model: given the speaker's name and their true hearts, what word do they say?
+// Returns a distribution over utterances.
+var speaker_said = function({speaker, hearts: h}) {
+  Infer({method: 'enumerate', model: function() {
+    var goal = mika_goal()
+    var probs = wordDistribution(goal, h)
+    var word = categorical({vs: utterances, ps: probs})
+    return word
+  }})
+}
+
+var model = function() {
+  // Draw Mika's true feeling (conditioned below).
+  var h = hearts('mika')
+
+  // CONDITIONS
+  // Mika actually felt that Hailey's app deserved 2 out of 5 hearts.
+  condition(hearts('mika') == 2)
+  // "Your app was okay," Mika said to Hailey.
+  observe(speaker_said({speaker: 'mika', hearts: 2}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: mika_goal() == "honest",
+    query2: mika_goal() == "nice",
+    query3: mika_goal() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

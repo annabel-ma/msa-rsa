@@ -1,0 +1,66 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Jenny's actual feeling about Karen's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Each communicative goal has an independent weight drawn from a Beta distribution over positive values.
+    // Higher weight means that goal mattered more to Jenny in this situation.
+    var goal_weights = mem(function() {
+        return {
+            honest: beta({a: 2, b: 5}),   // mean ~0.29, mostly low but sometimes high
+            nice: beta({a: 2, b: 5}),      // mean ~0.29
+            mean: beta({a: 2, b: 5})       // mean ~0.29
+        }
+    })
+
+    // Jenny selects one of five possible utterances by maximizing a utility function
+    // that combines how well each word matches her true feeling (honesty),
+    // how much it makes Karen feel better than the truth (niceness),
+    // and how much it makes Karen feel worse than the truth (meanness).
+    // Returns a distribution over utterances with log-probabilities proportional to utility.
+    var speaker_said = function({person, hearts}) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var target_hearts = [1, 2, 3, 4, 5]
+        var gw = goal_weights()
+
+        return Infer({method: 'enumerate', model: function() {
+            var w = categorical({vs: words, ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+            var i = _.indexOf(words, w)
+            var t = target_hearts[i]
+            var lm = literal_meaning({word: w, hearts: hearts})
+            // Utility combines all three weighted goals:
+            //   Honesty: how accurately the word reflects Jenny's true feeling
+            //   Niceness: how much the word upgrades Karen's perceived quality above the truth
+            //   Meanness: how much the word downgrades Karen's perceived quality below the truth
+            var utility = gw.honest * lm + gw.nice * (t - hearts) / 4 + gw.mean * (hearts - t) / 4
+            factor(utility)
+            return w
+        }})
+    }
+
+    // CONDITIONS
+    // Jenny actually felt that Karen's solo deserved 1 out of 5 hearts.
+    condition(hearts('jenny') == 1)
+    // "Your solo was bad," Jenny said to Karen.
+    observe(speaker_said({person: 'jenny', hearts: hearts('jenny')}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    // A goal is considered "active" if its weight exceeds the average of all three goal weights.
+    var gw = goal_weights()
+    var avg_weight = (gw.honest + gw.nice + gw.mean) / 3
+    return {
+        query1: gw.honest > avg_weight,
+        query2: gw.nice > avg_weight,
+        query3: gw.mean > avg_weight
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

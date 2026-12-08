@@ -1,0 +1,115 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmp851x4eta.wppl:124
+
+123|   // Fiona wanted to be honest.
+124|   condition(wanted_to_be_honest('fiona'))
+     --^
+125|   // "Your presentation was amazing," Fiona said to Yvonne.
+*/
+<START_WEBPPL_MODEL>
+// Model: Fiona's feedback to Yvonne about a presentation, using an RSA-style pragmatic speaker model.
+
+// The five possible felt levels in hearts (1 = worst, 5 = best)
+var heart_levels = [1, 2, 3, 4, 5]
+
+// The five possible utterances
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over how many hearts someone feels about a presentation.
+// Presentations are generally okay-to-good, with natural variation.
+var felt_hearts_prior = function() {
+  // Priors centered around "okay" (3 hearts), with some spread
+  var ps = [0.1, 0.2, 0.35, 0.25, 0.1]
+  return categorical({vs: heart_levels, ps: ps})
+}
+
+// Goal weights for honesty, niceness, and meanness.
+// Each weight is on [0, 1] and varies by person and situation.
+var goal_weights = function({person}) {
+  var honesty = uniform(0, 1)
+  var niceness = uniform(0, 1)
+  var meanness = uniform(0, 1)
+  return {
+    honesty: honesty,
+    niceness: niceness,
+    meanness: meanness
+  }
+}
+
+// Returns true if this person wanted to be honest,
+// meaning their honesty weight dominates the other goals.
+var wanted_to_be_honest = function(person) {
+  var weights = mem(function() { return goal_weights({person: person}) })
+  return weights.honesty > weights.niceness && weights.honesty > weights.meanness
+}
+
+// The speaker model: given felt hearts and goal weights, choose an utterance.
+// Uses mem to access the shared felt_hearts and goal_weights values.
+var said = function({speaker, words}) {
+  return Infer({method: 'enumerate', model: function() {
+    var weights = mem(function() { return goal_weights({person: speaker}) })
+    var hearts = mem(felt_hearts_prior)
+
+    // Compute a utility for each possible utterance
+    var utilities = map(function(utt) {
+      // How well this word matches the true feeling (honesty component)
+      var honest_score = literal_meaning({word: utt, hearts: hearts})
+
+      // Niceness: prefer words that are more positive than the true feeling
+      var nice_target = Math.min(hearts + 1, 5)
+      var nice_score = literal_meaning({word: utt, hearts: nice_target})
+
+      // Meanness: prefer words that are worse than what was felt
+      var mean_target = Math.max(hearts - 1, 1)
+      var mean_score = literal_meaning({word: utt, hearts: mean_target})
+
+      // Combine goals weighted by their importance
+      var total_utility = weights.honesty * honest_score +
+                          weights.niceness * nice_score +
+                          weights.meanness * mean_score
+
+      return total_utility
+    }, utterance_options)
+
+    // Normalize utilities into probabilities via softmax
+    var max_util = max(function(x) { return x }, utilities)
+    var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+    var sum_exp = sum(exp_utilities)
+    var probs = map(function(eu) { return eu / sum_exp }, exp_utilities)
+
+    // Draw and return the chosen utterance
+    return categorical({vs: utterance_options, ps: probs})
+  }})
+}
+
+// felt_hearts returns the person's felt evaluation in hearts
+var felt_hearts = function({person}) {
+  return mem(felt_hearts_prior)
+}
+
+var model = function() {
+  // CONDITIONS
+  // Fiona wanted to be honest.
+  condition(wanted_to_be_honest('fiona'))
+  // "Your presentation was amazing," Fiona said to Yvonne.
+  observe(said({speaker: 'fiona', words: 'amazing'}), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Fiona actually felt about Yvonne's presentation?
+  return {
+    query1: felt_hearts({person: 'fiona'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

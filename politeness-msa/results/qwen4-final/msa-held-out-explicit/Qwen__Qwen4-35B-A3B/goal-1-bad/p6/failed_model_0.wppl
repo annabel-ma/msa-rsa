@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     -------------------------^
+203| }
+
+    at /tmp/tmpo0qd5yy2.wppl:7
+
+6| var max = function(f, ar){ 
+7|     return maxWith(f, ar)[1]
+   -----------^
+8| }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Words on a scale from terrible to amazing, corresponding to heart levels 1-5
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word literally describes a given heart level (0 to 1)
+    var wordFitMatrix = map(function(heartLevel) {
+        return map(function(word) {
+            return literal_meaning({word: word, hearts: heartLevel})
+        }, words)
+    }, [1, 2, 3, 4, 5])
+
+    // A speaker's communicative goal: honest, nice, or mean
+    // Each person has different propensities toward each goal
+    var colin_goal = mem(function(speaker) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+    })
+
+    // What a speaker says given their true feeling (hearts) and their goal
+    // Depends on both the literal fit of each word and how well it serves the goal
+    var colin_said = cache(function({speaker, hearts}) {
+        var goal = colin_goal(speaker)
+        var heartIndex = hearts - 1
+        var fits = wordFitMatrix[heartIndex]
+
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            var wordIndex = _.indexOf(words, word)
+            var literalFit = fits[wordIndex]
+
+            if (goal == 'honest') {
+                // Honest speakers choose words that accurately reflect their feelings
+                factor(5 * literalFit)
+            } else if (goal == 'nice') {
+                // Nice speakers shift upward: prefer words that describe higher heart levels
+                var maxHeartIndex = Math.max(heartIndex, 0)
+                var niceFits = map(function(i) { return wordFitMatrix[i][wordIndex] }, _.range(maxHeartIndex + 1))
+                var bestNiceFit = max(niceFits)
+                factor(5 * bestNiceFit)
+            } else {
+                // Mean speakers shift downward: prefer words that describe lower heart levels
+                var minHeartIndex = Math.min(heartIndex, words.length - 1)
+                var meanFits = map(function(i) { return wordFitMatrix[i][wordIndex] }, _.range(minHeartIndex, words.length))
+                var bestMeanFit = max(meanFits)
+                factor(5 * bestMeanFit)
+            }
+            return word
+        }})
+    })
+
+    // Colin's actual feeling about the dance, on a scale from 1 to 5 hearts
+    var colin_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // CONDITIONS
+    // Colin actually felt that Greg's dance deserved 1 out of 5 hearts.
+    condition(colin_hearts('colin') == 1)
+    // "Your dance was bad," Colin said to Greg.
+    observe(colin_said({speaker: 'colin', hearts: 1}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: colin_goal('colin') == 'honest',
+        query2: colin_goal('colin') == 'nice',
+        query3: colin_goal('colin') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

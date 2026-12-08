@@ -1,0 +1,103 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Words on a scale from terrible to amazing, corresponding to heart levels 1-5
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Colin's actual feeling about the dance, on a scale from 1 to 5 hearts
+    var colin_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // A speaker's communicative goal: honest, nice, or mean
+    var colin_goal = mem(function(speaker) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+    })
+
+    // What a speaker says given their true feeling (hearts) and their goal
+    // Depends on both the literal fit of each word and how well it serves the goal
+    var colin_said = mem(function({speaker, hearts}) {
+        var goal = colin_goal(speaker)
+
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+
+            if (goal == 'honest') {
+                // Honest speakers choose words that accurately reflect their feelings
+                factor(5 * literal_meaning({word: word, hearts: hearts}))
+            } else if (goal == 'nice') {
+                // Nice speakers shift upward: prefer words that describe higher heart levels
+                var shiftedHearts = Math.min(hearts + 2, 5)
+                factor(5 * literal_meaning({word: word, hearts: shiftedHearts}))
+            } else {
+                // Mean speakers shift downward: prefer words that describe lower heart levels
+                var shiftedHearts = Math.max(hearts - 2, 1)
+                factor(5 * literal_meaning({word: word, hearts: shiftedHearts}))
+            }
+            return word
+        }})
+    })
+
+    // CONDITIONS
+    // Colin actually felt that Greg's dance deserved 1 out of 5 hearts.
+    condition(colin_hearts('colin') == 1)
+    // "Your dance was bad," Colin said to Greg.
+    observe(colin_said({speaker: 'colin', hearts: 1}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: colin_goal('colin') == 'honest',
+        query2: colin_goal('colin') == 'nice',
+        query3: colin_goal('colin') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

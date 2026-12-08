@@ -1,0 +1,213 @@
+# score: 2.0
+<START_SCRATCHPAD>
+The model describes a pragmatic speaker (Zack) who must choose how to communicate their true evaluation of Steven's review to Steven.
+
+**Core state variables:**
+
+1. **zacks_hearts**: Zack's actual feeling about the review, drawn from 1 to 5 hearts (1 = worst, 5 = best). This is conditioned to be 1 heart in this scenario.
+
+2. **zacks_goals**: The relative importance Zack places on three communicative goals — being honest (telling the truth), being nice (making Steven feel good), and being mean (making Steven feel bad). These are drawn as continuous weights from some prior distribution (e.g., uniform or Dirichlet-like over [0,1] for each goal).
+
+3. **utterance_options**: The set of words Zack could say: "terrible", "bad", "okay", "good", "amazing". Each word corresponds to a different number of hearts via `literal_meaning`: terrible ≈ 1 heart, bad ≈ 2 hearts, okay ≈ 3 hearts, good ≈ 4 hearts, amazing ≈ 5 hearts.
+
+**Causal structure of the utterance choice:**
+
+Zack chooses an utterance by weighing his three goals. For each candidate word, he computes a utility that is a weighted combination of:
+- **Honesty utility**: How accurately the word reflects his true feeling (how many hearts it deserved vs. how many the word implies). This is captured by `literal_meaning({word: ..., hearts: zacks_hearts})`.
+- **Niceness utility**: How much saying this word would make Steven feel good. A word with more hearts than the true feeling is nicer; a word with fewer hearts is less nice.
+- **Meanness utility**: How much saying this word would make Steven feel bad. A word with fewer hearts than the true feeling is meaner; a word with more hearts is less mean.
+
+The total utility for each word is: honesty_weight × honesty_utility + niceness_weight × niceness_utility + mean_weight × mean_utility. Zack then chooses the word with the highest utility (possibly with some softmax noise controlled by a temperature/optimality parameter).
+
+**Key dependencies:**
+- The utterance depends on both zacks_hearts (the true feeling) and zacks_goals (the motivational weights).
+- Given that we observe the utterance "terrible" and know zacks_hearts = 1, we can reason backward about which goals were most likely active. Since "terrible" matches the true feeling exactly (1 heart), honesty was well-served. But being mean also aligns with saying something harsh. Being nice does NOT align with saying "terrible" when the true feeling is already at the minimum — unless niceness is defined differently. Actually, since the review already deserved 1 heart, saying "terrible" is honest but not particularly nice. So the observation should shift probability toward honesty and meanness, away from niceness.
+
+**Concept trace:**
+
+- zacks_hearts (conditioned to 1)
+- zacks_goals (honesty weight, niceness weight, mean weight)
+- utterance_options (terrible, bad, okay, good, amazing)
+- word_to_hearts (mapping each word to its implied heart value)
+- honesty_utility (depends on zacks_hearts, word_to_hearts)
+- niceness_utility (depends on zacks_hearts, word_to_hearts)
+- mean_utility (depends on zacks_hearts, word_to_hearts)
+- utterance_utility (depends on zacks_goals, honesty_utility, niceness_utility, mean_utility)
+- zack_said (depends on utterance_utility, zacks_hearts, zacks_goals) — a distribution over utterances
+- zacks_goal (depends on zacks_goals) — returns which goal has the highest weight, or the query asks about the posterior probability of each goal being dominant
+
+Wait — looking at the queries more carefully, they ask "how likely do you think it is that Zack's goal was to be honest/nice/mean." This suggests that zacks_goal is a single categorical variable (one of "honest", "nice", "mean") rather than separate weights. Let me reconsider.
+
+Actually, re-reading the background: "How much each of these goals matters differs from person to person and from situation to situation." This suggests multiple goals all matter to varying degrees. But the queries ask about the likelihood of each specific goal. Perhaps the model should have a primary goal (categorical) plus secondary weighting, or perhaps the goals are continuous weights and the query asks about the marginal probability that each weight exceeds the others.
+
+Given the query format `zacks_goal == "honest"`, it seems like zacks_goal is a categorical variable representing Zack's dominant or primary communicative goal. So:
+
+- zacks_goal: categorical over ["honest", "nice", "mean"], representing which goal primarily drove Zack's choice.
+- zacks_hearts: 1 to 5 hearts (conditioned to 1).
+- The utterance distribution depends on zacks_goal and zacks_hearts: given a primary goal and a true feeling, Zack picks the word that best serves that goal. If goal is "honest," he picks the word closest to his true hearts. If goal is "nice," he picks a word that sounds positive. If goal is "mean," he picks a word that sounds negative.
+
+But there could also be noise/soft optimization. And the goals might not fully determine the word — there's uncertainty.
+
+Let me refine:
+
+- zacks_goal: categorical, one of "honest", "nice", "mean"
+- zacks_hearts: integer 1–5, conditioned to 1
+- For each possible utterance, compute a score based on zacks_goal and zacks_hearts:
+  - If goal is "honest": score = literal_meaning({word: w, hearts: zacks_hearts}) — higher is better
+  - If goal is "nice": score = 1 - literal_meaning({word: w, hearts: zacks_hearts}) — words that are more positive than reality score higher (nicer)
+  - If goal is "mean": score = literal_meaning({word: w, hearts: zacks_hearts}) inverted... actually mean means making them feel bad, so choosing a very negative word. Score = 1 - literal_meaning({word: w, hearts: high_value})? 
+
+Hmm, let me think about this differently using the literal_meaning function. literal_meaning({word: 'terrible', hearts: 1}) would be high (close to 1) because "terrible" accurately describes 1 heart. literal_meaning({word: 'amazing', hearts: 1}) would be low.
+
+For honesty: prefer words where literal_meaning is high (accurate).
+For niceness: prefer words that are more positive than the truth, i.e., words with higher heart values than what's true. So prefer words where literal_meaning({word: w, hearts: 5}) is high relative to literal_meaning({word: w, hearts: zacks_hearts}). Or simply: niceness utility = the word's implied hearts minus actual hearts (want positive gap).
+For mean: prefer words that are more negative, i.e., lower implied hearts. Mean utility = actual hearts minus word's implied hearts (want positive gap, meaning the word is worse than reality).
+
+Actually, simpler approach: each goal contributes a utility for each word option, and the speaker picks via softmax over total utilities.
+
+Let me structure the concepts properly:
+
+- zacks_goal (categorical: honest, nice, mean)
+- zacks_hearts (integer 1–5)
+- word_options (list of 5 words)
+- word_hearts (mapping each word to its heart equivalent: terrible=1, bad=2, okay=3, good=4, amazing=5)
+- goal_utility(word, goal, hearts): utility of saying a given word under a given goal
+- utterance_distribution(goal, hearts): distribution over words given goal and hearts, incorporating noise
+- zack_said(): distribution over words (the speaker model)
+- zacks_goal: the queried variable
+
+Dependencies:
+- goal_utility depends on zacks_goal, zacks_hearts, word_options, word_hearts
+- utterance_distribution depends on goal_utility
+- zack_said depends on utterance_distribution, zacks_goal, zacks_hearts
+
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- zacks_hearts
+- zacks_goal
+- word_options
+- word_hearts
+- goal_utility
+  - depends on: zacks_goal, zacks_hearts, word_options, word_hearts
+- utterance_distribution
+  - depends on: goal_utility
+- zack_said
+  - depends on: utterance_distribution, zacks_goal, zacks_hearts
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: map words to heart values
+var word_hearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var word_options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Utility of saying a given word under a given goal and true hearts
+var goal_utility = function(word, goal, hearts) {
+  var lm = literal_meaning({word: word, hearts: hearts});
+  if (goal === 'honest') {
+    // Honest: prefer words that accurately reflect the truth
+    return lm;
+  } else if (goal === 'nice') {
+    // Nice: prefer words that are more positive than reality
+    // If hearts is low, saying something positive is nice
+    // Niceness = how much the word overstates positivity
+    var word_h = word_hearts[word];
+    return Math.max(0, (word_h - hearts) / 4);
+  } else { // 'mean'
+    // Mean: prefer words that are more negative than reality
+    var word_h = word_hearts[word];
+    return Math.max(0, (hearts - word_h) / 4);
+  }
+};
+
+// Distribution over utterances given goal and hearts (with some noise)
+var utterance_distribution = function(goal, hearts) {
+  var alphas = map(function(w) {
+    return Math.exp(goal_utility(w, goal, hearts) * 3); // temperature scaling
+  }, word_options);
+  return categorical(alphas, word_options);
+};
+
+// Zack's said distribution - marginalizes over goal
+var zack_said = function() {
+  var goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+  var hearts = mem(function() {
+    return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5]);
+  });
+  condition(zacks_hearts() == 1);
+  return utterance_distribution(goal, hearts);
+};
+
+// Zack's hearts (conditioned externally)
+var zacks_hearts = function() {
+  return mem(function() {
+    return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5]);
+  });
+};
+
+// Zack's goal
+var zacks_goal = function() {
+  return mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+};
+
+// CONDITIONS
+condition(zacks_hearts() == 1);
+observe(zack_said(), "terrible");
+
+// QUERIES
+Query 1: zacks_goal() == "honest"
+Query 2: zacks_goal() == "nice"
+Query 3: zacks_goal() == "mean"
+```
+
+Wait, I need to be more careful about the structure. Let me reconsider and rewrite cleanly.
+
+The issue is that `zack_said` needs to reference `zacks_goal` and `zacks_hearts` consistently within the same `mem` scope. Let me restructure:
+
+```webppl
+var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+var word_options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var goal_utility = function(word, goal, hearts) {
+  var lm = literal_meaning({word: word, hearts: hearts});
+  if (goal === 'honest') {
+    return lm;
+  } else if (goal === 'nice') {
+    var word_h = word_hearts[word];
+    return Math.max(0, (word_h - hearts) / 4);
+  } else {
+    var word_h = word_hearts[word];
+    return Math.max(0, (hearts - word_h) / 4);
+  }
+};
+
+var utterance_dist = function(goal, hearts) {
+  var scores = map(function(w) {
+    return goal_utility(w, goal, hearts) * 3;
+  }, word_options);
+  return categorical(scores.map(Math.exp), word_options);
+};
+
+var zacks_hearts = function() {
+  return mem(function() {
+    return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5]);
+  });
+};
+
+var zacks_goal = function() {
+  return mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest
+<END_SCRATCHPAD>

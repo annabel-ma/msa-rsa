@@ -1,0 +1,134 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Kara wrote a review and has no idea what people think of it. Molly read the review and forms an actual feeling about it, modeled as a number of hearts from 1 (worst) to 5 (best). This actual feeling is drawn from some prior distribution over heart ratings — perhaps centered around a middle value like 3, reflecting that most reviews are neither great nor terrible.
+
+Molly also has a niceness motivation: she may or may not want to be nice to Kara. Wanting to be nice is a binary disposition. In this scenario, we condition on Molly wanting to be nice.
+
+When Molly speaks, she chooses among five possible utterances: "terrible," "bad," "okay," "good," or "amazing." Each utterance corresponds to a label for a range of feelings. The mapping from words to how well they describe a given feeling level is captured by the `literal_meaning` function, which returns a value between 0 and 1 indicating how well each word matches a given heart rating.
+
+If Molly did not care about being nice, she would choose her utterance in proportion to how literally well each word describes her actual feeling — i.e., proportional to the literal meaning score of each word given her true hearts.
+
+If Molly wants to be nice, she biases her choice toward more positive utterances. She still considers all five options but upweights the more positive ones ("good" and "amazing") relative to their literal fit. The degree of upweighting reflects how much she inflates her praise beyond her true belief. One natural way to model this is to have her pick the utterance that maximizes a combination of literal fit and a bonus for positivity, or equivalently, to shift her effective perception upward before applying the literal-meaning-to-utterance mapping.
+
+A listener (us) who knows Molly wanted to be nice interprets her statement "amazing" by reasoning backward: given that Molly wanted to be nice and said "amazing," what is her actual feeling likely to be? The listener infers that Molly's true feeling is probably lower than "amazing" would suggest if she were fully honest, because niceness introduces an upward bias. However, the exact degree of discount depends on how strong Molly's niceness bias is.
+
+The key inference is: observe that Molly said "amazing" and that she wanted to be nice, then infer the posterior distribution over her actual feeling (hearts). Because niceness inflates praise, the posterior should be shifted downward relative to what a purely literal interpretation would yield.
+
+Concepts and dependencies:
+- actual_feeling_hearts: Molly's true feeling about the review, 1–5 hearts, drawn from a prior.
+- wanted_to_be_nice: whether Molly has a niceness motivation (binary).
+- utterance_options: the set of words Molly could say.
+- said_molly: the word Molly actually says, chosen based on her actual feeling and niceness motivation via a pragmatic speaker model.
+- literal_meaning: maps a word and a heart rating to a compatibility score.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- actual_feeling_hearts
+  - depends on: prior over heart ratings
+
+- wanted_to_be_nice
+  - depends on: niceness prior
+
+- literal_meaning
+  - depends on: word, hearts
+
+- speaker_utterance_distribution
+  - depends on: actual_feeling_hearts, wanted_to_be_nice, literal_meaning, utterance_options
+
+- said_molly
+  - depends on: speaker_utterance_distribution
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: prior over Molly's actual feeling (1-5 hearts)
+var actual_feeling_hearts = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+};
+
+// Helper: whether Molly wants to be nice
+var wanted_to_be_nice = function(name) {
+    // Prior probability of wanting to be nice; conditioned externally
+    return flip(0.5)
+};
+
+// The set of utterances Molly can use
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Speaker model: given actual feeling and niceness, compute distribution over utterances
+var speaker_utterance_distribution = function(hearts, nice) {
+    // For each utterance option, compute a log-probability
+    var scores = map(function(word) {
+        var lm = literal_meaning({word: word, hearts: hearts});
+        if (nice) {
+            // When being nice, add a bonus for positive words
+            // Positive words get boosted; negative words get penalized
+            var positivity_bonus = 0;
+            if (word === 'amazing') positivity_bonus = 3.0;
+            else if (word === 'good') positivity_bonus = 2.0;
+            else if (word === 'okay') positivity_bonus = 0.5;
+            else if (word === 'bad') positivity_bonus = -1.0;
+            else if (word === 'terrible') positivity_bonus = -2.0;
+            return lm + positivity_bonus;
+        } else {
+            return lm;
+        }
+    }, utterance_options);
+    
+    // Convert scores to probabilities via softmax-like normalization
+    // Use factor-based approach with Infer
+    var dist = Infer({method: 'enumerate', samples: 1}, function() {
+        var chosen = categorical(scores);
+        return chosen;
+    });
+    return dist;
+};
+
+// Alternative: directly compute the distribution using enumerate
+var said_molly_model = function() {
+    var hearts = mem(actual_feeling_hearts());
+    var nice = mem(wanted_to_be_nice('molly'));
+    
+    // Compute scores for each utterance
+    var scores = map(function(word) {
+        var lm = literal_meaning({word: word, hearts: hearts});
+        if (nice) {
+            var positivity_bonus = 0;
+            if (word === 'amazing') positivity_bonus = 3.0;
+            else if (word === 'good') positivity_bonus = 2.0;
+            else if (word === 'okay') positivity_bonus = 0.5;
+            else if (word === 'bad') positivity_bonus = -1.0;
+            else if (word === 'terrible') positivity_bonus = -2.0;
+            return lm + positivity_bonus;
+        } else {
+            return lm;
+        }
+    }, utterance_options);
+    
+    // Normalize scores into a categorical distribution
+    var max_score = max(function(x) { return x; }, scores);
+    var weights = map(function(s) { return Math.exp(s - max_score); }, scores);
+    var total = sum(weights);
+    var probs = map(function(w) { return w / total; }, weights);
+    
+    var utterance = categorical(probs, utterance_options);
+    return utterance;
+};
+
+var model = function() {
+    // CONDITIONS
+    // Molly wanted to be nice.
+    condition(wanted_to_be_nice('molly'));
+    
+    // "Your review was amazing," Molly said to Kara.
+    observe(said_molly_model(), "amazing");
+    
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Molly actually felt?
+    return mem(actual_feeling_hearts());
+};
+
+Infer({method: 'rejection', samples: 10000, model: model});
+```
+<END_SCRATCHPAD>

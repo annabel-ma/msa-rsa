@@ -1,0 +1,92 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpezj81399.wppl:99
+
+ 98|     // "Your song was bad," Zack said to Steven.
+ 99|     observe(zack_said_to_steven(zack_hearts('steven_song'), zack_goal()), 'bad')
+     ----^
+100|
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by Frank et al. RSA models of politeness and honesty in communication
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Zack's true feeling about Steven's song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var zack_hearts = mem(function(song) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior distribution over communicative goals.
+    // Honesty is the most common default; niceness is less common; meanness is least common.
+    var goalPrior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    }
+
+    // Zack's primary communicative goal, drawn from the prior.
+    var zack_goal = mem(function() {
+      return goalPrior()
+    })
+
+    // The set of words Zack could use to describe the song.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Zack's true feeling (hearts) and his goal, compute a distribution over possible utterances.
+    // The goal determines how much Zack inflates or deflates the perceived quality before choosing a word.
+    var zack_said_to_steven = function(hearts, goal) {
+      // Perceived hearts depends on goal:
+      //   honest: perceive the true hearts level
+      //   nice: inflate perception by ~1 heart level (shift toward positive)
+      //   mean: deflate perception by ~1 heart level (shift toward negative)
+      var perceived_hearts = goal == 'nice' ? Math.min(hearts + 1, 5) :
+                             goal == 'mean' ? Math.max(hearts - 1, 1) :
+                                              hearts
+
+      // Compute how well each word describes the perceived quality (scores between 0 and 1).
+      var word_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: perceived_hearts})
+      }, utterances)
+
+      // Normalize scores into a probability distribution over words.
+      // Add a small epsilon to avoid division by zero if all scores are very low.
+      var total = sum(word_scores) + 0.001
+      var word_probs = map(function(s) { return s / total }, word_scores)
+
+      // Ensure no probability is exactly zero (to avoid issues with observe)
+      var eps = 0.001
+      var adjusted_probs = map(function(p) { return p + eps }, word_probs)
+      var adj_total = sum(adjusted_probs)
+      var final_probs = map(function(p) { return p / adj_total }, adjusted_probs)
+
+      return categorical({vs: utterances, ps: final_probs})
+    }
+
+    // CONDITIONS
+    // Zack actually felt that Steven's song deserved 3 out of 5 hearts.
+    condition(zack_hearts('steven_song') == 3)
+    // "Your song was bad," Zack said to Steven.
+    observe(zack_said_to_steven(zack_hearts('steven_song'), zack_goal()), 'bad')
+
+    // QUERIES
+    // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: zack_goal() == 'honest',
+        query2: zack_goal() == 'nice',
+        query3: zack_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

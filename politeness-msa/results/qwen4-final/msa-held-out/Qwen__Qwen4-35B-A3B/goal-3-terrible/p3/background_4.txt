@@ -1,0 +1,108 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Larry has a private feeling about Matt's review, modeled as a number of hearts from 1 to 5. The evidence tells us this is exactly 3 hearts (the middle/okay range).
+
+Larry also has a communicative goal that influences what he says. His goal is one of three options: "honest" (report his true opinion accurately), "nice" (say something kinder than he truly feels to protect Matt's feelings), or "mean" (say something harsher than he truly feels, perhaps to be deliberately unkind). Each goal has a prior probability — in general, people are more likely to aim for honesty or niceness than meanness when asked about someone's own work.
+
+Given Larry's goal and his actual hearts, Larry produces an utterance from the set {terrible, bad, okay, good, amazing}. The distribution over utterances depends on both the goal and the hearts:
+
+- If the goal is "honest": Larry picks the label whose literal meaning best matches his actual hearts rating. With 3 hearts, "okay" would be most likely, with some noise toward adjacent labels ("bad" or "good").
+- If the goal is "nice": Larry shifts upward — he tends to say something more positive than his true feeling warrants. With 3 hearts, he might still lean toward "okay" or "good" but avoids negative labels. Saying "terrible" would be very unlikely under a nice goal even with 3 hearts.
+- If the goal is "mean": Larry shifts downward — he tends to say something more negative than his true feeling warrants. With 3 hearts, saying "terrible" is more plausible under a mean goal because it represents deliberate exaggeration in the negative direction.
+
+The key inference: given that Larry actually felt 3 hearts (moderate) but said "terrible" (very negative), we reason backward about which goal best explains this large discrepancy between feeling and utterance. A mean goal naturally predicts such a gap; an honest goal does not; a nice goal strongly contradicts it.
+
+The model uses the literal_meaning function to map each possible utterance word to how well it describes a given hearts level, then modulates this by the goal to produce the final utterance distribution.
+
+Concepts and dependencies:
+- larry_hearts: Larry's private feeling (1-5 hearts), conditioned to be 3.
+- larry_goal: Larry's communicative goal (honest, nice, mean), drawn from a prior.
+- utterance_distribution: Given hearts and goal, the distribution over what Larry could say. Depends on larry_hearts, larry_goal, and literal_meaning.
+- larry_said: A function that returns the utterance distribution for a given speaker/listener context. Depends on utterance_distribution.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- larry_hearts
+- larry_goal
+- utterance_distribution
+  - depends on: larry_hearts, larry_goal, literal_meaning
+- larry_said
+  - depends on: utterance_distribution
+</START_CONCEPT_TRACE>
+
+```javascript
+// Helper functions provided
+var argMax = function(f, ar){ return maxWith(f, ar)[0]; };
+var max = function(f, ar){ return maxWith(f, ar)[1]; };
+var argMin = function(f, ar){ return minWith(f, ar)[0]; };
+var min = function(f, ar){ return minWith(f, ar)[1]; };
+var mean = function(ar){ return sum(ar) / ar.length; };
+
+// Model
+
+var model = function() {
+    // Larry's actual feeling about the review (1-5 hearts)
+    var larry_hearts_fn = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // Larry's communicative goal
+    var larry_goal_fn = mem(function(person) {
+        return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+    });
+
+    // Utterance distribution given hearts and goal
+    var utterance_distribution = function(hearts, goal) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+        var heart_levels = [1, 2, 3, 4, 5];
+        
+        // Base scores from literal_meaning
+        var base_scores = map(function(w) {
+            return literal_meaning({word: w, hearts: hearts});
+        }, words);
+        
+        // Modulate by goal: shift perceived hearts up/down/same
+        var shifted_hearts = goal === 'nice' ? Math.min(5, hearts + 2) :
+                             goal === 'mean' ? Math.max(1, hearts - 2) :
+                             hearts;
+        
+        var shifted_scores = map(function(w) {
+            return literal_meaning({word: w, hearts: shifted_hearts});
+        }, words);
+        
+        // Mix: blend between literal match and goal-shifted match
+        var blended = map(function(i, w) {
+            var base = base_scores[i];
+            var shifted = shifted_scores[i];
+            // Weight toward the goal-modulated version
+            return 0.3 * base + 0.7 * shifted + 0.01; // small floor for noise
+        }, words);
+        
+        var total = sum(blended);
+        var probs = map(function(x) { return x / total; }, blended);
+        
+        return categorical(probs, words);
+    };
+
+    // Function to get what Larry said (returns distribution)
+    var larry_said_fn = function(args) {
+        var hearts = larry_hearts_fn('larry');
+        var goal = larry_goal_fn('larry');
+        return utterance_distribution(hearts, goal);
+    };
+
+    // CONDITIONS
+    condition(larry_hearts_fn('larry') == 3);
+    observe(larry_said_fn({speaker: 'larry', listener: 'matt'}), "terrible");
+
+    // QUERIES
+    var q1 = larry_goal_fn('larry') == "honest";
+    var q2 = larry_goal_fn('larry') == "nice";
+    var q3 = larry_goal_fn('larry') == "mean";
+
+    return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

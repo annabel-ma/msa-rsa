@@ -1,0 +1,87 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpxeznho04.wppl:67
+
+66|     var normalized_probs = map(function(p) { return p / total }, probs)
+67|     return categorical({vs: utterances, ps: normalized_probs})
+    -----------^
+68|   } else {
+*/
+<START_WEBPPL_MODEL>
+// Kevin's prior feeling about the song: each heart level (1-5) equally likely
+var kevin_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Kevin is being honest. We give a reasonable prior favoring honesty.
+var honest = function(person) {
+  // Probability that this person is being honest (dispositional tendency)
+  var p_honest = 0.7
+  return flip(p_honest)
+}
+
+// The set of possible utterances Kevin could use
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given Kevin's actual hearts and whether he is honest, model what Kevin says.
+// An honest Kevin chooses an utterance proportional to how well it matches his true feeling.
+// A dishonest Kevin may shade toward more positive or more negative language.
+var kevin_utterance = function(hearts, is_honest) {
+  if (is_honest) {
+    // Honest speaker: choose utterance proportional to literal meaning match
+    var probs = map(function(word) {
+      return Math.max(literal_meaning({word: word, hearts: hearts}), 0.01)
+    }, utterances)
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalized_probs})
+  } else {
+    // Dishonest speaker: may shift perception of hearts up or down
+    var shift_direction = uniformDraw([-1, 1])
+    var perceived_hearts = Math.max(1, Math.min(5, hearts + shift_direction))
+    var probs = map(function(word) {
+      return Math.max(literal_meaning({word: word, hearts: perceived_hearts}), 0.01)
+    }, utterances)
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalized_probs})
+  }
+}
+
+var model = function() {
+  // Draw Kevin's actual feeling (1-5 hearts)
+  var kevin_hearts = mem(function() {
+    return kevin_hearts_prior()
+  })
+
+  // Determine if Kevin is being honest
+  var is_honest = mem(function() {
+    return honest('kevin')
+  })
+
+  // CONDITIONS
+  // Kevin wanted to be honest.
+  condition(is_honest)
+
+  // "Your song was bad," Kevin said to Jake.
+  observe(kevin_utterance(kevin_hearts, is_honest), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's song?
+  return {
+    query1: kevin_hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,85 @@
+/* ERROR:
+exit code 0
+*/
+<START_WEBPPL_MODEL>
+// Model: Greg's communicative goals influence his word choice about Colin's review.
+
+var model = function() {
+  // Greg actually felt that Colin's review deserved 1 out of 5 hearts.
+  var greg_hearts = mem(function(person) {
+    return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+  })
+
+  // Prior over Greg's primary communicative goal.
+  var greg_goal_prior = mem(function(person) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Candidate words Greg could use to describe the review.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Utility for each candidate word under each possible goal.
+  // literal_meaning returns how well a word describes a feeling between 0 and 1.
+  var literal_meaning_utility = function({word, hearts, goal}) {
+    var match = literal_meaning({word: word, hearts: hearts})
+
+    if (goal == 'honest') {
+      // Being honest means choosing the word that best matches the true feeling.
+      return match
+    } else if (goal == 'nice') {
+      // Being nice means saying something more positive than the true feeling.
+      // With only 1 heart, even "okay" is flattering relative to "terrible".
+      return Math.max(match, 0.75)
+    } else {
+      // Being mean means saying something worse than the true feeling.
+      // With only 1 heart, there is little room to be meaner, so all words are poor.
+      return Math.max(0, 0.25 - match)
+    }
+  }
+
+  // Greg chooses an utterance stochastically based on his true feeling and dominant goal.
+  var greg_said = function({person, hearts, goal}) {
+    var utilities = map(
+      function(word) {
+        return literal_meaning_utility({word: word, hearts: hearts, goal: goal})
+      },
+      utterances
+    )
+
+    // Temperature controls randomness in Greg's word choice.
+    var temperature = 0.2
+    var log_utilities = map(function(u) {return u / temperature}, utilities)
+    var max_log_utility = Math.max.apply(null, log_utilities)
+    var normalized_log_utilities = map(function(u) {return u - max_log_utility}, log_utilities)
+    var probabilities = map(Math.exp, normalized_log_utilities)
+    var total = sum(probabilities)
+    var normalized_probabilities = map(function(p) {return p / total}, probabilities)
+
+    return categorical({vs: utterances, ps: normalized_probabilities})
+  }
+
+  // Draw Greg's actual feeling and dominant goal.
+  var hearts = greg_hearts('greg')
+  var goal = greg_goal_prior('greg')
+
+  // CONDITIONS
+  // Greg actually felt that Colin's review deserved 1 out of 5 hearts.
+  condition(hearts == 1)
+  // "Your review was okay," Greg said to Colin.
+  observe(greg_said({person: 'greg', hearts: hearts, goal: goal}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Greg said, how likely do you think it is that Greg's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Greg said, how likely do you think it is that Greg's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Greg said, how likely do you think it is that Greg's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

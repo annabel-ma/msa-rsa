@@ -1,0 +1,115 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 75: Did you mean var adjusted = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: returns how well a word describes a feeling (0-1 scale)
+var literal_meaning = function(args) { return 0.5; }; // placeholder for built-in helper
+
+var wendys_hearts = function(person) {
+  // Wendy's internal rating of the cookie, 1 to 5 hearts (1=worst, 5=best).
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+var wendys_goal = function(person) {
+  // Wendy's communicative goal when answering Emma's question.
+  // Prior probability is equal among the three options.
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+};
+
+var wendys_speech = function(args) {
+  // args.hearts: The internal feeling (1-5 hearts).
+  // args.goal: The communicative goal ('honest', 'nice', 'mean').
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var hearts = args.hearts;
+  var goal = args.goal;
+
+  // Base probabilities from how well each word fits the feeling.
+  var base_scores = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts});
+  }, words);
+
+  var sum_scores = sum(base_scores);
+  var safe_sum = sum_scores === 0 ? 1 : sum_scores;
+  var base_probs = map(function(score) { return score / safe_sum; }, base_scores);
+
+  // Adjust probabilities based on the communicative goal
+  var adjusted = [];
+  if (goal === 'honest') {
+    // Honest speakers use the natural fit of words to their feeling
+    adjusted = base_probs;
+  } else if (goal === 'nice') {
+    // Nice speakers exaggerate positivity: boost positive words, reduce negative
+    adjusted = [
+      base_probs[0] * 0.3,   // terrible: greatly reduced
+      base_probs[1] * 0.3,   // bad: greatly reduced
+      base_probs[2],         // okay: unchanged
+      base_probs[3] * 2.0,   // good: boosted
+      base_probs[4] * 3.0    // amazing: strongly boosted
+    ];
+  } else {
+    // Mean speakers exaggerate negativity: boost negative words, reduce positive
+    adjusted = [
+      base_probs[0] * 3.0,   // terrible: strongly boosted
+      base_probs[1] * 2.0,   // bad: boosted
+      base_probs[2],         // okay: unchanged
+      base_probs[3] * 0.3,   // good: greatly reduced
+      base_probs[4] * 0.3    // amazing: greatly reduced
+    ];
+  }
+
+  // Renormalize to get valid probabilities
+  var s = sum(adjusted);
+  var final_probs = map(function(p) { return p / s; }, adjusted);
+
+  return categorical(final_probs, words);
+};
+
+var model = function() {
+  // Draw Wendy's internal feeling about the cookie (1-5 hearts)
+  var hearts_wendy = mem(function() {
+    return wendys_hearts('wendy');
+  });
+
+  // Draw Wendy's communicative goal
+  var goal_wendy = mem(function() {
+    return wendys_goal('wendy');
+  });
+
+  // CONDITIONS
+  // Wendy actually felt that Emma's cookie deserved 4 out of 5 hearts.
+  condition(hearts_wendy == 4);
+  // "Your cookie was amazing," Wendy said to Emma.
+  observe(wendys_speech({hearts: 4, goal: goal_wendy}), "amazing");
+
+  // QUERIES
+  // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_wendy == 'honest',
+    query2: goal_wendy == 'nice',
+    query3: goal_wendy == 'mean'
+  };
+};
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

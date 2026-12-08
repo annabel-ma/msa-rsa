@@ -1,0 +1,106 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+  // Albert heard Frank's monologue and formed a genuine feeling about it.
+  // Prior over how Albert actually felt: uniform across 1-5 hearts.
+  var actual_feeling_hearts = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights drawn per person and situation.
+  // Index 0 = honesty, index 1 = niceness, index 2 = meanness.
+  // Uses stick-breaking with Beta(1,1) to get a uniform distribution over the simplex.
+  var goal_weights = mem(function({person}) {
+    var w_honesty = beta(1, 1)
+    var remainder = 1 - w_honesty
+    var w_niceness = beta(1, 1) * remainder
+    var w_meanness = remainder - w_niceness
+    return [w_honesty, w_niceness, w_meanness]
+  })
+
+  // Whether this person's niceness weight dominates their other goals.
+  var wanted_to_be_nice = function(person) {
+    var w = goal_weights({person: person})
+    return w[1] > w[0] && w[1] > w[2]
+  }
+
+  // The five possible utterances and their ideal heart levels.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var ideal_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // Albert chooses an utterance by maximizing a weighted combination of honesty, niceness, and meanness.
+  // Honesty: literal_meaning of the word for his true feeling (higher = more honest).
+  // Niceness: ideal heart level of the word normalized (higher = makes listener feel better).
+  // Meanness: inverse of ideal heart level normalized (lower ideal = makes listener feel worse).
+  var speaker_said = function({person}) {
+    var hearts = actual_feeling_hearts({person: person})
+    var w = goal_weights({person: person})
+    return Infer({method: 'enumerate', model: function() {
+      var u = uniformDraw(utterances)
+      factor(w[0] * literal_meaning({word: u, hearts: hearts}) +
+             w[1] * ideal_hearts[u] / 5 +
+             w[2] * (6 - ideal_hearts[u]) / 5)
+      return u
+    }})
+  }
+
+  // CONDITIONS
+  // Albert wanted to be nice.
+  condition(wanted_to_be_nice('albert'))
+
+  // "Your monologue was terrible," Albert said to Frank.
+  observe(speaker_said({person: 'albert'}), 'terrible')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Albert actually felt about Frank's monologue?
+  return {
+    query1: actual_feeling_hearts({person: 'albert'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

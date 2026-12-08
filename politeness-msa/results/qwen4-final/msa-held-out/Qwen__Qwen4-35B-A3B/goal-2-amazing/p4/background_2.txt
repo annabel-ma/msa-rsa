@@ -1,0 +1,143 @@
+# score: 2.0
+<START_SCRATCHPAD>
+Emma wrote a review, and Emma has some private opinion about how good the review was. This is modeled as a number of hearts from 1 to 5, where 1 means terrible and 5 means amazing. The hearts are drawn uniformly over the five possibilities before any evidence.
+
+Emma also has a communicative goal when answering Wendy's question "How was my review?" The goal can be 'honest', 'nice', or 'mean'. Each goal is equally likely a priori. The goal affects what Emma says: an honest speaker tries to report their true feeling accurately; a nice speaker tries to say something positive (to make Wendy feel good); a mean speaker might say something misleadingly positive or negative depending on context — but here, since Wendy asked directly and Emma knows the review is hers, being mean would involve saying something hurtful. However, given that Emma felt only 2 hearts and said "amazing," we need to model how each goal maps to utterance choices.
+
+The utterances available are: 'terrible', 'bad', 'okay', 'good', 'amazing'. These correspond to heart levels 1 through 5 respectively. We use the `literal_meaning` function to determine how well each word matches a given heart level. For example, literal_meaning({word: 'amazing', hearts: 2}) gives the probability that someone who felt 2 hearts would call it 'amazing' under literal interpretation.
+
+A pragmatic speaker chooses an utterance based on their goal. Under the 'honest' goal, Emma picks the word that best matches her actual hearts, with some noise — she doesn't always pick perfectly, but tends toward accurate words. Under the 'nice' goal, Emma prefers positive words regardless of her true feeling, especially if she thinks Wendy wants to hear good things. Under the 'mean' goal, Emma might deliberately misrepresent — perhaps saying something overly positive to mock, or something negative to hurt. But in this social context (Wendy asking about her own review), being mean might manifest as saying something falsely positive in a way that sets Wendy up for disappointment, or saying something harsh. Given the ambiguity, we model 'mean' as choosing a word that is intentionally mismatched from the truth, possibly even the opposite valence.
+
+More precisely, for each goal, we define a distribution over utterances conditioned on the true hearts:
+- Honest: higher probability on words whose literal meaning matches the hearts; lower on mismatched words.
+- Nice: higher probability on positive words ('good', 'amazing') regardless of hearts.
+- Mean: higher probability on words that are either maximally misleading or harsh, depending on context. Since Emma is responding to Wendy's personal question about her own work, meanness could manifest as false praise that is obviously exaggerated, or as blunt negativity. We'll model mean as preferring the most extreme mismatch — e.g., if hearts are low, saying 'amazing' sarcastically; if high, saying 'terrible'.
+
+Actually, to keep it general and grounded in the literal_meaning function, we can think of each goal as modulating the weight between truthfulness and social motive. The speaker utility for an utterance u given hearts h and goal g is:
+- honest: proportional to literal_meaning({word: u, hearts: h})
+- nice: proportional to positivity(u) + small_weight * literal_meaning({word: u, hearts: h})
+- mean: proportional to -literal_meaning({word: u, hearts: h}) + bonus_for_extremity(u)
+
+But since we don't have explicit positivity values, we can assign ordinal positions: terrible=1, bad=2, okay=3, good=4, amazing=5. Then:
+- nice: prefer higher-ranked words, weighted by rank plus small contribution from match
+- mean: prefer lower match to truth, possibly with preference for extremes
+
+Alternatively, we can use a softmax-style approach where each goal defines a different weighting over the space of utterances given hearts.
+
+We then compute the speaker's utterance distribution via Infer over the possible utterances, using factor() to encode the log-probability under each goal's strategy.
+
+The listener (Wendy) would reason backward: given that Emma said 'amazing', what does that imply about Emma's goal? A pragmatic listener considers all combinations of hearts and goal that could have led to this utterance, weighted by prior probabilities and likelihoods under each goal's speaking strategy.
+
+In our case, we condition on hearts == 2 and observe the utterance 'amazing'. The posterior over goals tells us which goal is most likely given this evidence.
+
+Key dependencies:
+- hearts: base rate uniform over {1,2,3,4,5}
+- goal: base rate uniform over {'honest','nice','mean'}
+- utterance: depends on hearts and goal, via goal-specific scoring using literal_meaning and ordinal position
+- observe(utterance_distribution, 'amazing'): conditions on what was actually said
+
+Queries ask for P(goal = X | hearts=2, said='amazing') for X in {honest, nice, mean}.
+
+Note: The concept trace must include functions named exactly as used in the translated code: hearts, goal, speaker_utterance. Also, the helper literal_meaning is called but not defined here.
+
+We must ensure that hearts is a function of no arguments (or takes no relevant input) since there's only one person (Emma). Similarly for goal. The code uses hearts('emma') suggesting it might take a name parameter, so we define it as a function of agent name, though only 'emma' is used.
+
+Similarly, goal should be a function of agent name.
+
+speaker_utterance should be a function that takes {hearts, goal} and returns a distribution over utterances.
+
+Now, structuring the causal model:
+
+1. Define utterance scale: ['terrible','bad','okay','good','amazing'] mapped to [1,2,3,4,5]
+2. Define hearts(agent): uniform draw over 1..5
+3. Define goal(agent): uniform categorical over ['honest','nice','mean']
+4. Define speaker_utterance({hearts, goal}): 
+   - Enumerate over possible utterances
+   - For each utterance u, compute score based on goal and hearts
+   - Return distribution via Infer({method:'enumerate'}) with factor() calls
+5. In main model:
+   - var emma_hearts = mem(function(agent){ return hearts(agent) })
+   - var emma_goal = mem(function(agent){ return goal(agent) })
+   - condition(emma_hearts('emma') == 2)
+   - observe(speaker_utterance({hearts: emma_hearts('emma'), goal: emma_goal('emma')}), 'amazing')
+6. Queries return boolean expressions on goal
+
+Wait — the translated code shows:
+observe(speaker_utterance({hearts: hearts('emma'), goal: goal}), "amazing")
+
+This suggests that inside the observe call, 'goal' refers to the variable holding Emma's goal, not a function. So in the model, we'd have:
+
+var goal_val = mem(function(){ return goal('emma') })
+...
+observe(speaker_utterance({hearts: hearts('emma'), goal: goal_val()}), 'amazing')
+
+But to match the exact syntax in the translated code, we need speaker_utterance to accept {hearts, goal} where goal is the value (string), not a function.
+
+So in the model body:
+
+var current_hearts = mem(function(agent){ return hearts(agent) })
+var current_goal = mem(function(agent){ return goal(agent) })
+
+condition(current_hearts('emma') == 2)
+observe(speaker_utterance({hearts: current_hearts('emma'), goal: current_goal('emma')}), 'amazing')
+
+And queries are:
+current_goal('emma') == 'honest'
+etc.
+
+But the translated code writes simply 'goal' without calling it — this implies that in the final WebPPL code, 'goal' will be a variable bound to the result of calling the goal function. So in our description, we note that goal is a function, but in the model instantiation, it becomes a value passed to speaker_utterance.
+
+For the concept trace, we list the abstract concepts and their dependencies as they appear in the translated interface.
+
+Concepts needed:
+- hearts (function of agent)
+- goal (function of agent)  
+- speaker_utterance (function of {hearts, goal})
+- utterance_options (the set of possible words)
+- utterance_rank (ordinal mapping of words to 1-5)
+- goal_score (helper to compute log-prob of utterance given hearts and goal)
+
+Dependencies:
+- speaker_utterance depends on hearts, goal, utterance_options, utterance_rank, goal_score
+- goal_score depends on literal_meaning (external helper), utterance_rank
+- No other internal dependencies; hearts and goal are primitive draws.
+
+But note: literal_meaning is provided externally, so we don't define it. We just use it inside goal_score.
+
+Also, we need to handle the fact that 'mean' goal might have different behavior than 'nice'. Let's formalize:
+
+For a given hearts h and goal g, the probability of saying utterance u is proportional to exp(score(u, h, g)), where:
+
+If g == 'honest':
+  score = alpha * literal_meaning({word: u, hearts: h})
+If g == 'nice':
+  score = beta * rank(u) + gamma * literal_meaning({word: u, hearts: h})
+  // Prefer high-rank words, with slight tilt toward accuracy
+If g == 'mean':
+  score = delta * (1 - literal_meaning({word: u, hearts: h})) + epsilon * abs(rank(u) - 3)
+  // Prefer words that mismatch truth, and/or are extreme (far from middle)
+
+We choose alpha, beta, gamma, delta, epsilon as reasonable constants. Typical values might be alpha=5, beta=2, gamma=1, delta=3, epsilon=0.5. These reflect that honesty strongly tracks truth, niceness prioritizes positivity with some honesty, and meanness prioritizes deception and extremity.
+
+The use of literal_meaning ensures we ground the word-heart mapping in empirical data rather than assuming linear correspondence.
+
+Finally, the observe statement updates beliefs over all latent variables including goal, allowing us to query marginals.
+
+One more note: The problem says "Emma actually felt that Wendy's review deserved 2 out of 5 hearts." This is conditioned via condition(hearts('emma') == 2). Since hearts is discrete integer, hard constraint is appropriate.
+
+The utterance "Your review was amazing" is observed via observe(speaker_utterance(...), 'amazing'), not condition, because it's speech.
+
+All set.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- utterance_options
+- utterance_rank
+- goal_score
+  - depends on: utterance_options, utterance_rank, literal_meaning
+- speaker_utterance
+  - depends on: goal_score, utterance_options
+- hearts
+- goal
+</START_CONCEPT_TRACE>
+<END_SCRATCHPAD>

@@ -1,0 +1,84 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Kara baked a cake and asked Molly, who tasted it, how it tasted. Molly's actual feeling about the cake is represented as a number of hearts on a scale from 1 (worst) to 5 (best). This true feeling is drawn from some prior distribution over heart values.
+
+Molly has three communicative goals that influence what she says: being honest (telling Kara how good the cake really was), being nice (choosing words that make Kara feel good), and being mean (choosing words that make Kara feel bad). Each goal has an associated weight that varies by person and situation. In this scenario, we are told that Molly wanted to be nice, which means her niceness weight is high relative to her other goals.
+
+Given Molly's true hearts value and her goal weights, she chooses one of five possible utterances: "terrible," "bad," "okay," "good," or "amazing." The probability of each utterance depends on how well that word matches her true feeling (using literal_meaning to map each word to a hearts value and compute similarity) weighted against her goals. An honest speaker would choose the word closest to their true feeling. A nice speaker would shift toward more positive words than their true feeling warrants. A mean speaker would shift toward negative words.
+
+Kara hears Molly say "good." We want to infer Molly's actual hearts value given this utterance and the knowledge that Molly prioritized being nice. Since Molly was being nice, saying "good" could mean the cake was genuinely good, or it could mean the cake was merely okay or even bad but Molly inflated her praise. The inference must account for both possibilities.
+
+The causal chain is: true feeling (hearts) → combined with goal weights → choice of utterance. We observe the utterance and the goal condition, and reason backward to infer the hearts.
+
+- molly_hearts
+  - depends on: nothing (prior draw)
+
+- molly_goal_weights
+  - depends on: nothing (drawn per person/situation)
+
+- molly_said
+  - depends on: molly_hearts, molly_goal_weights, literal_meaning
+
+- molly_goal
+  - depends on: molly_goal_weights
+</END_SCRATCHPAD>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var wordHearts = [1, 2, 3, 4, 5];
+
+// Helper: compute the probability of each utterance given hearts and goal weights
+var utteranceDist = function(hearts, honesty, niceness, meanness) {
+  var totalW = honesty + niceness + meanness;
+  return categorical(
+    map(function(w) {
+      // How literally accurate is this word?
+      var lm = literal_meaning({word: w, hearts: hearts});
+      // For niceness: prefer words that rate higher than true feeling
+      var niceScore = literal_meaning({word: w, hearts: 5});
+      // For meanness: prefer words that rate lower than true feeling
+      meanScore = literal_meaning({word: w, hearts: 1});
+      // Honest component: log prob proportional to literal match
+      var honestLog = Math.exp(lm * 5);
+      // Nice component: prefer positive words
+      var niceLog = Math.exp(niceScore * 5);
+      // Mean component: prefer negative words
+      var meanLog = Math.exp(meanScore * 5);
+      // Combine with weights
+      var score = (honesty * honestLog + niceness * niceLog + meanness * meanLog) / totalW;
+      return score;
+    }, words),
+    words
+  );
+};
+
+var model = function() {
+  // Molly's true feeling about the cake (1-5 hearts)
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Molly's goal weights
+  var goalWeights = mem(function() {
+    return dirichlet([1, 1, 1], ['honest', 'nice', 'mean']);
+  });
+
+  var honesty = goalWeights['honest'];
+  var niceness = goalWeights['nice'];
+  var meanness = goalWeights['mean'];
+
+  // What Molly said
+  var said = utteranceDist(hearts, honesty, niceness, meanness);
+
+  // Condition: Molly wanted to be nice
+  condition(niceness > honesty && niceness > meanness);
+
+  // Observe: Molly said "good"
+  observe(said, 'good');
+
+  return {hearts: hearts};
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

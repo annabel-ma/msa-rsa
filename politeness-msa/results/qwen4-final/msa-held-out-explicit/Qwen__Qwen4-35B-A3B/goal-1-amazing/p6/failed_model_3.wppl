@@ -1,0 +1,98 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpz0sro0j9.wppl:105
+
+104|     // "Your cookie was amazing," Diana said to Ann.
+105|     observe(diana_said(), "amazing")
+     ----^
+106|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Diana's true feeling about the cookie, on a scale from 1 heart (worst) to 5 hearts (best).
+    var diana_hearts = mem(function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // The set of possible words Diana could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Word valence: terrible=-2, bad=-1, okay=0, good=+1, amazing=+2
+    var word_valence = {'terrible': -2, 'bad': -1, 'okay': 0, 'good': 1, 'amazing': 2}
+
+    // The strength of the goal-driven bias relative to appropriateness.
+    var goal_bias_strength = 3
+
+    // Compute the distribution over what Diana would say given her hearts and goal.
+    // Returns a sampled word (string) by drawing from the computed categorical distribution.
+    var utterance_distribution = function(hearts, goal) {
+        // Appropriateness: how well each word matches the true feeling.
+        var appropriateness = map(function(w) {
+            return literal_meaning({word: w, hearts: hearts})
+        }, words)
+
+        // Goal-driven bias: how much the goal pushes toward or away from each word.
+        var bias = map(function(w) {
+            var v = word_valence[w]
+            return goal === 'honest' ? 0 :
+                   goal === 'nice' ? Math.max(0, v - (hearts - 3)) * goal_bias_strength :
+                                     Math.max(0, (3 - hearts) - v) * goal_bias_strength
+        }, words)
+
+        // Combine appropriateness and bias into log-probabilities.
+        var scores = mapIndexed(function(i, w) {
+            var app = Math.max(appropriateness[i], 0.001)
+            return Math.log(app) + bias[i]
+        }, words)
+
+        // Normalize via softmax
+        var max_score = max(function(s) { return s; }, scores)
+        var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+        var sum_exp = sum(exp_scores)
+        var probs = map(function(e) { return e / sum_exp }, exp_scores)
+
+        // Return a sample from this distribution (a word string).
+        return categorical({vs: words, ps: probs})
+    }
+
+    // Diana's communicative goal: honest (tell the truth), nice (make them feel good), or mean (make them feel bad).
+    var diana_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // What Diana actually said. Since utterance_distribution already samples
+    // from the categorical distribution, we call it directly without wrapping in sample().
+    var diana_said = mem(function() {
+        return utterance_distribution(diana_hearts(), diana_goal())
+    })
+
+    // CONDITIONS
+    // Diana actually felt that Ann's cookie deserved 1 out of 5 hearts.
+    condition(diana_hearts() == 1)
+    // "Your cookie was amazing," Diana said to Ann.
+    observe(diana_said(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: diana_goal() == "honest",
+        query2: diana_goal() == "nice",
+        query3: diana_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,109 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Patrick's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Since Nathan had no idea what people thought, there is no particular reason to expect an extreme rating.
+    var patrick_hearts = mem(function({person}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Patrick's dispositional tendency toward honesty or dishonesty.
+    var honesty = mem(function({person}) {
+      return categorical({ps: [0.7, 0.3], vs: ['honest', 'dishonest']})
+    })
+
+    // The set of words Patrick could use to describe the app.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How Patrick translates his internal feeling into a verbal response.
+    // An honest speaker chooses among words with probability proportional to their literal meaning scores raised to an exponent reflecting the strength of the honesty disposition.
+    // A dishonest speaker favors words whose literal meanings are low relative to their true feeling.
+    var say_app_opinion = function({person, honesty: honestyLevel}) {
+      var hearts = patrick_hearts({person: person})
+      if (honestyLevel === 'honest') {
+        // Honest speaker: probability proportional to literal_meaning^alpha, where alpha > 1 sharpens the mapping.
+        var alpha = 5
+        var raw_ps = map(function(word) {
+          return Math.pow(literal_meaning({word: word, hearts: hearts}), alpha) + 0.001
+        }, words)
+        var total = sum(raw_ps)
+        var ps = map(function(p) { return p / total }, raw_ps)
+        return Infer({method: 'enumerate', model: function() {
+          var w = categorical({vs: words, ps: ps})
+          return w
+        }})
+      } else {
+        // Dishonest speaker: probability proportional to (1 - literal_meaning)^alpha, favoring opposite words.
+        var alpha = 3
+        var raw_ps = map(function(word) {
+          return Math.pow(1 - literal_meaning({word: word, hearts: hearts}), alpha) + 0.001
+        }, words)
+        var total = sum(raw_ps)
+        var ps = map(function(p) { return p / total }, raw_ps)
+        return Infer({method: 'enumerate', model: function() {
+          var w = categorical({vs: words, ps: ps})
+          return w
+        }})
+      }
+    }
+
+    // CONDITIONS
+    // Patrick wanted to be honest.
+    condition(honesty({person: 'patrick'}) == 'honest')
+    // "Your app was amazing," Patrick said to Nathan.
+    observe(say_app_opinion({person: 'patrick', honesty: 'honest'}), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Patrick actually felt about Nathan's app?
+    return {
+      query1: patrick_hearts({person: 'patrick'})
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

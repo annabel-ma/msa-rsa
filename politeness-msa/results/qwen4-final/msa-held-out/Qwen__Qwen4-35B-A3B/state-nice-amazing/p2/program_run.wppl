@@ -1,0 +1,115 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Jenny baked a cake of some latent quality. Before any tasting, cake quality is roughly uniform across five levels (1=worst to 5=best).
+    var cake_quality = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Karen tasted the cake and formed a genuine internal feeling, represented as hearts from 1 (worst) to 5 (best).
+    // Her true feeling depends on the actual cake quality, with some noise from individual taste differences.
+    var karen_felt_hearts = mem(function() {
+        var q = cake_quality()
+        // With high probability, Karen's feeling matches the cake quality; sometimes it differs by one level due to personal taste variation.
+        var same_prob = 0.6
+        var up_prob = 0.2
+        var down_prob = 0.2
+        var shift = categorical({ps: [down_prob, same_prob, up_prob], vs: [-1, 0, 1]})
+        return Math.max(1, Math.min(5, q + shift))
+    })
+
+    // Whether Karen wanted to be nice in this interaction.
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // The available words and their corresponding heart levels.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = [1, 2, 3, 4, 5]
+
+    // Helper: compute probabilities for what Karen says given her true hearts and niceness status.
+    var utterance_probs = function(hearts, nice) {
+        if (!nice) {
+            // Without niceness pressure, Karen tends to say a word close to her true feeling.
+            return map(function(w) {
+                var diff = Math.abs(w - hearts)
+                return diff == 0 ? 0.7 : diff == 1 ? 0.15 : 0.05
+            }, word_hearts)
+        } else {
+            // With niceness pressure, Karen shifts her utterance upward.
+            return mapIndexed(function(i, w) {
+                var diff = w - hearts
+                if (diff < 0) return 0.02
+                if (diff == 0) return 0.15
+                if (diff == 1) return 0.35
+                if (diff == 2) return 0.35
+                return 0.13
+            }, words)
+        }
+    }
+
+    // Draw all random variables at the top level so they are visible to the inference engine.
+    var hearts = karen_felt_hearts()
+    var nice = wanted_to_be_nice('karen')
+    var probs = utterance_probs(hearts, nice)
+    var said_word = categorical({vs: words, ps: probs})
+
+    // CONDITIONS
+    // Karen wanted to be nice.
+    condition(nice)
+    // "Your cake was amazing," Karen said to Jenny.
+    factor(Math.log(probs[4]))
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Karen actually felt about Jenny's cake?
+    return {
+        query1: hearts
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

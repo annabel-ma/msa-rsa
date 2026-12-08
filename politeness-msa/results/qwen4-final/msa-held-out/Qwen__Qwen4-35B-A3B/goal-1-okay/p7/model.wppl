@@ -1,0 +1,114 @@
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. & Goodman, M.D. (2012). Predicting pragmatic reasoning in language games.
+
+// The set of utterances Albert could use
+var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// Heart levels corresponding to each utterance (1-5 scale)
+var utterance_to_hearts = {
+  "terrible": 1,
+  "bad": 2,
+  "okay": 3,
+  "good": 4,
+  "amazing": 5
+}
+
+// Prior over how many hearts Albert actually feels about the dance (uniform over 1-5)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over Albert's communicative goal (equally likely)
+var goalPrior = function() {
+  return uniformDraw(["honest", "nice", "mean"])
+}
+
+// Given true hearts and a goal, compute the probability distribution over utterances.
+// - honest: says the word that best matches his true feeling (via literal_meaning), with some noise
+// - nice: shifts toward more positive words than his true feeling warrants
+// - mean: shifts toward more negative words than his true feeling warrants
+var speakerUtteranceDistribution = function(hearts, goal) {
+  // Compute how well each utterance describes the true feeling using literal_meaning
+  var literalScores = map(function(utt) {
+    return literal_meaning({word: utt, hearts: hearts})
+  }, utterances)
+
+  if (goal == "honest") {
+    // Honest speaker: probability proportional to how well each word matches the true feeling
+    // Use scores raised to a power to sharpen around the best match
+    var sharpness = 5
+    var probs = map(function(s) { return Math.pow(s + 0.01, sharpness) }, literalScores)
+    var total = sum(probs)
+    var normalizedProbs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalizedProbs})
+  } else if (goal == "nice") {
+    // Nice speaker: shifts perception upward — evaluates words as if hearts were higher
+    // Add a bonus to hearts to simulate wanting to say something nicer
+    var shiftedHearts = Math.min(hearts + 2, 5)
+    var shiftedScores = map(function(utt) {
+      return literal_meaning({word: utt, hearts: shiftedHearts})
+    }, utterances)
+    var sharpness = 3
+    var probs = map(function(s) { return Math.pow(s + 0.01, sharpness) }, shiftedScores)
+    var total = sum(probs)
+    var normalizedProbs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalizedProbs})
+  } else {
+    // Mean speaker: shifts perception downward — evaluates words as if hearts were lower
+    var shiftedHearts = Math.max(hearts - 2, 1)
+    var shiftedScores = map(function(utt) {
+      return literal_meaning({word: utt, hearts: shiftedHearts})
+    }, utterances)
+    var sharpness = 3
+    var probs = map(function(s) { return Math.pow(s + 0.01, sharpness) }, shiftedScores)
+    var total = sum(probs)
+    var normalizedProbs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalizedProbs})
+  }
+}
+
+// Albert's actual feeling about the dance (in hearts, 1-5)
+var albert_hearts = mem(function(topic) {
+  return heartsPrior()
+})
+
+// Albert's communicative goal when speaking
+var albert_goal = mem(function(topic) {
+  return goalPrior()
+})
+
+// What Albert says given his true feeling and goal
+var speaker_said = function({speaker, listener, topic}) {
+  var hearts = albert_hearts(topic)
+  var goal = albert_goal(topic)
+  return Infer({method: 'enumerate', model: function() {
+    return speakerUtteranceDistribution(hearts, goal)
+  }})
+}
+
+var model = function() {
+  // Draw Albert's true feeling and goal
+  var hearts = albert_hearts('dance')
+  var goal = albert_goal('dance')
+
+  // CONDITIONS
+  // Albert actually felt that Frank's dance deserved 1 out of 5 hearts.
+  condition(albert_hearts('dance') == 1)
+  // "Your dance was okay," Albert said to Frank.
+  observe(speaker_said({speaker: 'albert', listener: 'frank', topic: 'dance'}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Albert said, how likely do you think it is that Albert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: albert_goal('dance') == "honest",
+    query2: albert_goal('dance') == "nice",
+    query3: albert_goal('dance') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

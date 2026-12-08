@@ -1,0 +1,130 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/syntax.js:20
+    throw new Error(message);
+    ^
+
+Error: cpsInnerStatement
+    at original-msa-replication/node_modules/webppl/src/syntax.js:20:11
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:52:10)
+    at cpsInnerStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:268:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:263:12)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:263:40)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:263:40)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:263:40)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:263:40)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:263:40)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:263:40)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The five possible words Kara could use, ordered from most negative to most positive.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // What Kara actually felt about the review (in hearts, 1 = worst to 5 = best).
+    var karas_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // How much each goal matters to Kara varies by person and situation.
+    // We draw three independent weights from a discrete set.
+    var goal_weights = mem(function() {
+        return {
+            honest: uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9]),
+            nice: uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9]),
+            mean: uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9])
+        }
+    })
+
+    // Given hearts and goal weights, compute the probability of choosing each word.
+    // Returns an array of probabilities (not a distribution).
+    var utterance_probs = function(hearts, weights) {
+        var eps = 0.01
+        // Log-literal-meaning for honesty: how well each word matches actual hearts
+        var log_honest = map(function(w) {
+            return Math.log(literal_meaning({word: w, hearts: hearts}) + eps)
+        }, words)
+        // Log-literal-meaning for niceness: how well each word matches 5 hearts (best)
+        var log_nice = map(function(w) {
+            return Math.log(literal_meaning({word: w, hearts: 5}) + eps)
+        }, words)
+        // Log-literal-meaning for meanness: how well each word matches 1 heart (worst)
+        var log_mean = map(function(w) {
+            return Math.log(literal_meaning({word: w, hearts: 1}) + eps)
+        }, words)
+        var total_weight = weights.honest + weights.nice + weights.mean + 0.001
+        // Combined weighted log-score for each word
+        var combined_log = mapIndexed(function(i, _) {
+            return (weights.honest * log_honest[i] +
+                    weights.nice * log_nice[i] +
+                    weights.mean * log_mean[i]) / total_weight
+        }, words)
+        // Softmax normalization
+        var max_log = max(function(x) {return x}, combined_log)
+        var unnormalized_probs = map(function(lp) {
+            return Math.exp(lp - max_log)
+        }, combined_log)
+        var sum_unnorm = sum(unnormalized_probs)
+        return map(function(p) { return p / sum_unnorm }, unnormalized_probs)
+    }
+
+    // Probability that a given goal had the highest weight among the three goals.
+    // This is computed analytically by enumerating all possible weight combinations
+    // and checking which ones would have made saying "amazing" likely enough.
+    var probability_of_goal = function(goal) {
+        var weight_values = [0.1, 0.3, 0.5, 0.7, 0.9]
+        var hearts = karas_hearts()
+
+        // Enumerate all combinations of (honest, nice, mean) weights
+        var all_combos = []
+        for (var h = 0; h < weight_values.length; h++) {
+            for (var n = 0; n < weight_values.length; n++) {
+                for (var m = 0; m < weight_values.length; m++) {
+                    all_combos.push({honest: weight_values[h], nice: weight_values[n], mean: weight_values[m]})
+                }
+            }
+        }
+
+        // For each combo, compute the probability of saying "amazing" and whether this goal dominates
+        var weighted_count = 0
+        var total_weight_sum = 0
+        for (var i = 0; i < all_combos.length; i++) {
+            var w = all_combos[i]
+            var probs = utterance_probs(hearts, w)
+            var amazing_prob = probs[4] // "amazing" is index 4
+            var this_goal_max = w[goal] >= w.honest && w[goal] >= w.nice && w[goal] >= w.mean
+            // Weight by the likelihood of observing "amazing" given these weights
+            var contribution = amazing_prob
+            if (this_goal_max) {
+                weighted_count += contribution
+            }
+            total_weight_sum += contribution
+        }
+
+        return weighted_count / total_weight_sum
+    }
+
+    // CONDITIONS
+    // Kara actually felt that Molly's review deserved 4 out of 5 hearts.
+    condition(karas_hearts() == 4)
+    // "Your review was amazing," Kara said to Molly.
+    condition(kara_said() == "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,106 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpvzjeeotw.wppl:117
+
+116|     // "Your solo was amazing," Matt said to Larry.
+117|     observe(said({person: 'matt', listener: 'larry', topic: 'solo'}), "amazing")
+     ----^
+118|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+    // BACKGROUND KNOWLEDGE
+
+    // Matt's genuine feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is centered around 3 with some spread, reflecting general uncertainty.
+    var felt_about_solo = mem(function({person, topic}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // How much each person cares about honesty, niceness, and meanness in communication.
+    // These weights are drawn independently for each person and situation.
+    var honesty_weight = mem(function({person}) {
+      return beta(2, 2) // Centered around 0.5, range [0,1]
+    })
+
+    var niceness_weight = mem(function({person}) {
+      return beta(2, 2)
+    })
+
+    var meanness_weight = mem(function({person}) {
+      return beta(2, 2)
+    })
+
+    // The five possible utterances and their literal meaning in terms of hearts.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // wanted_to_be_honest: checks whether the person's honesty weight is sufficiently high
+    // (i.e., it is the dominant communicative goal).
+    var wanted_to_be_honest = function({person}) {
+      var h = honesty_weight({person: person})
+      var n = niceness_weight({person: person})
+      var m = meanness_weight({person: person})
+      return h > n && h > m
+    }
+
+    // Utility of saying a given utterance, combining honesty, niceness, and meanness goals.
+    var utterance_utility = function({person, topic, utterance}) {
+      var hearts = felt_about_solo({person: person, topic: topic})
+      var h = honesty_weight({person: person})
+      var n = niceness_weight({person: person})
+      var m = meanness_weight({person: person})
+
+      // Honesty utility: how well this word matches the true feeling.
+      var honesty_utility = literal_meaning({word: utterance, hearts: hearts})
+
+      // Niceness utility: how nice it is to hear this word.
+      var niceness_utility = literal_meaning({word: utterance, hearts: 5})
+
+      // Meanness utility: how mean it is to say this word.
+      var meanness_utility = literal_meaning({word: utterance, hearts: 1})
+
+      // Total utility is the weighted sum of the three components.
+      return h * honesty_utility + n * niceness_utility + m * meanness_utility
+    }
+
+    // What the person said depends on their feeling and their communicative goals.
+    // Modeled as a softmax over utilities with a temperature parameter.
+    var said = mem(function({person, listener, topic}) {
+      var temperature = 0.5
+      var raw_utilities = map(function(u) {
+        return utterance_utility({person: person, topic: topic, utterance: u}) / temperature
+      }, utterances)
+
+      // Convert raw utilities to log-probabilities via softmax to ensure valid distribution.
+      var max_util = max(function(x) { return x }, raw_utilities)
+      var log_probs = map(function(u) { return u - max_util }, raw_utilities)
+      var probs = map(function(lp) { return Math.exp(lp) + 0.001 }, log_probs)
+
+      return categorical({vs: utterances, ps: probs})
+    })
+
+    // CONDITIONS
+    // Matt wanted to be honest.
+    condition(wanted_to_be_honest({person: 'matt'}))
+    // "Your solo was amazing," Matt said to Larry.
+    observe(said({person: 'matt', listener: 'larry', topic: 'solo'}), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's solo?
+    return {
+      query1: felt_about_solo({person: 'matt', topic: 'solo'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

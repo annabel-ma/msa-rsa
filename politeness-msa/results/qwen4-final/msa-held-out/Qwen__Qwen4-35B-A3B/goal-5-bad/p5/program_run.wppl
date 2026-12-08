@@ -1,0 +1,104 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Sean's true feeling about Chris's movie, on a scale from 1 heart (worst) to 5 hearts (best).
+var sean_hearts = mem(function(who) {
+    return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+})
+
+// Sean's communicative goal: honest, nice, or mean.
+var sean_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+})
+
+// The set of words Sean could use.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given the goal and true hearts, compute effective hearts that drive word choice.
+// An honest speaker uses true hearts directly.
+// A nice speaker shifts upward by 2 (wants to make Chris feel good).
+// A mean speaker shifts downward by 2 (wants to hurt Chris's feelings).
+var effective_hearts = function(goal, hearts) {
+    return goal == 'nice' ? Math.min(hearts + 2, 5) :
+           goal == 'mean' ? Math.max(hearts - 2, 1) :
+                            hearts
+}
+
+// Sean says a word based on effective hearts, using literal_meaning for word probabilities.
+var sean_said = function(eff_hearts) {
+    return Infer({method: 'enumerate', model: function() {
+        var w = uniformDraw(words)
+        factor(literal_meaning({word: w, hearts: eff_hearts}))
+        return w
+    }})
+}
+
+var model = function() {
+    // Draw Sean's true hearts and goal
+    var hearts = sean_hearts('chris_movie')
+    var goal = sean_goal()
+
+    // Compute effective hearts based on goal
+    var eff = effective_hearts(goal, hearts)
+
+    // CONDITIONS
+    // Sean actually felt that Chris's movie deserved 5 out of 5 hearts.
+    condition(sean_hearts('chris_movie') == 5)
+    // "Your movie was bad," Sean said to Chris.
+    observe(sean_said(eff), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: sean_goal() == 'honest',
+        query2: sean_goal() == 'nice',
+        query3: sean_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

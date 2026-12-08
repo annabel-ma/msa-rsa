@@ -1,0 +1,193 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 132: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 5390,
+  lineNumber: 132,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model of Lucy's communicative intent given her true feeling and her utterance.
+
+// Helper: map a word to its corresponding hearts value (1-5 scale)
+var wordToHearts = function(word) {
+  var mapping = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  return mapping[word]
+}
+
+// Helper: get the set of possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The model
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Lucy's true feeling about the dance on a 1-5 hearts scale.
+  // Prior: roughly uniform over the 5 levels before we condition.
+  var lucys_hearts = mem(function(person) {
+    return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+  })
+
+  // Lucy's communicative goal: honest, nice, or mean.
+  // Prior: equal probability for each goal.
+  var lucys_goal = mem(function() {
+    return categorical({ps: [1/3, 1/3, 1/3], vs: ['honest', 'nice', 'mean']})
+  })
+
+  // Lucy's speech depends on her true feeling and her goal.
+  // Given a goal and true hearts, she picks an utterance.
+  // - Honest: uses literal_meaning to pick the word that best matches her true hearts.
+  // - Nice: inflates upward (picks a word with higher hearts than truth).
+  // - Mean: deflates downward (picks a word with lower hearts than truth).
+  var lucys_speech = function({hearts}) {
+    var goal = lucys_goal()
+    if (goal == 'honest') {
+      // Honest speaker: use literal_meaning to determine which word best fits.
+      // literal_meaning returns how well each word describes the feeling.
+      // Pick the word with highest match.
+      var scores = map(function(utt) {
+        return literal_meaning({word: utt, hearts: hearts})
+      }, utterances)
+      // Sample from a softmax-like distribution over words weighted by fit
+      var total = sum(scores)
+      var probs = map(function(s) { return s / total }, scores)
+      return categorical({vs: utterances, ps: probs})
+    } else if (goal == 'nice') {
+      // Nice speaker: tends to say something more positive than warranted.
+      // Inflate hearts by sampling a shift upward.
+      var inflated_hearts = Math.min(hearts + categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [0, 1, 2, 3, 4]}), 5)
+      // Then pick the word matching the inflated hearts via literal_meaning
+      var scores = map(function(utt) {
+        return literal_meaning({word: utt, hearts: inflated_hearts})
+      }, utterances)
+      var total = sum(scores)
+      var probs = map(function(s) { return s / total }, scores)
+      return categorical({vs: utterances, ps: probs})
+    } else {
+      // Mean speaker: tends to say something more negative than warranted.
+      // Deflate hearts by sampling a shift downward.
+      var deflated_hearts = Math.max(hearts - categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [0, 1, 2, 3, 4]}), 1)
+      // Then pick the word matching the deflated hearts via literal_meaning
+      var scores = map(function(utt) {
+        return literal_meaning({word: utt, hearts: deflated_hearts})
+      }, utterances)
+      var total = sum(scores)
+      var probs = map(function(s) { return s / total }, scores)
+      return categorical({vs: utterances, ps: probs})
+    }
+  }
+
+  // CONDITIONS
+  // Lucy actually felt that Sarah's dance deserved 4 out of 5 hearts.
+  condition(lucys_hearts('lucy') == 4)
+  // "Your dance was amazing," Lucy said to Sarah.
+  observe(lucys_speech({hearts: 4}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = lucys_goal()
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — the issue is that `observe` requires its first argument to be a distribution object, but `lucys_speech` returns a plain value (the result of `categorical(...)`), not a distribution. I need to restructure so that `lucys_speech` returns a distribution that `observe` can work with. Let me fix this properly.
+
+<START_WEBPPL_MODEL>
+// Model of Lucy's communicative intent given her true feeling and her utterance.
+
+// Helper: get the set of possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The model
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Lucy's true feeling about the dance on a 1-5 hearts scale.
+  // Prior: roughly uniform over the 5 levels before we condition.
+  var lucys_hearts = mem(function(person) {
+    return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+  })
+
+  // Lucy's communicative goal: honest, nice, or mean.
+  // Prior: equal probability for each goal.
+  var lucys_goal = mem(function() {
+    return categorical({ps: [1/3, 1/3, 1/3], vs: ['honest', 'nice', 'mean']})
+  })
+
+  // Helper: compute probability distribution over utterances given hearts and goal
+  var utteranceDist = function({hearts, goal}) {
+    var effective_hearts = goal === 'honest' ? hearts :
+                           goal === 'nice' ? Math.min(hearts + categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [0, 1, 2, 3, 4]}), 5) :
+                                             Math.max(hearts - categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [0, 1, 2, 3, 4]}), 1)
+    var scores = map(function(utt) {
+      return literal_meaning({word: utt, hearts: effective_hearts})
+    }, utterances)
+    var total = sum(scores)
+    var probs = map(function(s) { return s / total }, scores)
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // Lucy's speech as a distribution, depending on her true feeling and goal.
+  // We use Infer to produce a proper distribution that observe() can consume.
+  var lucys_speech = function({hearts}) {
+    return Infer({method: 'enumerate', model: function() {
+      var goal = lucys_goal()
+      var effective_hearts = goal === 'honest' ? hearts :
+                             goal === 'nice' ? Math.min(hearts + categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [0, 1, 2, 3, 4]}), 5) :
+                                               Math.max(hearts - categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [0, 1, 2, 3, 4]}), 1)
+      var scores = map(function(utt) {
+        return literal_meaning({word: utt, hearts: effective_hearts})
+      }, utterances)
+      var total = sum(scores)
+      var probs = map(function(s) { return s / total }, scores)
+      return categorical({vs: utterances, ps: probs})
+    }})
+  }
+
+  // CONDITIONS
+  // Lucy actually felt that Sarah's dance deserved 4 out of 5 hearts.
+  condition(lucys_hearts('lucy') == 4)
+  // "Your dance was amazing," Lucy said to Sarah.
+  observe(lucys_speech({hearts: 4}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = lucys_goal()
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

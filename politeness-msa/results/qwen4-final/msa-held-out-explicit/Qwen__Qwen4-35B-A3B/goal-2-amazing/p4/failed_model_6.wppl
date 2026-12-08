@@ -1,0 +1,109 @@
+/* ERROR:
+Error: The score argument is not a number.
+    at original-msa-replication/node_modules/webppl/src/header.js:103
+
+102|     if (typeof _score !== 'number' || isNaN(_score)) {
+103|       throw new Error('The score argument is not a number.');
+     ------------^
+104|     }
+
+    at /tmp/tmpveyeekha.wppl:116
+
+115|     // "Your review was amazing," Emma said to Wendy.
+116|     observe(speaker_said('emma', 'wendy'), "amazing")
+     ----^
+117|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Emma actually felt that Wendy's review deserved some number of hearts (1=worst to 5=best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // A person's dominant communicative goal varies by person and situation.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    var goal = mem(function(person) {
+        return goalPrior()
+    })
+
+    // Given hearts and goal, a speaker chooses an utterance.
+    // literal_meaning returns how well each word describes a given hearts level (0 to 1).
+    // Honest speakers pick words matching their true feeling (high weight on literal meaning).
+    // Nice speakers distort upward toward more positive words.
+    // Mean speakers distort downward toward more negative words.
+    var utteranceDistribution = function(h, g) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var lm_terrible = literal_meaning({word: 'terrible', hearts: h})
+        var lm_bad = literal_meaning({word: 'bad', hearts: h})
+        var lm_okay = literal_meaning({word: 'okay', hearts: h})
+        var lm_good = literal_meaning({word: 'good', hearts: h})
+        var lm_amazing = literal_meaning({word: 'amazing', hearts: h})
+        var lms = [lm_terrible, lm_bad, lm_okay, lm_good, lm_amazing]
+
+        var weightForGoal = function(lm, i) {
+            if (g === 'honest') {
+                return Math.exp(5 * lm)
+            } else if (g === 'nice') {
+                return Math.exp(5 * lm + 2 * i / 4)
+            } else {
+                return Math.exp(5 * lm - 2 * i / 4)
+            }
+        }
+
+        var w0 = weightForGoal(lm_terrible, 0)
+        var w1 = weightForGoal(lm_bad, 1)
+        var w2 = weightForGoal(lm_okay, 2)
+        var w3 = weightForGoal(lm_good, 3)
+        var w4 = weightForGoal(lm_amazing, 4)
+
+        var total = w0 + w1 + w2 + w3 + w4
+
+        // Return a Discrete distribution using the built-in constructor via array form.
+        // We use categorical-style scoring by returning a distribution object.
+        // In WebPPL, we can create a discrete distribution from weights using
+        // the pattern: mapToFunction or simply use Infer with factor.
+        // Instead, we build a simple scoreable distribution manually.
+        var ps = [w0/total, w1/total, w2/total, w3/total, w4/total]
+        return {
+            sample: function() { return categorical({ps: ps, vs: words}) },
+            score: function(x) {
+                var idx = _.indexOf(words, x)
+                return Math.log(ps[idx])
+            }
+        }
+    }
+
+    // What Emma said to Wendy depends on her hearts and goal.
+    // Returns a distribution over utterances.
+    var speaker_said = function(speaker_person, listener_person) {
+        var h = hearts(speaker_person)
+        var g = goal(speaker_person)
+        return utteranceDistribution(h, g)
+    }
+
+    // CONDITIONS
+    // Emma actually felt that Wendy's review deserved 2 out of 5 hearts.
+    condition(hearts('emma') == 2)
+    // "Your review was amazing," Emma said to Wendy.
+    observe(speaker_said('emma', 'wendy'), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'honest'; }}),
+        query2: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'nice'; }}),
+        query3: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'mean'; }})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

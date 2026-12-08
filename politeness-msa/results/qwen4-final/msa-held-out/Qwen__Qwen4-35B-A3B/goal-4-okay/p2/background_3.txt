@@ -1,0 +1,149 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Sean wrote a poem and asked Chris for feedback. Chris had read the poem and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). Chris then chose what to say to Sean based on that feeling and their communicative goal.
+
+Chris's true feeling about the poem is drawn from some distribution over heart values (1–5), representing how much Chris genuinely liked or disliked the poem. This is the ground truth — what Chris internally felt.
+
+Chris has a communicative goal when responding: they could aim to be honest (report their true feeling accurately), nice (spare Sean's feelings by being more positive than they feel), or mean (be unnecessarily harsh). Each goal is equally likely a priori. The goal influences how Chris maps their internal feeling to an utterance.
+
+Given the heart rating and the goal, Chris selects one of five possible utterances: "terrible," "bad," "okay," "good," or "amazing." A pragmatic model of Chris's utterance choice works as follows: Chris picks the utterance that best matches their desired impression given their goal. If Chris wants to be honest, they pick the word whose literal meaning most closely matches their actual hearts (using the `literal_meaning` function which maps words to how well they describe each heart level). If Chris wants to be nice, they shift toward a more positive word than their true feeling warrants. If Chris wants to be mean, they shift toward a more negative word. This can be modeled as choosing among the five words with probability proportional to some utility function that depends on both the true hearts and the goal.
+
+Sean hears Chris's utterance but does not know Chris's true hearts or goal. Sean must reason about both Chris's internal state and communicative intent from the utterance alone. However, our queries are about Chris's goal given the observed conditions (true hearts = 4 and utterance = "okay"), so we need to model the joint distribution over (hearts, goal, utterance) and condition on hearts=4 and observe the utterance was "okay."
+
+The key reasoning: if Chris truly felt 4 hearts (which is quite positive — between "good" and "amazing"), saying "okay" is under-reporting. An honest speaker with 4 hearts would most likely say "good" or "amazing." Saying "okay" instead suggests either a desire to be nice (downplaying praise, perhaps out of modesty or social norms) or possibly some other motivation. It would be very unlikely that someone with 4 hearts wanted to be mean and said "okay." So observing "okay" when hearts=4 should increase the probability of "nice" relative to "honest" and decrease "mean."
+
+Model structure:
+- chris_hearts: drawn from a prior over {1,2,3,4,5}
+- chris_goal: drawn from a prior over {"honest", "nice", "mean"}
+- chris_said_to_sean: given hearts and goal, choose utterance from {"terrible","bad","okay","good","amazing"} using a pragmatic model where the probability of each word depends on how well it matches the desired impression (which shifts based on goal)
+
+For the utterance model: define a target heart value that Chris wants to convey based on their goal. For "honest," the target equals the true hearts. For "nice," the target is shifted upward (e.g., hearts + 1 or 2, capped at 5). For "mean," the target is shifted downward (e.g., hearts - 1 or 2, floored at 1). Then choose the word probabilistically based on how well its literal_meaning matches the target hearts.
+
+Actually, a cleaner approach: for each goal, compute a distribution over words. For "honest": P(word | hearts) ∝ literal_meaning({word, hearts}). For "nice": P(word | hearts) ∝ literal_meaning({word, min(5, hearts+1)}) or some blend that pushes toward positive words. For "mean": P(word | hearts) ∝ literal_meaning({word, max(1, hearts-1)}) or similar. But we want this to be somewhat noisy too — even honest speakers aren't perfectly precise.
+
+A better formulation: the speaker has a "desired hearts" that depends on goal and true hearts. Then the word is chosen with probability proportional to literal_meaning({word, desired_hearts}), with some noise. Let's use a softmax-like approach or just normalize the literal_meaning values.
+
+- desired_hearts for honest = hearts
+- desired_hearts for nice = min(5, hearts + 1)  
+- desired_hearts for mean = max(1, hearts - 1)
+
+Then P(say w | hearts, goal) = literal_meaning({word: w, hearts: desired_hearts}) / sum over all words of literal_meaning.
+
+Wait, but literal_meaning returns a value between 0 and 1 representing how well a word describes a feeling at a given heart level. We can use these directly as unnormalized probabilities and then normalize.
+
+Concepts:
+- chris_hearts (prior over 1-5)
+- chris_goal (prior over honest/nice/mean)
+- desired_hearts (depends on chris_hearts, chris_goal)
+- word_distribution (depends on desired_hearts)
+- chris_said_to_sean (depends on word_distribution)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- chris_hearts
+- chris_goal
+- desired_hearts
+  - depends on: chris_hearts, chris_goal
+- word_distribution
+  - depends on: desired_hearts
+- chris_said_to_sean
+  - depends on: word_distribution
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: get the set of possible words
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Prior over Chris's true feeling (1-5 hearts)
+var chris_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Prior over Chris's communicative goal
+var chris_goal_prior = function() {
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+};
+
+// Compute desired hearts based on goal and true hearts
+var desired_hearts_fn = function(hearts, goal) {
+  if (goal === 'honest') return hearts;
+  if (goal === 'nice') return Math.min(5, hearts + 1);
+  if (goal === 'mean') return Math.max(1, hearts - 1);
+};
+
+// Compute distribution over words given desired hearts
+var word_distribution = function(desired_h) {
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: desired_h});
+  }, words);
+  // Normalize to get a proper distribution
+  var total = sum(probs);
+  var normalized = map(function(p) { return p / total; }, probs);
+  return categorical(normalized, words);
+};
+
+var model = function() {
+  // CONDITIONS
+  // Chris actually felt that Sean's poem deserved 4 out of 5 hearts.
+  var hearts = mem(chris_hearts_prior());
+  condition(hearts == 4);
+  
+  // Chris's goal
+  var goal = mem(chris_goal_prior());
+  
+  // Determine desired hearts based on goal
+  var desired_h = desired_hearts_fn(hearts, goal);
+  
+  // Distribution over what Chris could say
+  var dist = word_distribution(desired_h);
+  
+  // "Your poem was okay," Chris said to Sean.
+  observe(dist, 'okay');
+  
+  // QUERIES
+  // Query 1: likelihood goal is honest
+  var infer1 = Infer({method: 'enumerate', model: function() {
+    var h = chris_hearts_prior();
+    condition(h == 4);
+    var g = chris_goal_prior();
+    var dh = desired_hearts_fn(h, g);
+    var d = word_distribution(dh);
+    observe(d, 'okay');
+    return g;
+  }});
+  var prob_honest = infer1.eventProbability('honest');
+  
+  var infer2 = Infer({method: 'enumerate', model: function() {
+    var h = chris_hearts_prior();
+    condition(h == 4);
+    var g = chris_goal_prior();
+    var dh = desired_hearts_fn(h, g);
+    var d = word_distribution(dh);
+    observe(d, 'okay');
+    return g;
+  }});
+  var prob_nice = infer2.eventProbability('nice');
+  
+  var infer3 = Infer({method: 'enumerate', model: function() {
+    var h = chris_hearts_prior();
+    condition(h == 4);
+    var g = chris_goal_prior();
+    var dh = desired_hearts_fn(h, g);
+    var d = word_distribution(dh);
+    observe(d, 'okay');
+    return g;
+  }});
+  var prob_mean = infer3.eventProbability('mean');
+  
+  return {
+    query1_prob_honest: prob_honest,
+    query2_prob_nice: prob_nice,
+    query3_prob_mean: prob_mean
+  };
+};
+
+model();
+```
+<END_SCRATCHPAD>

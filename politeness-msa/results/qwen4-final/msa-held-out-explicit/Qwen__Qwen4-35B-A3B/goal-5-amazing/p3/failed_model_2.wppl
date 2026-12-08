@@ -1,0 +1,88 @@
+/* ERROR:
+TypeError: dist is not a function
+    at /tmp/tmp861wj59c.wppl:90
+
+89|     var dist = utterance_distribution(hearts, goal)
+90|     return dist()
+    -----------^
+91|   }})
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: the set of possible utterances
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_heart_levels = [1, 2, 3, 4, 5]
+
+// Heather's true feeling about Grace's app (hearts from 1 to 5)
+var heathers_hearts = mem(function(person) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+})
+
+// Heather's communicative goal: honest, nice, or mean
+var heather_goal = mem(function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+})
+
+// Given hearts and a goal, compute the probability distribution over utterances.
+// An honest speaker picks the word whose literal meaning best matches their true feeling.
+// A nice speaker shifts toward more positive words (makes the creator feel good).
+// A mean speaker shifts toward lower-rated words (makes the creator feel bad).
+var utterance_distribution = function(hearts, goal) {
+  // For each candidate utterance, compute how well it fits the goal given true hearts
+  var scores = mapIndexed(function(i, utt) {
+    var target_heart = utterance_heart_levels[i]
+    var fit = literal_meaning({word: utt, hearts: hearts})
+
+    if (goal == 'honest') {
+      // Honest: prefer the word that literally matches the true feeling
+      return Math.pow(fit, 8) + 0.001
+    } else if (goal == 'nice') {
+      // Nice: shift preference toward higher-rated words (make creator feel good)
+      var positivity = target_heart / 5
+      return Math.pow(positivity, 6) * (Math.pow(fit, 2) + 0.05) + 0.001
+    } else {
+      // Mean: shift preference toward lower-rated words (make creator feel bad)
+      var negativity = 1 - (target_heart / 5)
+      return Math.pow(negativity, 6) * (Math.pow(fit, 2) + 0.05) + 0.001
+    }
+  }, utterance_options)
+
+  // Normalize to get a proper distribution
+  var total = sum(scores)
+  var probs = map(function(s) { return s / total }, scores)
+  return categorical({vs: utterance_options, ps: probs})
+}
+
+// What Heather says to Grace given her true hearts — wrapped in Infer to produce a proper distribution
+var heather_said_to_grace = function({hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var goal = heather_goal()
+    var dist = utterance_distribution(hearts, goal)
+    return dist()
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Heather actually felt that Grace's app deserved 5 out of 5 hearts.
+  condition(heathers_hearts('grace') == 5)
+  // "Your app was amazing," Heather said to Grace.
+  observe(heather_said_to_grace({hearts: 5}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: heather_goal() == 'honest',
+    query2: heather_goal() == 'nice',
+    query3: heather_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

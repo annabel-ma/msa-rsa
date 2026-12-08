@@ -1,0 +1,104 @@
+/* ERROR:
+Error: Parameter "alpha" missing from Dirichlet distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpa76s6rlv.wppl:55
+
+54|       // Concentration parameters: most people lean toward honesty or niceness; meanness is rarer.
+55|       return dirichlet({as: [3, 3, 1]})
+    -------------^
+56|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Fiona's actual feeling about the painting on a scale from 1 heart (worst) to 5 hearts (best).
+    var fiona_hearts = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Fiona's goal weights for being honest, nice, and mean.
+    // These vary from person to person and situation to situation.
+    // Most people lean toward niceness or honesty; meanness is less common.
+    // Using Dirichlet to ensure valid positive weights that sum to 1.
+    var fiona_goal_weights = mem(function() {
+      // Concentration parameters: most people lean toward honesty or niceness; meanness is rarer.
+      return dirichlet({as: [3, 3, 1]})
+    })
+
+    // Fiona's dominant goal is determined by which goal weight is highest.
+    var fiona_dominant_goal = function() {
+      var weights = fiona_goal_weights()
+      return categorical({
+        ps: weights,
+        vs: ['honest', 'nice', 'mean']
+      })
+    }
+
+    // Probability of each possible word given Fiona's feeling and dominant goal.
+    // Uses literal_meaning to capture how well each word describes a feeling at a given hearts level.
+    // The dominant goal biases word selection:
+    //   - Honest: follow the literal meaning closely
+    //   - Nice: shift upward (toward more positive words)
+    //   - Mean: shift downward (toward more negative words)
+    var fiona_word_probabilities = function() {
+      var hearts = fiona_hearts()
+      var goal = fiona_dominant_goal()
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // How well each word literally describes the true feeling (0 to 1)
+      var lm = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+      }, words)
+
+      // Goal-based bias: shifts the effective hearts level used for word selection
+      var bias = goal == 'nice' ? 1.5 : goal == 'mean' ? -1.5 : 0
+
+      // Effective hearts after goal bias (clamped to valid range)
+      var effective_hearts = Math.min(Math.max(hearts + bias, 1), 5)
+
+      // Literal meanings under the biased evaluation
+      var biased_lm = map(function(word) {
+        return literal_meaning({word: word, hearts: effective_hearts})
+      }, words)
+
+      // Blend literal accuracy with goal-driven bias
+      var blend_factor = goal == 'honest' ? 0.8 : 0.5
+      var scores = mapIndexed(function(i, word) {
+        return blend_factor * lm[i] + (1 - blend_factor) * biased_lm[i] + 0.01
+      }, words)
+
+      var total_score = sum(scores)
+      return categorical({
+        ps: map(function(s) { return s / total_score }, scores),
+        vs: words
+      })
+    }
+
+    // CONDITIONS
+    // Fiona actually felt that Yvonne's painting deserved 5 out of 5 hearts.
+    condition(fiona_hearts() == 5)
+    // "Your painting was bad," Fiona said to Yvonne.
+    observe(fiona_word_probabilities(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: fiona_dominant_goal() == 'honest',
+      query2: fiona_dominant_goal() == 'nice',
+      query3: fiona_dominant_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

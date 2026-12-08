@@ -1,0 +1,95 @@
+/* ERROR:
+Error: sample() expected a distribution but received ""amazing"".
+    at original-msa-replication/node_modules/webppl/src/header.js:87
+
+86|     if (!dists.isDist(dist)) {
+87|       throw new Error('sample() expected a distribution but received \"' + JSON.stringify(dist) + '\".');
+    ------------^
+88|     }
+
+    at /tmp/tmp1036gj13.wppl:94
+
+93|         var dist = utterance_distribution(hearts, goal)
+94|         return sample(dist)
+    ---------------^
+95|       }})
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Justine could use to describe the poem, ordered from most negative to most positive.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Justine's actual feeling about Kelly's poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts_justine_felt = mem(function(poem) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Justine's communicative goal before speaking. People generally prefer to be nice or honest rather than mean.
+    var justine_goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.45, 0.15]})
+    })
+
+    // The "target sentiment" in hearts that Justine aims to convey, given her true feeling and her goal.
+    // Honest: she reports her true feeling.
+    // Nice: she shifts toward a more positive sentiment to protect Kelly's feelings.
+    // Mean: she shifts toward a more negative sentiment to hurt Kelly's feelings.
+    var target_hearts = function(hearts, goal) {
+      if (goal === 'honest') {
+        return hearts
+      } else if (goal === 'nice') {
+        // Shift upward by 2 hearts, but cap at 5.
+        return Math.min(hearts + 2, 5)
+      } else {
+        // Mean: shift downward by 2 hearts, but floor at 1.
+        return Math.max(hearts - 2, 1)
+      }
+    }
+
+    // Given a target sentiment in hearts, Justine chooses a word probabilistically based on how well each word matches that sentiment.
+    // Uses the literal_meaning helper which returns how well a word describes a feeling with a given number of hearts (between 0 and 1).
+    var utterance_distribution = function(hearts, goal) {
+      var target = target_hearts(hearts, goal)
+      var scores = map(function(word) {
+        return literal_meaning({word: word, hearts: target})
+      }, words)
+      // Normalize scores into a probability distribution.
+      var total = sum(scores)
+      var probs = map(function(s) { return s / total }, scores)
+      return categorical({vs: words, ps: probs})
+    }
+
+    // Justine says something to Kelly, choosing a word based on her true feeling and her goal.
+    // This is a function that returns a distribution over what she could say.
+    var justine_said_to_kelly = function() {
+      return Infer({method: 'enumerate', model: function() {
+        var hearts = hearts_justine_felt('kelly_poem')
+        var goal = justine_goal()
+        var dist = utterance_distribution(hearts, goal)
+        return sample(dist)
+      }})
+    }
+
+    // CONDITIONS
+    // Justine actually felt that Kelly's poem deserved 1 out of 5 hearts.
+    condition(hearts_justine_felt('kelly_poem') == 1)
+    // "Your poem was okay," Justine said to Kelly.
+    observe(justine_said_to_kelly(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: justine_goal() == 'honest',
+      query2: justine_goal() == 'nice',
+      query3: justine_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

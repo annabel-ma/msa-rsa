@@ -1,0 +1,103 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpxz60rpu1.wppl:106
+
+105|     })
+106|     return categorical(dist)
+     -----------^
+107|   }
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: map an utterance to its typical heart level (1-5)
+var utterance_hearts = function(utt) {
+  var utts = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var hearts = [1, 2, 3, 4, 5]
+  return utts[utts.indexOf(utt)] !== undefined ? hearts[utts.indexOf(utt)] : 3
+}
+
+// Helper: compute the speaker's log-probability of choosing each utterance
+// given true feeling (hearts), and goal weights for honesty, niceness, meanness.
+var utterance_log_probs = function({hearts, honesty_goal, niceness_goal, meanness_goal}) {
+  var utts = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // For each utterance, compute a score combining three components:
+  // 1. Honesty: how well the utterance matches the true feeling (literal_meaning)
+  // 2. Niceness: how much the utterance inflates praise above the truth
+  // 3. Meanness: how much the utterance deflates praise below the truth
+  var scores = map(function(utt) {
+    var utt_h = utterance_hearts(utt)
+
+    // Honesty component: literal meaning match between utterance and true hearts
+    var honesty_score = literal_meaning({word: utt, hearts: hearts})
+
+    // Niceness component: prefer utterances that are more positive than the truth
+    // If the utterance is more positive than what was felt, it makes Kara feel good
+    var niceness_score = Math.max(0, (utt_h - hearts) / 4)
+
+    // Meanness component: prefer utterances that are more negative than the truth
+    // If the utterance is more negative than what was felt, it makes Kara feel bad
+    var meanness_score = Math.max(0, (hearts - utt_h) / 4)
+
+    // Combined score: weighted sum of components plus a small base rate
+    return honesty_goal * honesty_score +
+           niceness_goal * niceness_score +
+           meanness_goal * meanness_score +
+           0.01  // small uniform baseline so no utterance has zero probability
+  }, utts)
+
+  // Normalize scores into log probabilities via softmax
+  var max_score = max(function(x) { return x }, scores)
+  var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+  var total = sum(exp_scores)
+  var log_probs = map(function(e) { return Math.log(e / total) }, exp_scores)
+
+  return {vs: utts, ps: exp_scores.map(function(e) { return e / total })}
+}
+
+var model = function() {
+  // Molly actually felt that Kara's recital performance deserved 4 out of 5 hearts.
+  var molly_hearts = mem(function() { return 4 })
+  condition(molly_hearts() == 4)
+
+  // Goal strengths vary from person to person and situation to situation.
+  // Each goal weight is drawn independently from a Beta-like distribution on [0, 1].
+  var honesty_goal = mem(function() { return beta(2, 2) })
+  var niceness_goal = mem(function() { return beta(2, 2) })
+  var meanness_goal = mem(function() { return beta(2, 2) })
+
+  // "Your recital performance was amazing," Molly said to Kara.
+  var speaker_utterance = function({hearts}) {
+    var dist = utterance_log_probs({
+      hearts: hearts,
+      honesty_goal: honesty_goal(),
+      niceness_goal: niceness_goal(),
+      meanness_goal: meanness_goal()
+    })
+    return categorical(dist)
+  }
+  observe(speaker_utterance({hearts: molly_hearts()}), "amazing")
+
+  // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honesty_goal(),
+    query2: niceness_goal(),
+    query3: meanness_goal()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,97 @@
+/* ERROR:
+dist { params: { mu: 0.5, sigma: 0.3 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Mika's internal evaluation of the solo on a 1-5 heart scale (1=worst, 5=best)
+    var mika_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Maps each possible word to its typical heart value (how many hearts it usually describes)
+    var word_typical_hearts = function(word) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var hearts = [1, 2, 3, 4, 5]
+        return hearts[words.indexOf(word)]
+    }
+
+    // Helper: normalize an array of non-negative numbers so they sum to 1
+    var normalize = function(ps) {
+        var total = sum(ps)
+        if (total <= 0 || _.isNaN(total)) {
+            return map(function(p) { return 1 / ps.length }, ps)
+        }
+        return map(function(p) { return p / total }, ps)
+    }
+
+    // Compute the raw probability for one word given the goal, hearts, and word
+    var raw_prob_for_word = function(goal, hearts, word) {
+        var th = word_typical_hearts(word)
+        var fit = Math.max(0, 1 - Math.abs(th - hearts) * 0.25)
+        return goal == 'honest' ?
+            Math.pow(fit, 3) + 0.01 :
+            goal == 'nice' ?
+                Math.pow(th / 5, 2) * 0.7 + fit * 0.3 + 0.01 :
+                Math.pow((6 - th) / 5, 2) * 0.7 + fit * 0.3 + 0.01
+    }
+
+    // Mika's relative importance of each communicative goal
+    var goal_weights = mem(function(person) {
+        return {
+            honest: gaussian(0.5, 0.3),
+            nice: gaussian(0.5, 0.3),
+            mean: gaussian(0.5, 0.3)
+        }
+    })
+
+    // The dominant goal Mika pursues when choosing words
+    var mika_goal = function(person) {
+        var weights = goal_weights(person)
+        var w_honest = Math.max(weights.honest, 0.01)
+        var w_nice = Math.max(weights.nice, 0.01)
+        var w_mean = Math.max(weights.mean, 0.01)
+        var total = w_honest + w_nice + w_mean
+        var p_honest = w_honest / total
+        var p_nice = w_nice / total
+        var p_mean = w_mean / total
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [p_honest, p_nice, p_mean]})
+    }
+
+    // The distribution over words Mika could say, wrapped in Infer to produce a proper distribution
+    var mika_says = function(person) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = mika_hearts(person)
+            var goal = mika_goal(person)
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var raw_probs = map(function(word) {
+                var r = raw_prob_for_word(goal, hearts, word)
+                return (_.isNumber(r) && !_.isNaN(r) && r >= 0) ? r : 0.01
+            }, words)
+            var probs = normalize(raw_probs)
+            return categorical({vs: words, ps: probs})
+        }})
+    }
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's solo deserved 5 out of 5 hearts.
+    condition(mika_hearts('mika') == 5)
+    // "Your solo was terrible," Mika said to Hailey.
+    observe(mika_says('mika'), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: mika_goal('mika') == 'honest',
+        query2: mika_goal('mika') == 'nice',
+        query3: mika_goal('mika') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

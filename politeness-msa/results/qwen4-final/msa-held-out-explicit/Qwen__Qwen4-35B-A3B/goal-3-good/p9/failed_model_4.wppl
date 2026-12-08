@@ -1,0 +1,102 @@
+/* ERROR:
+Error: The score argument is not a number.
+    at original-msa-replication/node_modules/webppl/src/header.js:103
+
+102|     if (typeof _score !== 'number' || isNaN(_score)) {
+103|       throw new Error('The score argument is not a number.');
+     ------------^
+104|     }
+
+    at /tmp/tmpghf2x8o6.wppl:108
+
+107|     // "Your recital performance was good," Fiona said to Yvonne.
+108|     factor(Math.log(fiona_word_probs()[3]))
+     ----^
+109|
+*/
+<START_WEBPPL_MODEL>
+// Model of Fiona's utterance about Yvonne's recital, using the RSA-style pragmatic speaker framework.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var goals = ['honest', 'nice', 'mean']
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Fiona's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var fiona_hearts = mem(function() {
+        return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Fiona's goal weights for being honest, nice, and mean. Each weight is drawn independently.
+    var fiona_goal_weights = mem(function() {
+        return {
+            honest: gaussian(0, 1),
+            nice: gaussian(0, 1),
+            mean: gaussian(0, 1)
+        }
+    })
+
+    // The dominant goal is the one with the highest weight.
+    var fiona_goal = mem(function() {
+        var weights = fiona_goal_weights()
+        var vals = [weights.honest, weights.nice, weights.mean]
+        var mx = Math.max(vals[0], vals[1], vals[2])
+        var idx = vals[0] === mx ? 0 : vals[1] === mx ? 1 : 2
+        return goals[idx]
+    })
+
+    // Given the true hearts and the dominant goal, compute the probability distribution over words.
+    // - Honest: probability proportional to literal_meaning(word, hearts)
+    // - Nice: shifted toward more positive words (as if hearts were higher)
+    // - Mean: shifted toward more negative words (as if hearts were lower)
+    var fiona_word_probs = mem(function() {
+        var hearts = fiona_hearts()
+        var goal = fiona_goal()
+
+        var effective_hearts = goal === 'nice' ? Math.min(hearts + 1.5, 5) :
+                               goal === 'mean' ? Math.max(hearts - 1.5, 1) :
+                                                 hearts
+
+        var probs = map(function(w) {
+            var lm = literal_meaning({word: w, hearts: effective_hearts})
+            return Math.max(lm, 0.01)
+        }, words)
+
+        var total = sum(probs)
+        return map(function(p) { return p / total }, probs)
+    })
+
+    // Draw the word Fiona said based on the computed probabilities.
+    var fiona_said = mem(function() {
+        var probs = fiona_word_probs()
+        var safe_probs = map(function(p) {
+            return _.isNaN(p) || !_.isFinite(p) ? 0.001 : Math.max(p, 0.001)
+        }, probs)
+        var safe_total = sum(safe_probs)
+        var normalized = map(function(p) { return p / safe_total }, safe_probs)
+        return categorical({vs: words, ps: normalized})
+    })
+
+    // CONDITIONS
+    // Fiona actually felt that Yvonne's recital performance deserved 3 out of 5 hearts.
+    condition(fiona_hearts() == 3)
+    // "Your recital performance was good," Fiona said to Yvonne.
+    factor(Math.log(fiona_word_probs()[3]))
+
+    // QUERIES
+    // Query 1: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: fiona_goal() == 'honest',
+        query2: fiona_goal() == 'nice',
+        query3: fiona_goal() == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

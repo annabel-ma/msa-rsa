@@ -1,0 +1,129 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 143: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 5575,
+  lineNumber: 143,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model of pragmatic communication with honesty, niceness, and meanness goals.
+
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Maps each utterance to the hearts level it implies (1=worst to 5=best).
+var utterance_to_hearts = function(utterance) {
+  utterance == 'terrible' ? 1 :
+  utterance == 'bad' ? 2 :
+  utterance == 'okay' ? 3 :
+  utterance == 'good' ? 4 :
+  utterance == 'amazing' ? 5 : undefined
+}
+
+// Uses the provided helper: literal_meaning({word: ..., hearts: ...}) returns how well a word describes a feeling between 0 and 1.
+var literal_meaning_of_utterance = function(utterance, hearts) {
+  return literal_meaning({word: utterance, hearts: hearts})
+}
+
+// Peter's actual private feeling about Ed's painting, measured in hearts from 1 to 5.
+var peter_hearts = mem(function(person, artist) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+})
+
+// Utility for honesty: how accurately the utterance reflects the true feeling.
+var honesty_utility = function(utterance, hearts) {
+  return literal_meaning_of_utterance(utterance, hearts)
+}
+
+// Utility for niceness: how much the utterance makes the artist feel better than they deserve.
+// Higher positive words are nicer when the true feeling is low.
+var niceness_utility = function(utterance, hearts) {
+  var implied_hearts = utterance_to_hearts(utterance)
+  return Math.max(0, implied_hearts - hearts) / 4
+}
+
+// Utility for meanness: how much the utterance makes the artist feel worse than they deserve.
+// Lower negative words are meaner when the true feeling is high.
+var meanness_utility = function(utterance, hearts) {
+  var implied_hearts = utterance_to_hearts(utterance)
+  return Math.max(0, hearts - implied_hearts) / 4
+}
+
+// Prior over how important each goal is to Peter in this situation.
+// Each goal importance is on a scale from 0 = not important at all to 1 = extremely important.
+var goal_importance_prior = function() {
+  return beta(2, 2)
+}
+
+// Draws Peter's three goal importances independently.
+var peter_goal_importance = mem(function(person, artist, goal) {
+  var honest_importance = goal_importance_prior()
+  var nice_importance = goal_importance_prior()
+  var mean_importance = goal_importance_prior()
+
+  return goal == 'honest' ? honest_importance :
+         goal == 'nice' ? nice_importance :
+         goal == 'mean' ? mean_importance : undefined
+})
+
+// Overall utility of an utterance for Peter, given his true feeling and goal importances.
+var utterance_utility = function(utterance, person, artist, hearts) {
+  var honest_weight = peter_goal_importance(person, artist, 'honest')
+  var nice_weight = peter_goal_importance(person, artist, 'nice')
+  var mean_weight = peter_goal_importance(person, artist, 'mean')
+
+  return honest_weight * honesty_utility(utterance, hearts) +
+         nice_weight * niceness_utility(utterance, hearts) +
+         mean_weight * meanness_utility(utterance, hearts)
+}
+
+// Distribution over what Peter could say, based on noisy maximization of his communicative goals.
+var peter_said = function({person, artist}) {
+  var hearts = peter_hearts(person, artist)
+
+  return Infer({method: 'enumerate', model: function() {
+    var utterance = uniformDraw(utterance_options)
+    factor(utterance_utility(utterance, person, artist, hearts))
+    return utterance
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Peter actually felt that Ed's painting deserved 1 out of 5 hearts.
+  condition(peter_hearts('peter', 'ed') == 1)
+  // "Your painting was amazing," Peter said to Ed.
+  observe(peter_said({person: 'peter', artist: 'ed'}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: peter_goal_importance('peter', 'ed', 'honest'),
+    query2: peter_goal_importance('peter', 'ed', 'nice'),
+    query3: peter_goal_importance('peter', 'ed', 'mean')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+The only change needed was moving the `peter_hearts` definition above `peter_said`, since WebPPL requires every function to be defined before it's referenced. Everything else stays the same.
+<END_WEBPPL_MODEL>

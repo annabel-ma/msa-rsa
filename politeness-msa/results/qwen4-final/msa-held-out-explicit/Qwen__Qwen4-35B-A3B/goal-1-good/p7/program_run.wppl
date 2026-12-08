@@ -1,0 +1,110 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // Possible utterances on a scale from terrible to amazing
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Rebecca's actual feeling about the song: 1 heart (worst) to 5 hearts (best)
+    var rebecca_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Rebecca's dominant communication goal in this situation
+    var rebecca_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+    })
+
+    // How well each candidate word describes Rebecca's actual feeling (0 to 1 scale)
+    var wordMatch = function(word) {
+        return literal_meaning({word: word, hearts: rebecca_hearts()})
+    }
+
+    // The word that best matches Rebecca's true feeling (used when being honest).
+    var bestHonestWord = mem(function() {
+        var scores = map(wordMatch, utterances)
+        return utterances[argMax(function(x) {return x}, scores)]
+    })
+
+    // Probability of saying each word given Rebecca's goal and true feeling.
+    // Each goal mostly drives its own kind of word, but with some noise so people slip.
+    var probSaid = function(utterance) {
+        var goal = rebecca_goal()
+        var p_honest = goal == 'honest' ? 0.8 : 0.1
+        var p_nice   = goal == 'nice'   ? 0.8 : 0.1
+        var p_mean   = goal == 'mean'   ? 0.8 : 0.1
+        var p_honest_word = utterance == bestHonestWord() ? 1.0 : 0.0
+        var p_nice_word   = utterance == 'amazing'        ? 1.0 : 0.0
+        var p_mean_word   = utterance == 'terrible'       ? 1.0 : 0.0
+        // Add small noise floor so every word has nonzero probability
+        var noiseFloor = 0.01
+        return Math.max(p_honest * p_honest_word + p_nice * p_nice_word + p_mean * p_nice_word + noiseFloor, 0.001)
+    }
+
+    // Build the full probability distribution over utterances
+    var utteranceProbs = map(probSaid, utterances)
+    // Normalize to ensure valid distribution
+    var totalProb = sum(utteranceProbs)
+    var normalizedProbs = map(function(p) { return p / totalProb }, utteranceProbs)
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's song deserved 1 out of 5 hearts.
+    condition(rebecca_hearts() == 1)
+    // "Your song was good," Rebecca said to Cheryl.
+    factor(Math.log(normalizedProbs[3])) // index 3 corresponds to "good"
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: rebecca_goal() == "honest",
+        query2: rebecca_goal() == "nice",
+        query3: rebecca_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

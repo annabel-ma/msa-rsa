@@ -1,0 +1,94 @@
+/* ERROR:
+ReferenceError: hearts is not defined
+    at /tmp/tmpvjf8h72_.wppl:79
+
+78|       // Honesty component: how well the utterance describes the true feeling (0 to 1).
+79|       var honestScore = literal_meaning({word: utt, hearts: hearts})
+    ------------------------------------------------------------^
+80|
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman, Probabilistic Language Understanding RSA framework (Chapter on speaker goals)
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Patrick's true feeling about the dance, on a 1-to-5 heart scale.
+  // Prior is uniform over the five levels before conditioning.
+  var heartsPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  }
+
+  // The set of possible utterances and the heart level each one corresponds to.
+  var utteranceOptions = ["terrible", "bad", "okay", "good", "amazing"]
+  var utteranceHeartLevels = [1, 2, 3, 4, 5]
+
+  // Goal strengths: how much each goal matters to this person in this situation.
+  // Drawn independently from a Beta-like distribution on [0, 1].
+  var honestyPrior = function() {
+    return beta(2, 2)
+  }
+
+  var nicenessPrior = function() {
+    return beta(2, 2)
+  }
+
+  var meannessPrior = function() {
+    return beta(2, 2)
+  }
+
+  // Speaker model: given the true feeling and the three goal strengths,
+  // choose an utterance probabilistically based on a weighted combination of
+  // honesty (matching true feeling), niceness (upward bias), and meanness (downward bias).
+  var speaker = function(honesty, niceness, meanness) {
+    return Infer({method: "enumerate", model: function() {
+      var utt = uniformDraw(utteranceOptions)
+      var uttHearts = utteranceHeartLevels[_.indexOf(utteranceOptions, utt)]
+
+      // Honesty component: how well the utterance describes the true feeling (0 to 1).
+      var honestScore = literal_meaning({word: utt, hearts: hearts})
+
+      // Niceness component: how much the utterance inflates the feeling upward (0 to 1).
+      // Higher when the utterance heart level exceeds the true hearts.
+      var niceScore = Math.max(0, (uttHearts - hearts) / 4)
+
+      // Meanness component: how much the utterance deflates the feeling downward (0 to 1).
+      // Higher when the utterance heart level is below the true hearts.
+      var meanScore = Math.max(0, (hearts - uttHearts) / 4)
+
+      // Combined utility: weighted sum of the three goal scores.
+      var totalWeight = honesty + niceness + meanness + 0.001
+      var utility = (honesty * honestScore + niceness * niceScore + meanness * meanScore) / totalWeight
+
+      factor(utility)
+      return utt
+    }})
+  }
+
+  // CONDITIONS
+  // Patrick actually felt that Nathan's dance deserved 3 out of 5 hearts.
+  var hearts = mem(function() { return heartsPrior() })
+  condition(hearts() === 3)
+
+  // "Your dance was bad," Patrick said to Nathan.
+  var honesty = mem(function() { return honestyPrior() })
+  var niceness = mem(function() { return nicenessPrior() })
+  var meanness = mem(function() { return meannessPrior() })
+  observe(speaker(honesty(), niceness(), meanness()), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honesty(),
+    query2: niceness(),
+    query3: meanness()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

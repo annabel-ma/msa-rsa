@@ -1,0 +1,113 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Based on the rational speech act framework for politeness/honesty tradeoffs.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Larry's actual feeling about the cookie, on a 1-5 heart scale (1=worst, 5=best).
+    var larry_hearts = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The weight of each communicative goal for a given person in a given situation.
+    // Weights are drawn from Beta(1,1) = Uniform(0,1), independently per goal.
+    var goal_weight = mem(function({person, goal}) {
+        return beta(1, 1)
+    })
+
+    // The set of possible utterances.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Utility of saying a particular word, given the true hearts and goal weights.
+    var utterance_utility = function({word, hearts, honest_w, nice_w, mean_w}) {
+        // Honesty utility: how literally accurate the word is for the true feeling.
+        var honesty_util = literal_meaning({word: word, hearts: hearts})
+
+        // Niceness utility: how positively the word makes the listener feel.
+        var niceness_util = literal_meaning({word: word, hearts: 5})
+
+        // Meanness utility: how negatively the word makes the listener feel.
+        var meanness_util = literal_meaning({word: word, hearts: 1})
+
+        return honest_w * honesty_util + nice_w * niceness_util + mean_w * meanness_util
+    }
+
+    // What Larry said to Matt, modeled as a softmax choice over utterances.
+    var larry_said = function({speaker, listener, hearts}) {
+        var honest_w = goal_weight({person: speaker, goal: 'honest'})
+        var nice_w = goal_weight({person: speaker, goal: 'nice'})
+        var mean_w = goal_weight({person: speaker, goal: 'mean'})
+
+        var temperature = 0.5
+
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(utterances)
+            var u = utterance_utility({word: word, hearts: hearts, honest_w: honest_w, nice_w: nice_w, mean_w: mean_w})
+            factor(u / temperature)
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Larry actually felt that Matt's cookie deserved 5 out of 5 hearts.
+    condition(larry_hearts({person: 'larry'}) == 5)
+    // "Your cookie was okay," Larry said to Matt.
+    observe(larry_said({speaker: 'larry', listener: 'matt', hearts: larry_hearts({person: 'larry'})}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal_weight({person: 'larry', goal: 'honest'}),
+        query2: goal_weight({person: 'larry', goal: 'nice'}),
+        query3: goal_weight({person: 'larry', goal: 'mean'})
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

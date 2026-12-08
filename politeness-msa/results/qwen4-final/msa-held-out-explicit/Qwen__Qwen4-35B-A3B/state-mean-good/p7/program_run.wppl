@@ -1,0 +1,152 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: quality of the performance on a 0-1 scale (background knowledge)
+var performance_quality = function() {
+  // A tap dance performance could range from quite bad to quite good
+  return uniformDraw([0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9])
+}
+
+// Mika's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best)
+// Uses discrete heart values since literal_meaning expects integers 1-5
+var felt_hearts = mem(function(person) {
+  var quality = performance_quality()
+  // Map quality (0-1) to probabilities over heart levels 1-5
+  // Higher quality shifts probability toward higher hearts
+  var ps = map(function(heart_level) {
+    var ideal_hearts = 1 + 4 * quality
+    var distance = Math.abs(heart_level - ideal_hearts)
+    return Math.exp(-distance * distance / 1.0)
+  }, [1, 2, 3, 4, 5])
+  var total = sum(ps)
+  var normalized_ps = map(function(p) { return p / total }, ps)
+  return categorical(normalized_ps, [1, 2, 3, 4, 5])
+})
+
+// Goal weights for Mika - how much each communicative goal matters
+var honesty_weight = mem(function(person) {
+  return uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9])  // How much they want to be honest
+})
+
+var niceness_weight = mem(function(person) {
+  return uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9])  // How much they want to be nice
+})
+
+var meanness_weight = mem(function(person) {
+  return uniformDraw([0.05, 0.1, 0.2, 0.4, 0.7])  // How much they want to be mean (generally lower prior)
+})
+
+// Whether Mika wanted to be mean (meanness weight is dominant or significant relative to others)
+var wanted_to_be_mean = mem(function(person) {
+  var mw = meanness_weight(person)
+  var hw = honesty_weight(person)
+  var nw = niceness_weight(person)
+  var total = hw + nw + mw
+  // "Wanted to be mean" if meanness is the dominant or a significant goal
+  return mw / total > 0.35
+})
+
+// The utterance options
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Mika's speaker model: given her felt hearts and goal weights, what does she say?
+var said_by_mika = mem(function() {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = felt_hearts('mika')
+    var hw = honesty_weight('mika')
+    var nw = niceness_weight('mika')
+    var mw = meanness_weight('mika')
+    var total_weight = hw + nw + mw
+
+    // Normalize weights
+    var p_honest = hw / total_weight
+    var p_nice = nw / total_weight
+    var p_mean = mw / total_weight
+
+    // For each utterance, compute utility based on goals
+    var utilities = mapIndexed(function(i, utt) {
+      // Honesty component: how well this word matches true feeling (0-1)
+      var honesty_score = literal_meaning({word: utt, hearts: hearts})
+
+      // Niceness component: how kind this word would be to Hailey
+      // Kind words are those that overstate quality relative to truth
+      var niceness_score = literal_meaning({word: utt, hearts: 5})
+
+      // Meanness component: how mean this word would be to Hailey
+      // Mean words understate quality
+      var meanness_score = literal_meaning({word: utt, hearts: 1})
+
+      // Combined utility: weighted sum of goal satisfactions
+      return p_honest * honesty_score + p_nice * niceness_score + p_mean * meanness_score
+    }, utterances)
+
+    // Convert utilities to probabilities via softmax-like normalization
+    var min_prob = 0.01
+    var total_utility = sum(utilities) + min_prob * utterances.length
+    var final_probs = map(function(u) {
+      return (u + min_prob) / total_utility
+    }, utilities)
+
+    return categorical(final_probs, utterances)
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Mika wanted to be mean.
+  condition(wanted_to_be_mean('mika'))
+
+  // "Your dance was good," Mika said to Hailey.
+  observe(said_by_mika(), 'good')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's dance?
+  return {
+    query1: felt_hearts('mika')
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

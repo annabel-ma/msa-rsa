@@ -1,0 +1,109 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpfmwwzqc2.wppl:120
+
+119|     // "Your recital performance was bad," Stephanie said to Barbara.
+120|     observe(speaker_said({speaker: 'stephanie', hearts: actual_hearts('stephanie')}), "bad")
+     ----^
+121|
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the RSA pragmatics framework for affective communication
+
+var model = function() {
+    // Stephanie's actual internal feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var actual_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Social goals: how much each goal matters to the speaker in this situation.
+    // Each is a continuous value between 0 and 1 representing the strength of that motivation.
+    var honesty_goal = mem(function(speaker) {
+        return beta(2, 2)
+    })
+
+    var niceness_goal = mem(function(speaker) {
+        return beta(2, 2)
+    })
+
+    var meanness_goal = mem(function(speaker) {
+        return beta(1, 3) // Meanness is less common, so skewed toward lower values
+    })
+
+    // Whether the speaker wanted to be honest (honesty goal was dominant among all goals).
+    var wanted_to_be_honest = function(speaker) {
+        var h = honesty_goal(speaker)
+        var n = niceness_goal(speaker)
+        var m = meanness_goal(speaker)
+        return h >= n && h >= m
+    }
+
+    // The utility of saying each word, combining honesty, niceness, and meanness goals.
+    // Words are rated on a 1-5 heart scale: terrible=1, bad=2, okay=3, good=4, amazing=5.
+    var utterance_utility = function(word, hearts, speaker) {
+        // Map word to its heart rating
+        var word_rating = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}[word]
+
+        // Honesty: how well the word describes the true feeling (from literal_meaning helper)
+        var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+        // Niceness: how positive the word makes the listener feel (higher-rated words are nicer)
+        var niceness_score = (word_rating - 1) / 4
+
+        // Meanness: how negative the word makes the listener feel (lower-rated words are meaner)
+        var meanness_score = (5 - word_rating) / 4
+
+        return honesty_goal(speaker) * honesty_score +
+               niceness_goal(speaker) * niceness_score +
+               meanness_goal(speaker) * meanness_score
+    }
+
+    // Temperature parameter controlling stochasticity in word choice
+    var temperature = 0.5
+
+    // Manual softmax implementation since WebPPL does not have a built-in softmax function.
+    // Converts a list of real-valued utilities into a probability distribution over categorical options.
+    var my_softmax = function(utilities) {
+        var max_u = max(function(x) {return x}, utilities)
+        var exp_utilities = map(function(u) {return Math.exp((u - max_u) / temperature)}, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) {return e / total}, exp_utilities)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        return categorical({vs: words, ps: probs})
+    }
+
+    // The distribution over what the speaker could say, given their feeling and goals.
+    // Returns a categorical distribution over possible utterances.
+    var speaker_said = function(speaker_and_hearts) {
+        var speaker = speaker_and_hearts.speaker
+        var hearts = speaker_and_hearts.hearts
+        var utilities = map(function(w) {
+            return utterance_utility(w, hearts, speaker)
+        }, ['terrible', 'bad', 'okay', 'good', 'amazing'])
+        return my_softmax(utilities)
+    }
+
+    // CONDITIONS
+    // Stephanie wanted to be honest.
+    condition(wanted_to_be_honest('stephanie'))
+    // "Your recital performance was bad," Stephanie said to Barbara.
+    observe(speaker_said({speaker: 'stephanie', hearts: actual_hearts('stephanie')}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt about Barbara's recital performance?
+    return {
+        query1: actual_hearts('stephanie')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

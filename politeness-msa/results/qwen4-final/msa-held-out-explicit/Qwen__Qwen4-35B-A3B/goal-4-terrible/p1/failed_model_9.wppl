@@ -1,0 +1,111 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpix61f_5i.wppl:117
+
+116|   // "Your solo was terrible," Albert said to Frank.
+117|   observe(albert_said_to_frank('albert', 'frank'), "terrible")
+     --^
+118|
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman (2012), Predicting pragmatic reasoning in language games.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Albert's true feeling about the solo on a hearts scale from 1 (worst) to 5 (best).
+  var hearts_felt = mem(function(hearer) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The set of words Albert could use and their associated heart values.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var word_hearts = [1, 2, 3, 4, 5]
+
+  // Albert's communicative goals: honest, nice, or mean.
+  // Goal weights are drawn from a Dirichlet-like prior; each goal has some importance.
+  var goal_weights = mem(function(hearer) {
+    var w_honest = gamma({shape: 2, scale: 0.5})
+    var w_nice   = gamma({shape: 2, scale: 0.5})
+    var w_mean   = gamma({shape: 2, scale: 0.5})
+    var total = w_honest + w_nice + w_mean
+    return {honest: w_honest / total, nice: w_nice / total, mean: w_mean / total}
+  })
+
+  // How well a given word literally describes a feeling with a given number of hearts.
+  // Uses the provided literal_meaning helper which returns a value between 0 and 1.
+  var literal_word_score = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // Honesty score: how well the word matches Albert's true feeling.
+  var honesty_score = function(word, hearts) {
+    return literal_word_score(word, hearts)
+  }
+
+  // Niceness score: how much the word makes the listener feel good relative to reality.
+  // Words that rate higher than the true feeling are nicer.
+  var niceness_score = function(word, hearts) {
+    var word_heart_value = word_hearts[_.indexOf(words, word)]
+    return Math.max(0, (word_heart_value - hearts) / 4)
+  }
+
+  // Meanness score: how much the word makes the listener feel bad relative to reality.
+  // Words that rate lower than what was felt are mean.
+  var meanness_score = function(word, hearts) {
+    var word_heart_value = word_hearts[_.indexOf(words, word)]
+    return Math.max(0, (hearts - word_heart_value) / 4)
+  }
+
+  // Returns a distribution over possible utterances for observe compatibility.
+  var albert_said_to_frank = function(hearer, listener) {
+    var hearts = hearts_felt(hearer)
+    var weights = goal_weights(hearer)
+
+    // For each candidate word, compute the weighted utility across all goals.
+    var utilities = map(function(word) {
+      var h_score = honesty_score(word, hearts)
+      var n_score = niceness_score(word, hearts)
+      var m_score = meanness_score(word, hearts)
+      return weights.honest * h_score + weights.nice * n_score + weights.mean * m_score
+    }, words)
+
+    // Convert utilities to probabilities via softmax normalization.
+    var max_util = max(function(u) {return u}, utilities)
+    var exp_utilities = map(function(u) {return Math.exp(u - max_util)}, utilities)
+    var sum_exp = sum(exp_utilities)
+    var probs = map(function(e) {return e / sum_exp}, exp_utilities)
+
+    // Return a categorical distribution (no extra 'dist' property needed).
+    return categorical({vs: words, ps: probs})
+  }
+
+  // CONDITIONS
+  // Albert actually felt that Frank's solo deserved 4 out of 5 hearts.
+  condition(hearts_felt('albert') == 4)
+  // "Your solo was terrible," Albert said to Frank.
+  observe(albert_said_to_frank('albert', 'frank'), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Albert said, how likely do you think it is that Albert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var weights = goal_weights('albert')
+  return {
+    query1: weights.honest,
+    query2: weights.nice,
+    query3: weights.mean
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

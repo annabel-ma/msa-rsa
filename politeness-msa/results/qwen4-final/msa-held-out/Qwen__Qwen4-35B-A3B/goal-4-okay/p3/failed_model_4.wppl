@@ -1,0 +1,95 @@
+/* ERROR:
+TypeError: t is not a function
+    at original-msa-replication/node_modules/webppl/src/util.js:44
+
+43|       while (t) {
+44|         t = t()
+    ------------^
+45|       }
+
+    at /tmp/tmp0j1opdha.wppl:87
+
+86|       // Use Infer with enumerate and factor to build the distribution over words.
+87|       return Infer({method: 'enumerate', model: function() {
+    -------------^
+88|         var word = uniformDraw(words)
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, Chapter 3, https://www.problang.org/chapters/03-social-pragmatics.html
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Stephanie could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Hearts prior: before conditioning, any rating from 1-5 is equally likely.
+    var heartsPrior = function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Goal prior: Stephanie's communicative goal before considering context.
+    // We assume all three goals are roughly equally likely a priori.
+    var goalPrior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1, 1, 1]})
+    }
+
+    // Per-person latent variables stored with mem so they stay consistent.
+    var hearts = mem(function(person) {
+      return heartsPrior()
+    })
+
+    var goal = mem(function(person) {
+      return goalPrior()
+    })
+
+    // Speaker model: given Stephanie's true hearts rating and her goal,
+    // she chooses an utterance. Under "honest" she picks the word that best
+    // matches her true feeling. Under "nice" she shifts toward more positive
+    // words (to avoid hurting Barbara). Under "mean" she shifts toward more
+    // negative words (to be harsh or critical).
+    var speaker_said = mem(function() {
+      var h = hearts('stephanie')
+      var g = goal('stephanie')
+
+      // Apply a goal-dependent bias by shifting the effective hearts value
+      // used for scoring. Honest uses the true hearts; nice inflates it
+      // (making positive words more likely); mean deflates it (making
+      // negative words more likely).
+      var effective_hearts = g == 'nice' ? Math.min(h + 1.5, 5) :
+                             g == 'mean' ? Math.max(h - 1.5, 1) :
+                             h
+
+      // Use Infer with enumerate and factor to build the distribution over words.
+      return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(words)
+        var score = literal_meaning({word: word, hearts: effective_hearts})
+        // Ensure score is a valid number before taking log.
+        var safe_score = (typeof score === 'number' && !isNaN(score)) ? score : 0
+        // Add a small floor so no word has exactly zero probability.
+        factor(Math.log(safe_score + 0.01))
+        return word
+      }})
+    })
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's solo deserved 4 out of 5 hearts.
+    condition(hearts('stephanie') == 4)
+    // "Your solo was okay," Stephanie said to Barbara.
+    observe(speaker_said(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal('stephanie') == "honest",
+        query2: goal('stephanie') == "nice",
+        query3: goal('stephanie') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

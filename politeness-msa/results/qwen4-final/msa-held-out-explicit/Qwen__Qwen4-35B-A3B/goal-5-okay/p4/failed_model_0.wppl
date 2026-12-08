@@ -1,0 +1,90 @@
+/* ERROR:
+dist { params: { a: 0, b: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Model of Grace's utterance about Heather's presentation, considering honesty, niceness, and meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The five possible utterances Grace could use, each associated with a heart level (1-5).
+    var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts = [1, 2, 3, 4, 5]
+
+    // How well a given word literally describes the true feeling, using literal_meaning.
+    // Returns a value between 0 and 1 indicating how accurately the word matches the hearts.
+    var word_honesty_score = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // How positive a given word is for the listener (higher for better-sounding words).
+    // Based on the heart level the word conveys, normalized to 0-1.
+    var word_niceness_score = function(word) {
+        var idx = _.indexOf(utterance_options, word)
+        return (idx + 1) / 5  // terrible=0.2, bad=0.4, okay=0.6, good=0.8, amazing=1.0
+    }
+
+    // How negatively a given word makes the listener feel (higher for worse-sounding words).
+    // Inverse of niceness score.
+    var word_meanness_score = function(word) {
+        var idx = _.indexOf(utterance_options, word)
+        return (5 - idx) / 5  // terrible=1.0, bad=0.8, okay=0.6, good=0.4, amazing=0.2
+    }
+
+    // Grace's goal weights: how much each goal matters in this situation.
+    // Drawn independently between 0 and 1.
+    var honesty_weight = mem(function() { return uniform(0, 1) })
+    var niceness_weight = mem(function() { return uniform(0, 1) })
+    var meanness_weight = mem(function() { return uniform(0, 1) })
+
+    // Given Grace's true hearts and her goal weights, returns a distribution over utterances.
+    // Each utterance gets a score based on the weighted combination of honesty, niceness, and meanness contributions.
+    var speaker_utterance = function(grace_hearts) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = categorical({vs: utterance_options, ps: [1, 1, 1, 1, 1]})
+            var h_score = word_honesty_score(word, grace_hearts)
+            var n_score = word_niceness_score(word)
+            var m_score = word_meanness_score(word)
+            factor(honesty_weight() * h_score + niceness_weight() * n_score + meanness_weight() * m_score)
+            return word
+        }})
+    }
+
+    // Grace's dominant goal: whichever of the three goals has the highest weight.
+    var grace_goal = mem(function() {
+        var hw = honesty_weight()
+        var nw = niceness_weight()
+        var mw = meanness_weight()
+        if (hw >= nw && hw >= mw) {
+            return "honest"
+        } else if (nw >= hw && nw >= mw) {
+            return "nice"
+        } else {
+            return "mean"
+        }
+    })
+
+    // CONDITIONS
+    // Grace actually felt that Heather's presentation deserved 5 out of 5 hearts.
+    var grace_hearts = mem(function() { return 5 })
+    condition(grace_hearts() == 5)
+
+    // "Your presentation was okay," Grace said to Heather.
+    observe(speaker_utterance(grace_hearts()), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: grace_goal() == "honest",
+        query2: grace_goal() == "nice",
+        query3: grace_goal() == "mean"
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

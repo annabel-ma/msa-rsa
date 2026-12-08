@@ -1,0 +1,88 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Robert's true feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Uniform prior since Oliver had no idea what people thought.
+    var felt_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each goal matters for this person in this situation.
+    // Each weight is drawn independently from a uniform distribution over integers 0..8.
+    var goal_weights = mem(function(person) {
+        return {
+            honesty_weight: uniformDraw(_.range(9)),   // integer 0..8
+            niceness_weight: uniformDraw(_.range(9)),  // integer 0..8
+            meanness_weight: uniformDraw(_.range(9))   // integer 0..8
+        }
+    })
+
+    // Whether niceness was the dominant goal for this person.
+    var wanted_to_be_nice = function(person) {
+        var weights = goal_weights(person)
+        return weights.niceness_weight > weights.honesty_weight &&
+               weights.niceness_weight > weights.meanness_weight
+    }
+
+    // The five possible utterances Robert could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Niceness score for each word: how positive the word is (higher = more positive word).
+    var niceness_score = function(word) {
+        var index = _.indexOf(words, word)
+        return (index + 1) / 5  // terrible=0.2, bad=0.4, okay=0.6, good=0.8, amazing=1.0
+    }
+
+    // Meanness score for each word: how negative the word is (higher = more negative word).
+    var meanness_score = function(word) {
+        var index = _.indexOf(words, word)
+        return (5 - index) / 5  // terrible=1.0, bad=0.8, okay=0.6, good=0.4, amazing=0.2
+    }
+
+    // What Robert said to Oliver: chooses among the five words with probability
+    // proportional to a weighted combination of honesty, niceness, and meanness goals.
+    var said_by_robert = Infer({method: 'enumerate', model: function() {
+        var hearts = felt_hearts('robert')
+        var weights = goal_weights('robert')
+
+        // Compute unnormalized probability for each word
+        var probs_raw = map(function(word) {
+            var honesty_component = literal_meaning({word: word, hearts: hearts})
+            var nice_component = niceness_score(word)
+            var mean_component = meanness_score(word)
+
+            // Weighted combination of the three goals
+            var utility = weights.honesty_weight * honesty_component +
+                          weights.niceness_weight * nice_component +
+                          weights.meanness_weight * mean_component
+
+            return Math.max(utility, 1e-10)
+        }, words)
+
+        // Normalize to get a proper distribution
+        var total = sum(probs_raw)
+        var probs = map(function(p) { return p / total }, probs_raw)
+
+        var chosen_word = categorical({vs: words, ps: probs})
+        return chosen_word
+    }})
+
+    // CONDITIONS
+    // Robert wanted to be nice.
+    condition(wanted_to_be_nice('robert'))
+
+    // "Your movie was good," Robert said to Oliver.
+    observe(said_by_robert, 'good')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Robert actually felt about Oliver's movie?
+    return {
+        query1: felt_hearts('robert')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

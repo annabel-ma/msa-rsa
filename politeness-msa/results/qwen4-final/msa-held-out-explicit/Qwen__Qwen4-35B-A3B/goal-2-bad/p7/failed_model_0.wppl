@@ -1,0 +1,79 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmplt4tuc1r.wppl:86
+
+85|   // "Your painting was bad," Steven said to Zack.
+86|   observe(speaker_said(stevens_hearts('zacks_painting')), "bad")
+    --^
+87|
+*/
+<START_WEBPPL_MODEL>
+// Source: Conceptual model of pragmatic speaker with honesty, niceness, and meanness goals.
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Steven's actual feeling about Zack's painting, on a scale from 1 heart (worst) to 5 hearts (best).
+var stevens_hearts = mem(function(painting) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Steven's communicative goal: honest (match true feeling), nice (upward bias), or mean (downward bias).
+var stevens_goal = mem(function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Probability of each utterance given Steven's true feeling and goal.
+// Under honesty: probability proportional to how well the word literally matches the feeling.
+// Under niceness: probability shifted toward more positive words regardless of true feeling.
+// Under meanness: probability shifted toward more negative words regardless of true feeling.
+var utterance_probability = function(hearts, goal) {
+  var probs = map(function(utt) {
+    var lm = literal_meaning({word: utt, hearts: hearts})
+    return goal == 'honest' ? Math.max(lm, 0.01) :
+           goal == 'nice'   ? Math.max(lm * 0.2 + 0.2, 0.01) :
+                              Math.max((1 - lm) * 0.2 + 0.2, 0.01)
+  }, utterances)
+  var total = sum(probs)
+  return map(function(p) { return p / total }, probs)
+}
+
+// Distribution over what Steven could say, given his feeling and goal.
+var speaker_said = function(hearts) {
+  var goal = stevens_goal()
+  var probs = utterance_probability(hearts, goal)
+  return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+  // Draw Steven's actual feeling and goal
+  var hearts = stevens_hearts('zacks_painting')
+  var goal = stevens_goal()
+
+  // CONDITIONS
+  // Steven actually felt that Zack's painting deserved 2 out of 5 hearts.
+  condition(stevens_hearts('zacks_painting') == 2)
+  // "Your painting was bad," Steven said to Zack.
+  observe(speaker_said(stevens_hearts('zacks_painting')), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: stevens_goal() == 'honest',
+    query2: stevens_goal() == 'nice',
+    query3: stevens_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

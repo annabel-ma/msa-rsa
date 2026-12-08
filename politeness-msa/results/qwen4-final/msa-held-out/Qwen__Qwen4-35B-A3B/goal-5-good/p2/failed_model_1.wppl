@@ -1,0 +1,88 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp50bxm0sh.wppl:95
+
+94|     // "Your cake was good," Kyle said to James.
+95|     observe(kyle_said_to_james(), 'good')
+    ----^
+96|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Kyle's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+    var kyle_hearts = mem(function(item) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kyle's communicative goal: honest (say what he truly thinks), nice (be kind/supportive), or mean (deliberately unkind).
+    var kyle_goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    })
+
+    // Kyle's utterance to James, given his true feeling and his goal.
+    // Uses literal_meaning to determine how well each word describes the feeling level,
+    // then adjusts probabilities based on the speaker's goal.
+    // Defined as a regular function (not mem) so it returns a distribution for observe().
+    var kyle_said_to_james = function() {
+      var hearts = kyle_hearts('cake')
+      var goal = kyle_goal()
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // How literally true each word is for Kyle's actual feeling (returns value between 0 and 1).
+      var base_probs = map(function(word) {
+        return Math.max(literal_meaning({word: word, hearts: hearts}), 0.01)
+      }, words)
+
+      // Adjust probabilities based on goal:
+      // Honest: use base probabilities as-is (say what matches true feeling)
+      // Nice: boost positive words ('good', 'amazing'), suppress negative ones
+      // Mean: suppress positive words, boost negative ones (contradict true feeling)
+      var adjusted_probs = mapIndexed(function(i, p) {
+        var word = words[i]
+        if (goal == 'honest') {
+          return p
+        } else if (goal == 'nice') {
+          // Nice speakers favor positive words regardless of exact feeling
+          return (word == 'good' || word == 'amazing') ? p * 3 : p * 0.3
+        } else {
+          // Mean speakers favor negative words even when truth is positive
+          return (word == 'terrible' || word == 'bad') ? p * 3 : p * 0.3
+        }
+      }, base_probs)
+
+      // Normalize to get valid probability distribution
+      var total = sum(adjusted_probs)
+      var normalized_probs = map(function(p) { return p / total }, adjusted_probs)
+
+      return categorical({ps: normalized_probs, vs: words})
+    }
+
+    // CONDITIONS
+    // Kyle actually felt that James's cake deserved 5 out of 5 hearts.
+    condition(kyle_hearts('cake') == 5)
+
+    // "Your cake was good," Kyle said to James.
+    observe(kyle_said_to_james(), 'good')
+
+    // QUERIES
+    // Query 1: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: kyle_goal() == 'honest',
+      query2: kyle_goal() == 'nice',
+      query3: kyle_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

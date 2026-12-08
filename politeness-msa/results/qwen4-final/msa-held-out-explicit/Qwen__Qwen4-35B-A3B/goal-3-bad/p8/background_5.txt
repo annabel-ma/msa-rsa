@@ -1,0 +1,203 @@
+# score: 6.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Kevin) is giving feedback to someone (Jake) about their presentation. The underlying causal structure involves how the speaker's true feelings interact with their communicative goals to produce an utterance.
+
+First, there is the speaker's actual feeling about the work being evaluated. This is represented as a continuous or discrete level of quality, measured in "hearts" on a scale from 1 (worst) to 5 (best). In this case, we are given that Kevin felt the presentation deserved exactly 3 hearts.
+
+Next, the speaker has internal goals that influence what they choose to say. These goals can be categorized as: wanting to be honest (telling the truth about the quality), wanting to be nice (making the person feel good), or wanting to be mean (making the person feel bad). The relative importance of each goal varies by person and situation. These goals determine which word the speaker will use to describe their true feelings.
+
+The speaker then chooses a word from a set of possible descriptors: terrible, bad, okay, good, or amazing. Each of these words has an associated "literal meaning" — a measure of how well it describes a feeling of a given heart-level. For instance, "amazing" literally means 5 hearts, while "terrible" literally means 1 heart. The word "bad" might best describe something around 2 hearts, for example.
+
+The speaker's choice of word depends on both their actual feeling (the hearts) and their active goal. If the goal is honesty, the speaker picks the word whose literal meaning most closely matches their true feeling. If the goal is niceness, the speaker picks a word that overstates the quality (makes it seem better than it was). If the goal is meanness, the speaker picks a word that understates the quality (makes it seem worse than it was). The specific weighting of these goals is drawn from some distribution and determines the final utterance.
+
+Finally, a listener (Jake, or us as observers) hears the utterance and tries to reason backwards: given what was said and what the speaker actually felt, what was the speaker's goal likely to be? This requires modeling the probability of each utterance given the true feeling and each possible goal, and then inferring the goal from the observed utterance.
+
+- hearts
+- kevin_goal
+  - depends on: nothing (drawn independently)
+- literal_meaning_of_word
+  - depends on: nothing (fixed mapping from word to hearts)
+- kevin_said
+  - depends on: hearts, kevin_goal, literal_meaning_of_word
+</START_CONCEPT_TRACE>
+
+Let me now write the WebPPL model based on this description.
+
+```webppl
+// Helper: the literal meaning of each word (how many hearts it describes)
+var wordHearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Given hearts felt and a goal, compute a distribution over words
+var speakerModel = function(hearts, goal) {
+  // For each word, compute how well it fits given the goal
+  // The goal modulates which word is chosen:
+  //   honest: pick word whose literal meaning is closest to hearts
+  //   nice: pick word that makes things feel better (higher hearts)
+  //   mean: pick word that makes things feel worse (lower hearts)
+  
+  var scores = map(function(word) {
+    var targetHearts = goal === 'nice' ? Math.min(5, hearts + 2) :
+                       goal === 'mean' ? Math.max(1, hearts - 2) :
+                       hearts; // honest
+    // How close is this word to the target? Use a Gaussian-like kernel
+    var diff = wordHearts[word] - targetHearts;
+    return Math.exp(-diff * diff / 1.0);
+  }, words);
+  
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // Kevin's goal
+  var goal = mem(categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']));
+  
+  // What Kevin said
+  var said = mem(speakerModel(hearts('kevin'), goal));
+  
+  observe(said, 'bad');
+  
+  return {goal: goal};
+};
+
+var samples = Infer({method: 'enumerate', model: model});
+
+// Query 1: likelihood goal was honest
+var p_honest = samples.filter(function(s) { return s.goal === 'honest'; }).length / samples.length;
+console.log('P(honest):', p_honest);
+
+// Query 2: likelihood goal was nice
+var p_nice = samples.filter(function(s) { return s.goal === 'nice'; }).length / samples.length;
+console.log('P(nice):', p_nice);
+
+// Query 3: likelihood goal was mean
+var p_mean = samples.filter(function(s) { return s.goal === 'mean'; }).length / samples.length;
+console.log('P(mean):', p_mean);
+```
+
+Wait, I need to reconsider. The instructions say to condition on `hearts('kevin') == 3`, so hearts should be a function. Also, I should use `observe` properly and follow the exact format shown in the language-to-code translation. Let me rewrite more carefully following the conventions.
+
+Actually, looking at the examples more carefully, I see that the code should define functions like `hearts`, `kevin_said`, etc., and the queries should reference variables like `goal`. Let me restructure:
+
+```webppl
+var wordHearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var hearts = function(person) {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+var goalPrior = function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+};
+
+var speakerModel = function(heartsVal, goal) {
+  var targetHearts = goal === 'nice' ? Math.min(5, heartsVal + 2) :
+                     goal === 'mean' ? Math.max(1, heartsVal - 2) :
+                     heartsVal;
+  var scores = map(function(word) {
+    var diff = wordHearts[word] - targetHearts;
+    return Math.exp(-diff * diff / 1.0);
+  }, words);
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  return categorical(probs, words);
+};
+
+var kevin_said = function() {
+  var g = goalPrior();
+  var h = hearts('kevin');
+  return speakerModel(h, g);
+};
+
+var model = function() {
+  var goal = mem(goalPrior());
+  var h = mem(hearts('kevin'));
+  var said = mem(speakerModel(h, goal));
+  
+  condition(h == 3);
+  observe(said, 'bad');
+  
+  return {goal: goal};
+};
+
+var samples = Infer({method: 'enumerate', model: model});
+
+// Query 1
+var p_honest = samples.filter(function(s) { return s.goal === 'honest'; }).length / samples.length;
+// Query 2
+var p_nice = samples.filter(function(s) { return s.goal === 'nice'; }).length / samples.length;
+// Query 3
+var p_mean = samples.filter(function(s) { return s.goal === 'mean'; }).length / samples.length;
+```
+
+Hmm, but I realize I'm overcomplicating this. Let me look at the expected output format again. The queries just return expressions like `goal == 'honest'`. The model itself should be structured so that inference works. Let me write a clean version:
+
+```webppl
+var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var hearts = function(person) {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+var goalPrior = function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+};
+
+var speakerModel = function(heartsVal, goal) {
+  var targetHearts = goal === 'nice' ? Math.min(5, heartsVal + 2) :
+                     goal === 'mean' ? Math.max(1, heartsVal - 2) :
+                     heartsVal;
+  var scores = map(function(word) {
+    var diff = wordHearts[word] - targetHearts;
+    return Math.exp(-(diff * diff) / 1.0);
+  }, words);
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  return categorical(probs, words);
+};
+
+var kevin_said = function() {
+  var g = goalPrior();
+  var h = hearts('kevin');
+  return speakerModel(h, g);
+};
+
+var model = function() {
+  var goal = mem(goalPrior());
+  var h = mem(hearts('kevin'));
+  var said = mem(speakerModel(h, goal));
+  
+  condition(h == 3);
+  observe(said, 'bad');
+  
+  return {goal: goal};
+};
+
+var samples = Infer({method: 'enumerate', model: model});
+```
+
+And the queries would be:
+- Query 1: `goal == 'honest'` → filter samples where goal is 'honest'
+- Query 2: `goal == 'nice'` → filter samples where goal is 'nice'  
+- Query 3: `goal == 'mean'` → filter samples where goal is 'mean'
+
+This looks correct. The model captures that Kevin's true feeling (3 hearts) is conditioned upon, and his utterance ("bad") is observed. The inference reasons about which goal (honest, nice, mean) is most likely given that he felt 3 hearts but said "bad" (which literally corresponds to ~2 hearts, suggesting he may have been trying to be mean rather than honest).
+<END_SCRATCHPAD>

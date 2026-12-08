@@ -1,0 +1,83 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp6ktjb0mn.wppl:90
+
+89|   // "Your recital performance was okay," Jake said to Kevin.
+90|   observe(jakes_utterance(), 'okay');
+    --^
+91|
+*/
+<START_WEBPPL_MODEL>
+// The set of words Jake could use to describe the performance.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Jake's goals: how much each goal (honest, nice, mean) matters to him in this situation.
+// These are drawn as relative weights that sum to 1 via normalization.
+var jake_goals = mem(function() {
+  var honest_weight = Math.max(gaussian(0.5, 0.2), 0)
+  var nice_weight = Math.max(gaussian(0.5, 0.2), 0)
+  var mean_weight = Math.max(gaussian(0.0, 0.1), 0)
+  var total = honest_weight + nice_weight + mean_weight
+  return {
+    honest: honest_weight / total,
+    nice: nice_weight / total,
+    mean: mean_weight / total
+  }
+})
+
+// Jake's actual feeling about the recital performance (on a scale from 1 heart = worst to 5 hearts = best).
+var jake_feeling = mem(function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Distribution over what Jake could say given his feeling and goals.
+// For each word, we compute a weighted combination of:
+//   - honest_score: how well the word matches his true feeling (literal_meaning at actual hearts)
+//   - nice_score: how positive the word is regardless of feeling (literal_meaning at 5 hearts)
+//   - mean_score: how negative the word is regardless of feeling (literal_meaning at 1 heart)
+var jakes_utterance = function() {
+  var goals = jake_goals()
+  var hearts = jake_feeling()
+  var raw_ps = map(function(word) {
+    var lm = literal_meaning({word: word, hearts: hearts})
+    var honest_score = lm
+    var nice_score = literal_meaning({word: word, hearts: 5})
+    var mean_score = literal_meaning({word: word, hearts: 1})
+    return Math.max(goals.honest * honest_score + goals.nice * nice_score + goals.mean * mean_score, 0.001)
+  }, words)
+  // Normalize probabilities so they sum to 1
+  var total_p = sum(raw_ps)
+  var normalized_ps = map(function(p) { return p / total_p }, raw_ps)
+  return categorical({ps: normalized_ps, vs: words})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Jake actually felt that Kevin's recital performance deserved 3 out of 5 hearts.
+  condition(jake_feeling() == 3);
+
+  // "Your recital performance was okay," Jake said to Kevin.
+  observe(jakes_utterance(), 'okay');
+
+  // QUERIES
+  // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: jake_goals().honest,
+    query2: jake_goals().nice,
+    query3: jake_goals().mean
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,104 @@
+/* ERROR:
+dist { params: { mu: 0.7, sigma: 0.15 } }
+*/
+<START_WEBPPL_MODEL>
+// Model of Mika's communication about Hailey's tap dance performance.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Mika's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We draw this as a latent variable; it will be conditioned on in the conditions section.
+    var mika_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Mika's communicative goals: honest (report truth accurately), nice (say something kind), or mean (say something harsh).
+    // The dominant goal is drawn from a prior over these three options.
+    var mika_goal = mem(function() {
+        return categorical({ps: [1/3, 1/3, 1/3], vs: ["honest", "nice", "mean"]})
+    })
+
+    // How strongly Mika feels about their goal (a weight controlling how much the goal influences word choice).
+    // Higher values mean the goal more strongly determines the utterance.
+    var goal_strength = mem(function() {
+        return gaussian(0.7, 0.15)
+    })
+
+    // The set of possible utterances Mika could use.
+    var utterance_options = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Maps each utterance to its corresponding hearts value on the 1-5 scale.
+    var utterance_to_hearts = {
+        "terrible": 1,
+        "bad": 2,
+        "okay": 3,
+        "good": 4,
+        "amazing": 5
+    }
+
+    // Mika's actual utterance, determined by a pragmatic process that balances honesty, niceness, and meanness.
+    // Mika chooses the word that best reflects their goal given their true feeling.
+    var mika_said = mem(function() {
+        return Infer({method: "enumerate", model: function() {
+            var hearts = mika_hearts()
+            var goal = mika_goal()
+            var strength = Math.max(goal_strength(), 0)
+
+            // For each candidate utterance, compute a utility based on the goal.
+            var utilities = map(function(utt) {
+                var utt_hearts = utterance_to_hearts[utt]
+                var gap = utt_hearts - hearts  // positive means inflating, negative means deflating
+
+                if (goal == "honest") {
+                    // Honest speakers pick the word closest to their true feeling.
+                    // Utility decreases with distance from true hearts.
+                    return strength * literal_meaning({word: utt, hearts: hearts}) + (1 - strength) * (-Math.abs(gap))
+                } else if (goal == "nice") {
+                    // Nice speakers inflate upward from their true feeling.
+                    // They want to say something better than what they truly felt.
+                    // Utility is high when the utterance is above their true feeling.
+                    var niceness_bonus = gap > 0 ? strength * gap : 0
+                    var honesty_component = (1 - strength) * literal_meaning({word: utt, hearts: hearts})
+                    return niceness_bonus + honesty_component
+                } else {
+                    // Mean speakers deflate downward from their true feeling.
+                    // They want to say something worse than what they truly felt.
+                    var meanness_bonus = gap < 0 ? strength * (-gap) : 0
+                    var honesty_component = (1 - strength) * literal_meaning({word: utt, hearts: hearts})
+                    return meanness_bonus + honesty_component
+                }
+            }, utterance_options)
+
+            // Convert utilities to probabilities via softmax-like weighting.
+            var max_util = max(function(x) {return x}, utilities)
+            var weights = map(function(u) { return Math.exp(u - max_util) }, utilities)
+            var total = sum(weights)
+            var probs = map(function(w) { return w / total }, weights)
+
+            var chosen = categorical({ps: probs, vs: utterance_options})
+            return chosen
+        }})
+    })
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's dance deserved 4 out of 5 hearts.
+    condition(mika_hearts() == 4)
+    // "Your dance was bad," Mika said to Hailey.
+    observe(mika_said(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: mika_goal() == "honest",
+        query2: mika_goal() == "nice",
+        query3: mika_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

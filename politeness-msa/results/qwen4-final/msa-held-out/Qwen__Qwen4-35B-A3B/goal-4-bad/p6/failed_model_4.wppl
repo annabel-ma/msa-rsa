@@ -1,0 +1,86 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpqboxca5_.wppl:93
+
+92|   // "Your app was bad," Sean said to Chris.
+93|   observe(what_sean_said({hearts: sean_hearts({person: 'sean'}), goal: sean_goal()}), "bad")
+    --^
+94|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Sean's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    var sean_hearts = mem(function({person}) {
+      return categorical({ps: [0.1, 0.15, 0.25, 0.3, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Sean's communicative goal: honest, nice, or mean. Prior is uniform over the three options.
+    var sean_goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Given Sean's true feeling and his goal, what word does he say?
+    // The goal shifts the effective hearts level used to evaluate word fit:
+    //   honest: uses true hearts directly
+    //   nice: inflates hearts (says something more positive than felt)
+    //   mean: deflates hearts (says something more negative than felt)
+    var what_sean_said = function({hearts, goal}) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // For each goal, compute how well each word matches the shifted perception.
+      // We use literal_meaning to get the fit of each word to the effective hearts,
+      // but we handle potential issues by clamping and ensuring valid probabilities.
+
+      // Effective hearts based on goal: how Sean "perceives" the app for communicative purposes
+      var effective_hearts = goal == 'honest' ? hearts :
+                             goal == 'nice' ? Math.min(hearts + 1.5, 5) :
+                                             Math.max(hearts - 2.5, 1)
+
+      // Probability of each word depends on how well it matches the effective hearts level
+      // Use literal_meaning to get fit scores, then convert to probabilities via softmax-like approach
+      var raw_scores = map(function(w) {
+        var lm = literal_meaning({word: w, hearts: effective_hearts})
+        // Ensure lm is a valid number; if not, use a small default
+        return _.isNumber(lm) && !_.isNaN(lm) ? lm : 0.01
+      }, words)
+
+      // Convert scores to probabilities: raise to a power to sharpen, add small epsilon, normalize
+      var sharpened = map(function(s) { return Math.pow(Math.max(s, 0.001), 3) }, raw_scores)
+      var total = sum(sharpened)
+
+      // Guard against zero total
+      var safe_total = total > 0 ? total : 1
+
+      var normalized_probs = map(function(p) { return p / safe_total }, sharpened)
+
+      return categorical({vs: words, ps: normalized_probs})
+    }
+
+  // CONDITIONS
+  // Sean actually felt that Chris's app deserved 4 out of 5 hearts.
+  condition(sean_hearts({person: 'sean'}) == 4)
+  // "Your app was bad," Sean said to Chris.
+  observe(what_sean_said({hearts: sean_hearts({person: 'sean'}), goal: sean_goal()}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: sean_goal() == 'honest',
+    query2: sean_goal() == 'nice',
+    query3: sean_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

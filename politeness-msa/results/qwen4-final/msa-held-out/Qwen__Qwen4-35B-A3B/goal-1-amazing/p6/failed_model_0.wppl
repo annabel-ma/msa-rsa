@@ -1,0 +1,95 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpyf7d388v.wppl:102
+
+101|     // "Your cookie was amazing," Diana said to Ann.
+102|     observe(diana_says(), "amazing")
+     ----^
+103|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Diana's true feeling about the cookie, on a scale of 1 heart (worst) to 5 hearts (best).
+    var diana_hearts = mem(function(cookie) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Diana's communicative goal when responding to Ann's question.
+    var diana_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Given her true feeling and goal, the distribution over words Diana could say.
+    // Uses literal_meaning as a base signal, modulated by goal-dependent biases.
+    var diana_says = function() {
+        var hearts = diana_hearts('cookie')
+        var goal = diana_goal()
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // Base probabilities from literal meaning mapping
+        var baseProbs = map(function(w) {
+            return Math.max(literal_meaning({word: w, hearts: hearts}), 0.01)
+        }, words)
+
+        // Normalize base probabilities so they sum to 1
+        var baseSum = sum(baseProbs)
+        var normalizedBase = map(function(p) { return p / baseSum }, baseProbs)
+
+        // Goal-dependent modulation factors for each word
+        var goalWeights = mapIndexed(function(i, w) {
+            var valence = i / 4  // 0 for terrible, 0.25 for bad, ..., 1 for amazing
+
+            if (goal === 'honest') {
+                // Stay close to literal meaning with moderate confidence
+                return Math.exp(3.0 * (valence - hearts / 5))
+            } else if (goal === 'nice') {
+                // Bias toward positive words; stronger bias when true feeling is low
+                var positivityBias = (1 - hearts / 5) * 3 + 1
+                return Math.exp(positivityBias * (valence - 0.5) * 2)
+            } else {
+                // mean: bias toward negative words; stronger bias when true feeling is high
+                var negativityBias = (hearts / 5) * 3 + 1
+                return Math.exp(negativityBias * (0.5 - valence) * 2)
+            }
+        }, words)
+
+        // Combine base probabilities with goal weights
+        var combined = mapIndexed(function(i, w) {
+            return normalizedBase[i] * goalWeights[i]
+        }, words)
+
+        var total = sum(combined)
+        var finalProbs = map(function(p) { return p / total }, combined)
+
+        return categorical({vs: words, ps: finalProbs})
+    }
+
+    // CONDITIONS
+    // Diana actually felt that Ann's cookie deserved 1 out of 5 hearts.
+    condition(diana_hearts('cookie') == 1)
+    // "Your cookie was amazing," Diana said to Ann.
+    observe(diana_says(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: diana_goal() == 'honest',
+        query2: diana_goal() == 'nice',
+        query3: diana_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

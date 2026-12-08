@@ -1,0 +1,99 @@
+<START_WEBPPL_MODEL>
+// Model of Barbara's communication to Stephanie about the monologue
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Word choice distribution: given Barbara's true hearts and her goal weights,
+// compute the probability of each utterance by combining three goal-driven tendencies.
+var word_choice_distribution = function({hearts, weights}) {
+    // Honest tendency: how literally accurate is this word for the true feeling?
+    var honest_scores = map(function(utt) {
+        return literal_meaning({word: utt, hearts: hearts})
+    }, utterances)
+
+    // Nice tendency: how much does this word make the listener feel better than they deserve?
+    var nice_scores = map(function(utt) {
+        var implied_hearts = _.indexOf(utterances, utt) + 1
+        var flattery = Math.max(0, implied_hearts - hearts) / 4
+        return flattery
+    }, utterances)
+
+    // Mean tendency: how much does this word make the listener feel worse than they deserve?
+    var mean_scores = map(function(utt) {
+        var implied_hearts = _.indexOf(utterances, utt) + 1
+        var meanness = Math.max(0, hearts - implied_hearts) / 4
+        return meanness
+    }, utterances)
+
+    // Normalize weights so they sum to 1 for mixing purposes.
+    var total_weight = weights.honest + weights.nice + weights.mean
+    var w_honest = weights.honest / total_weight
+    var w_nice = weights.nice / total_weight
+    var w_mean = weights.mean / total_weight
+
+    // Compute raw scores for each utterance as weighted combination.
+    var raw_scores = mapIndexed(function(i, utt) {
+        return w_honest * honest_scores[i] + w_nice * nice_scores[i] + w_mean * mean_scores[i]
+    }, utterances)
+
+    // Convert to probabilities via normalization with small epsilon to avoid zeros.
+    var eps = 0.01
+    var shifted_scores = map(function(s) { return s + eps }, raw_scores)
+    var total_score = sum(shifted_scores)
+    var probs = map(function(s) { return s / total_score }, shifted_scores)
+
+    return probs
+}
+
+// Probability that a particular goal was dominant (had the highest weight).
+var probability_goal = function(goal_weights, goal_name) {
+    var weights = goal_weights
+    return goal_name == 'honest' ? (weights.honest >= weights.nice && weights.honest >= weights.mean) :
+           goal_name == 'nice' ? (weights.nice >= weights.honest && weights.nice >= weights.mean) :
+           (weights.mean >= weights.honest && weights.mean >= weights.nice)
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Barbara's true feeling about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+    var barbara_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Barbara's goal weights for being honest, nice, and mean. Each is drawn independently.
+    // Higher weight means that goal matters more in her word choice.
+    var goal_weights = mem(function() {
+        return {
+            honest: beta(2, 2),  // weight for honesty goal, between 0 and 1
+            nice: beta(2, 2),    // weight for niceness goal, between 0 and 1
+            mean: beta(2, 2)     // weight for meanness goal, between 0 and 1
+        }
+    })
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's monologue deserved 1 out of 5 hearts.
+    condition(barbara_hearts() == 1)
+
+    // "Your monologue was terrible," Barbara said to Stephanie.
+    var hearts = barbara_hearts()
+    var weights = goal_weights()
+    var probs = word_choice_distribution({hearts: hearts, weights: weights})
+    var said_index = _.indexOf(utterances, "terrible")
+    factor(Math.log(probs[said_index]))
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_goal(weights, 'honest'),
+        query2: probability_goal(weights, 'nice'),
+        query3: probability_goal(weights, 'mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

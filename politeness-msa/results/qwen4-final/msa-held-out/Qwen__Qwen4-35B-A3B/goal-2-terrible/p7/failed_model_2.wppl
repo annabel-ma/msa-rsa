@@ -1,0 +1,103 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpllpngrth.wppl:110
+
+109|   // "Your song was terrible," Molly said to Kara.
+110|   observe(molly_utterance, 'terrible')
+     --^
+111|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // Molly actually felt that Kara's song deserved 2 out of 5 hearts.
+  var molly_hearts = mem(function() { return 2 })
+
+  condition(molly_hearts() == 2)
+
+  // Molly's goal: honest, nice, or mean (prior over goals)
+  var molly_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Utterance distribution given true hearts and goal.
+  // Words are indexed 0-4 corresponding to terrible, bad, okay, good, amazing.
+  // Hearts are 1-5. The mapping shifts based on goal.
+  var utterance_distribution = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Convert hearts (1-5) to word index (0-4)
+    var true_index = hearts - 1
+
+    if (goal === 'honest') {
+      // Honest speaker: most likely to use the word matching their feeling,
+      // with some noise toward adjacent words.
+      var probs = mapIndexed(function(i, x) {
+        var distance = Math.abs(i - true_index)
+        if (distance === 0) return 0.7
+        if (distance === 1) return 0.15
+        return 0.05
+      }, words)
+    } else if (goal === 'nice') {
+      // Nice speaker: softens the assessment, shifting toward more positive words.
+      // Especially when true feeling is negative, they upgrade significantly.
+      var probs = mapIndexed(function(i, x) {
+        var shift = Math.max(0, true_index - i) // how many steps nicer than truth
+        if (shift === 0 && i <= true_index) return 0.05 // slightly less likely to say exact match
+        if (i >= true_index) {
+          // Word is same or more positive than truth
+          var pos_distance = i - true_index
+          if (pos_distance === 0) return 0.3
+          if (pos_distance === 1) return 0.3
+          if (pos_distance === 2) return 0.2
+          return 0.1
+        }
+        return 0.05 // saying something worse than they feel is unlikely for nice speaker
+      }, words)
+    } else { // mean
+      // Mean speaker: exaggerates negatively, especially when feeling isn't very negative.
+      // They push toward the harshest word.
+      var probs = mapIndexed(function(i, x) {
+        var neg_shift = true_index - i // how many steps harsher than truth
+        if (neg_shift >= 2) return 0.35 // strongly prefers much harsher words
+        if (neg_shift === 1) return 0.3
+        if (neg_shift === 0) return 0.25 // also says the matching word sometimes
+        return 0.05 // rarely says something better than warranted
+      }, words)
+    }
+
+    // Normalize probabilities
+    var total = sum(probs)
+    return map(function(p) { return p / total }, probs)
+  }
+
+  // Molly's utterance chosen based on her goal and true hearts
+  var molly_utterance = function() {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var dist = utterance_distribution(molly_hearts(), molly_goal())
+    return categorical({vs: words, ps: dist})
+  }
+
+  // "Your song was terrible," Molly said to Kara.
+  observe(molly_utterance, 'terrible')
+
+  // QUERIES
+  // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: molly_goal() === 'honest',
+    query2: molly_goal() === 'nice',
+    query3: molly_goal() === 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

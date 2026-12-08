@@ -1,0 +1,95 @@
+<START_WEBPPL_MODEL>
+// Model: Heather's feedback to Grace about her presentation.
+// Heather felt 5/5 hearts but said "good". We infer which goal drove her word choice.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Heather's true feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Heather's communicative goal: honest (tell the truth), nice (make Grace feel good), or mean (make Grace feel bad).
+    // Prior over goals reflects general human variability in social interactions.
+    var goal = mem(function({person}) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    })
+
+    // The set of possible utterances Heather could use.
+    var utteranceLabels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each label describes a given heart level, using the literal_meaning helper.
+    // Returns a normalized probability distribution over labels for a given number of hearts.
+    var labelDistribution = function(h) {
+        var probs = map(function(label) {
+            return literal_meaning({word: label, hearts: h})
+        }, utteranceLabels)
+        // Normalize so probabilities sum to 1
+        var total = sum(probs)
+        return map(function(p) { return p / total }, probs)
+    }
+
+    // Given Heather's goal and true feeling, what word does she say?
+    // - If honest: she picks the word that best matches her true feeling via literal_meaning.
+    // - If nice: she biases toward positive words ("good", "amazing") regardless of true feeling.
+    // - If mean: she biases toward negative words ("terrible", "bad") regardless of true feeling.
+    var speaker_said = function({person, hearts: h}) {
+        var g = goal({person: person})
+        var honestProbs = labelDistribution(h)
+
+        if (g === 'honest') {
+            // Honest speaker uses the word that best matches their true feeling
+            return Infer({method: 'enumerate', model: function() {
+                return categorical({vs: utteranceLabels, ps: honestProbs})
+            }})
+        } else if (g === 'nice') {
+            // Nice speaker shifts weight toward positive words
+            var niceWeights = mapIndexed(function(i, p) {
+                if (utteranceLabels[i] === 'amazing') return p * 8 + 0.3
+                if (utteranceLabels[i] === 'good') return p * 6 + 0.3
+                if (utteranceLabels[i] === 'okay') return p * 1.5 + 0.1
+                if (utteranceLabels[i] === 'bad') return p * 0.3 + 0.05
+                return p * 0.1 + 0.02 // terrible
+            }, honestProbs)
+            var niceTotal = sum(niceWeights)
+            return Infer({method: 'enumerate', model: function() {
+                return categorical({vs: utteranceLabels, ps: map(function(w) { return w / niceTotal }, niceWeights)})
+            }})
+        } else {
+            // Mean speaker shifts weight toward negative words
+            var meanWeights = mapIndexed(function(i, p) {
+                if (utteranceLabels[i] === 'terrible') return p * 8 + 0.3
+                if (utteranceLabels[i] === 'bad') return p * 6 + 0.3
+                if (utteranceLabels[i] === 'okay') return p * 1.5 + 0.1
+                if (utteranceLabels[i] === 'good') return p * 0.3 + 0.05
+                return p * 0.1 + 0.02 // amazing
+            }, honestProbs)
+            var meanTotal = sum(meanWeights)
+            return Infer({method: 'enumerate', model: function() {
+                return categorical({vs: utteranceLabels, ps: map(function(w) { return w / meanTotal }, meanWeights)})
+            }})
+        }
+    }
+
+    // CONDITIONS
+    // Heather actually felt that Grace's presentation deserved 5 out of 5 hearts.
+    condition(hearts({person: 'heather'}) == 5)
+    // "Your presentation was good," Heather said to Grace.
+    observe(speaker_said({person: 'heather', hearts: 5}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal({person: 'heather'}) == 'honest',
+        query2: goal({person: 'heather'}) == 'nice',
+        query3: goal({person: 'heather'}) == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

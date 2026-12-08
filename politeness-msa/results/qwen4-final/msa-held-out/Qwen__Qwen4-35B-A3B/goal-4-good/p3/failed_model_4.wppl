@@ -1,0 +1,81 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp53rmzz7z.wppl:88
+
+87|   // "Your monologue was good," Heather said to Grace.
+88|   observe(heathers_speech({hearts: heathers_hearts({athlete: 'grace'}), goal: goal}), "good")
+    --^
+89|
+*/
+<START_WEBPPL_MODEL>
+// Source: RSA-style model of Heather's speech to Grace about her monologue.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Heather's felt evaluation of Grace's monologue, in hearts from 1 (worst) to 5 (best).
+// This depends noisily on Grace's actual performance quality.
+var heathers_hearts = function({athlete}) {
+  // Grace's actual performance quality is latent, on a 0-1 scale.
+  var quality = uniform(0, 1)
+  var noisy_quality = Math.min(Math.max(gaussian(quality, 0.1), 0), 1)
+  var hearts_mean = 1 + 4 * noisy_quality
+  return Math.min(Math.max(Math.round(gaussian(hearts_mean, 0.5)), 1), 5)
+}
+
+// Heather's communicative goal when answering Grace.
+var heathers_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+}
+
+// The heart level Heather subjectively communicates under each goal.
+// Honest speakers communicate their true feeling; nice speakers inflate it; mean speakers deflate it.
+var communicated_hearts = function({hearts, goal}) {
+  return goal === 'nice' ? Math.min(hearts + 1, 5) :
+         goal === 'mean' ? Math.max(hearts - 1, 1) :
+                           hearts
+}
+
+// The word Heather says, chosen probabilistically according to how well each candidate word describes the heart level she is communicating.
+var heathers_speech = function({hearts, goal}) {
+  var perceived_hearts = communicated_hearts({hearts: hearts, goal: goal})
+  var scores = map(function(word) {
+    return literal_meaning({word: word, hearts: perceived_hearts})
+  }, words)
+  var total = sum(scores)
+  var probs = map(function(s) { return s / total }, scores)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Latent variables, fixed within a sample via mem.
+  var hearts = mem(function() { return heathers_hearts({athlete: 'grace'}) })
+  var goal = mem(heathers_goal_prior)
+
+  // CONDITIONS
+  // Heather actually felt that Grace's monologue deserved 4 out of 5 hearts.
+  condition(heathers_hearts({athlete: 'grace'}) == 4)
+  // "Your monologue was good," Heather said to Grace.
+  observe(heathers_speech({hearts: heathers_hearts({athlete: 'grace'}), goal: goal}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,81 @@
+<START_WEBPPL_MODEL>
+// Source: Conceptual framework for pragmatic speaker models with goals (honest, nice, mean)
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over Steven's true feeling about the poem (1-5 hearts scale)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over Steven's communicative goal
+var goalPrior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.3, 0.3]})
+}
+
+// Given a true heart level and a goal, produce an utterance distribution.
+// Honest: use literal_meaning to map hearts to most natural word (with noise).
+// Nice: shift upward from true feeling (can't go above 5 hearts).
+// Mean: shift downward from true feeling (can't go below 1 heart).
+var utteranceFromFeelingAndGoal = function(heartLevel, goal) {
+  return Infer({method: 'enumerate', model: function() {
+    var said = uniformDraw(utterances)
+    if (goal == 'honest') {
+      // Use literal_meaning to get how well each word matches this feeling
+      var lm = literal_meaning({word: said, hearts: heartLevel})
+      factor(Math.pow(lm + 0.01, 3))
+    } else if (goal == 'nice') {
+      // Shift upward: prefer words that describe more positive feelings than actual
+      var shiftedHearts = Math.min(heartLevel + 2, 5)
+      var lm = literal_meaning({word: said, hearts: shiftedHearts})
+      factor(Math.pow(lm + 0.01, 3))
+    } else {
+      // Mean: shift downward toward worse words
+      var shiftedHearts = Math.max(heartLevel - 2, 1)
+      var lm = literal_meaning({word: said, hearts: shiftedHearts})
+      factor(Math.pow(lm + 0.01, 3))
+    }
+    return said
+  }})
+}
+
+var model = function() {
+  // Steven's true feeling about the poem (1-5 hearts)
+  var steven_hearts = mem(function(person) {
+    return heartsPrior()
+  })
+
+  // Steven's communicative goal
+  var steven_goal = mem(function(person) {
+    return goalPrior()
+  })
+
+  // What Steven actually said, determined by his feeling and goal.
+  // Returns the distribution itself (not a sample) so observe can work with it.
+  var speaker_said = function() {
+    var h = steven_hearts('steven')
+    var g = steven_goal('steven')
+    return utteranceFromFeelingAndGoal(h, g)
+  }
+
+  // CONDITIONS
+  // Steven actually felt that Zack's poem deserved 2 out of 5 hearts.
+  condition(steven_hearts('steven') == 2)
+  // "Your poem was terrible," Steven said to Zack.
+  observe(speaker_said(), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: steven_goal('steven') == 'honest',
+    query2: steven_goal('steven') == 'nice',
+    query3: steven_goal('steven') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

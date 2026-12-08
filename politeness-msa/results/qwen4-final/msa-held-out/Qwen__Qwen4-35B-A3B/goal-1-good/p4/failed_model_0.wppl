@@ -1,0 +1,99 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpn8pjyy3i.wppl:102
+
+101|   // "Your review was good," Justine said to Kelly.
+102|   observe(speaker_utterance({speaker: 'justine', hearts: 1}), "good")
+     --^
+103|
+*/
+<START_WEBPPL_MODEL>
+
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+// Based on the Rational Speech Act framework applied to politeness/honesty trade-offs.
+
+var model = function() {
+
+  // Justine's true feeling about Kelly's review, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function({speaker}) {
+    return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+  })
+
+  // Prior distribution over Justine's communicative goal.
+  var goalPrior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  }
+
+  // Justine's goal is drawn from the prior.
+  var goal = mem(function({speaker}) {
+    return goalPrior()
+  })
+
+  // The set of possible utterances Justine could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given a goal and a number of hearts, compute the probability of each utterance.
+  // - honest: say whatever word best matches the true feeling (use literal_meaning directly)
+  // - nice: shift toward more positive words (boost meaning for higher-rated words)
+  // - mean: shift toward more negative words (boost meaning for lower-rated words)
+  var utteranceProbability = function({goal, hearts}) {
+    var rawMeanings = map(function(utt) {
+      var lm = literal_meaning({word: utt, hearts: hearts})
+      if (goal === 'honest') {
+        return lm
+      } else if (goal === 'nice') {
+        // A nice speaker inflates positivity: boost how much positive words seem applicable
+        var uttIndex = _.indexOf(utterances, utt)
+        var positivityBoost = Math.exp((uttIndex - 2) * 0.8)
+        return lm * positivityBoost + 0.01
+      } else { // mean
+        // A mean speaker inflates negativity: boost how much negative words seem applicable
+        var uttIndex = _.indexOf(utterances, utt)
+        var negativityBoost = Math.exp((2 - uttIndex) * 0.8)
+        return lm * negativityBoost + 0.01
+      }
+    }, utterances)
+
+    // Normalize to get a proper probability distribution
+    var total = sum(rawMeanings)
+    return map(function(p) { return p / total }, rawMeanings)
+  }
+
+  // Speaker model: returns a distribution over what Justine would say given her goal and true feeling.
+  var speaker_utterance = function({speaker, hearts}) {
+    var g = goal({speaker: speaker})
+    var probs = utteranceProbability({goal: g, hearts: hearts})
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // CONDITIONS
+  // Justine actually felt that Kelly's review deserved 1 out of 5 hearts.
+  condition(hearts('justine') == 1)
+  // "Your review was good," Justine said to Kelly.
+  observe(speaker_utterance({speaker: 'justine', hearts: 1}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var g = goal({speaker: 'justine'})
+  return {
+    query1: g == "honest",
+    query2: g == "nice",
+    query3: g == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

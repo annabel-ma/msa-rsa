@@ -1,0 +1,174 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 108: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 4301,
+  lineNumber: 108,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Stephanie's communicative goal inference given her utterance about Barbara's cello solo.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Prior over how many hearts (1-5) a random performance might deserve.
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Prior over Stephanie's communicative goal: honest, nice, or mean.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    // The set of possible utterances.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given true hearts and a goal, compute the distribution over what Stephanie would say.
+    // Uses literal_meaning to get how well each word describes the feeling, then biases
+    // the distribution depending on the goal.
+    var speakerUtteranceDistribution = function(hearts, goal) {
+        // Adjust based on goal:
+        // - Honest: use literal meaning directly as probability weights.
+        // - Nice: boost positive words (shift hearts up by 1 for evaluation purposes).
+        // - Mean: boost negative words (shift hearts down by 1 for evaluation purposes).
+        var adjusted_hearts = goal === 'nice' ? Math.min(hearts + 1, 5) :
+                              goal === 'mean' ? Math.max(hearts - 1, 1) :
+                              hearts
+
+        // Get how well each utterance literally describes the (adjusted) feeling (0 to 1 scale).
+        var adjusted_meanings = map(function(u) {
+            return literal_meaning({word: u, hearts: adjusted_hearts})
+        }, utterances)
+
+        // Convert to probabilities (add small epsilon to avoid zeros).
+        var eps = 0.01
+        var probs = map(function(m) { return m + eps }, adjusted_meanings)
+        var total = sum(probs)
+        var normalized_probs = map(function(p) { return p / total }, probs)
+
+        return categorical({vs: utterances, ps: normalized_probs})
+    }
+
+    // Draw latent variables
+    var hearts = heartsPrior()
+    var goal = goalPrior()
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's solo deserved 4 out of 5 hearts.
+    condition(hearts == 4)
+    // "Your solo was good," Stephanie said to Barbara.
+    observe(categorical({vs: utterances, ps: normalized_probs}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — I realize the issue. `categorical()` in WebPPL returns a *sample* (a value), not a distribution object. To use `observe`, I need to build a distribution explicitly using `categorical` with `{vs, ps}` which does return a distribution when used inside a model... Actually, let me reconsider.
+
+The real problem is that `categorical({vs: utterances, ps: normalized_probs})` inside the model already samples from the distribution AND registers it. So calling `observe` on its result doesn't work because the result is just a string, not a distribution.
+
+The correct approach is to use `factor` to score the observed utterance under the computed distribution, rather than trying to call `observe` on the output of `speakerUtteranceDistribution`. Or alternatively, restructure so that `speakerUtteranceDistribution` returns a proper distribution object that can be passed to `observe`.
+
+In WebPPL, `categorical({vs: ..., ps: ...})` both creates a distribution AND samples from it. To create a distribution without sampling, we need to use `Dist.categorical` or structure differently. But the simplest fix that preserves the model semantics is to replace `observe(...)` with `factor(...)`.
+
+Let me rewrite properly:
+
+<START_WEBPPL_MODEL>
+// Model: Stephanie's communicative goal inference given her utterance about Barbara's cello solo.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Prior over how many hearts (1-5) a random performance might deserve.
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Prior over Stephanie's communicative goal: honest, nice, or mean.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    // The set of possible utterances.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given true hearts and a goal, compute the probability of each utterance.
+    // Uses literal_meaning to get how well each word describes the feeling, then biases
+    // the distribution depending on the goal.
+    var utteranceProbabilities = function(hearts, goal) {
+        // Adjust based on goal:
+        // - Honest: use literal meaning directly as probability weights.
+        // - Nice: boost positive words (shift hearts up by 1 for evaluation purposes).
+        // - Mean: boost negative words (shift hearts down by 1 for evaluation purposes).
+        var adjusted_hearts = goal === 'nice' ? Math.min(hearts + 1, 5) :
+                              goal === 'mean' ? Math.max(hearts - 1, 1) :
+                              hearts
+
+        // Get how well each utterance literally describes the (adjusted) feeling (0 to 1 scale).
+        var adjusted_meanings = map(function(u) {
+            return literal_meaning({word: u, hearts: adjusted_hearts})
+        }, utterances)
+
+        // Convert to probabilities (add small epsilon to avoid zeros).
+        var eps = 0.01
+        var probs = map(function(m) { return m + eps }, adjusted_meanings)
+        var total = sum(probs)
+        var normalized_probs = map(function(p) { return p / total }, probs)
+
+        return normalized_probs
+    }
+
+    // Draw latent variables
+    var hearts = heartsPrior()
+    var goal = goalPrior()
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's solo deserved 4 out of 5 hearts.
+    condition(hearts == 4)
+    // "Your solo was good," Stephanie said to Barbara.
+    var probs = utteranceProbabilities(hearts, goal)
+    var idx = _.indexOf(utterances, "good")
+    factor(Math.log(probs[idx]))
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,118 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Peter's true feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+    var peter_hearts = mem(function({speaker}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Peter's prior over communicative goals: honest, nice, or mean.
+    var peter_goalPrior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    }
+
+    // Peter's goal depends on the prior over goals.
+    var peter_goal = mem(function({speaker}) {
+      return peter_goalPrior()
+    })
+
+    // Words Peter could say, each associated with a heart level for literal meaning.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Manual softmax implementation since WebPPL does not have a built-in softmax.
+    var my_softmax = function(scores) {
+      var max_score = Math.max.apply(null, scores)
+      var exps = map(function(s) { return Math.exp(s - max_score) }, scores)
+      var total = sum(exps)
+      return map(function(e) { return e / total }, exps)
+    }
+
+    // Given Peter's true feeling and goal, Peter selects an utterance.
+    // If honest: says the word whose literal meaning best matches his true hearts.
+    // If nice: shifts toward saying a more positive word than warranted.
+    // If mean: shifts toward saying a more negative word regardless of truth.
+    var peter_says_to_ed = function({speaker, listener}) {
+      return Infer({method: 'enumerate', model: function() {
+        var hearts = peter_hearts({speaker: speaker})
+        var goal = peter_goal({speaker: speaker})
+
+        // For each candidate word, compute how well it fits given the goal.
+        // The fit combines literal meaning match with goal-driven bias.
+        var word_scores = mapIndexed(function(i, word) {
+          var lm = literal_meaning({word: word, hearts: hearts})
+          var word_h = word_hearts[word]
+          var shift = goal == 'nice' ? (word_h - hearts) * 0.3 :
+                      goal == 'mean' ? -(word_h - hearts) * 0.3 :
+                      0
+          return Math.max(0, lm + shift)
+        }, words)
+
+        return categorical({vs: words, ps: my_softmax(word_scores)})
+      }})
+    }
+
+    // CONDITIONS
+    // Peter actually felt that Ed's movie deserved 4 out of 5 hearts.
+    condition(peter_hearts({speaker: 'peter'}) == 4)
+    // "Your movie was okay," Peter said to Ed.
+    observe(peter_says_to_ed({speaker: 'peter', listener: 'ed'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: peter_goal({speaker: 'peter'}) == "honest",
+      query2: peter_goal({speaker: 'peter'}) == "nice",
+      query3: peter_goal({speaker: 'peter'}) == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

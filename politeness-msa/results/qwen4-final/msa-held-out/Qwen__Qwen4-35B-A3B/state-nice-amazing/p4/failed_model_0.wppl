@@ -1,0 +1,87 @@
+/* ERROR:
+ReferenceError: indexOf is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmpg42arssf.wppl:70
+
+69|   // When she does not want to be nice, utility tracks the literal match between word and feeling.
+70|   var said_molly = Infer({method: 'enumerate', model: function() {
+    -------------------^
+71|     var feeling = actual_feeling_hearts('molly')
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+// Adapted for a social/niceness-inflated communication scenario.
+
+var model = function() {
+
+  // Molly's private assessment of the review quality, on a scale from 1 heart (worst) to 5 hearts (best).
+  var actual_feeling_hearts = mem(function(athlete) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Molly is socially motivated to be kind to Kara.
+  var wanted_to_be_nice = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // The set of possible utterances Molly could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // How well each word describes a given feeling level, using the literal_meaning helper.
+  // Returns a list of scores (one per heart level 1-5) for each word.
+  var wordMeanings = map(function(word) {
+    return mapN(function(h) {
+      return literal_meaning({word: word, hearts: h})
+    }, 5)
+  }, utterances)
+
+  // The distribution over words Molly might say, given her actual feeling and niceness motivation.
+  // When she wants to be nice, utility is shifted toward positive words regardless of true feeling.
+  // When she does not want to be nice, utility tracks the literal match between word and feeling.
+  var said_molly = Infer({method: 'enumerate', model: function() {
+    var feeling = actual_feeling_hearts('molly')
+    var nice = wanted_to_be_nice('molly')
+    var word = uniformDraw(utterances)
+
+    // Index into the meaning array for this word at the appropriate heart level.
+    var wordIndex = indexOf(utterances, word)
+    var heartIndex = feeling - 1  // 0-indexed: heart 1 -> index 0, heart 5 -> index 4
+
+    if (!nice) {
+      // Straightforward speaker: utility is the literal meaning match.
+      factor(Math.exp(10 * wordMeanings[wordIndex][heartIndex]))
+    } else {
+      // Nice speaker: blend literal meaning with a bonus for positive words.
+      // Positive words get an extra boost that increases with how much they are liked.
+      var positivityBonus = wordIndex / 4  // 0 for terrible, 1 for amazing
+      var combinedUtility = 0.3 * wordMeanings[wordIndex][heartIndex] + 0.7 * positivityBonus
+      factor(Math.exp(10 * combinedUtility))
+    }
+
+    return word
+  }})
+
+  // CONDITIONS
+  // Molly wanted to be nice.
+  condition(wanted_to_be_nice('molly'))
+  // "Your review was amazing," Molly said to Kara.
+  observe(said_molly, "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Molly actually felt about Kara's review?
+  return {
+    query1: actual_feeling_hearts('molly')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

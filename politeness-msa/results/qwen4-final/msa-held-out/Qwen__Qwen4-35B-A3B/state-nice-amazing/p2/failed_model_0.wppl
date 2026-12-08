@@ -1,0 +1,95 @@
+/* ERROR:
+<--- Last few GCs --->
+
+[3100251:0x7884000]    32988 ms: Scavenge (during sweeping) 4064.0 (4073.2) -> 4062.7 (4077.4) MB, pooled: 0.0 MB, 11.06 / 0.00 ms (average mu = 0.155, current mu = 0.098) allocation failure; 
+[3100251:0x7884000]    34710 ms: Incremental Mark-Compact (reduce) 4062.8 (4077.9) -> 4062.8 (4064.9) MB, pooled: 0.0 MB, 1578.59 / 0.00 ms (+ 4.6 ms in 1 steps since start of marking, biggest step 4.6 ms, walltime since start of marking 1586 ms) (average
+FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory
+----- Native stack trace -----
+
+ 1: 0x842e50  [original-msa-replication/.tools/node/bin/node]
+ 2: 0x8430bd node::OOMErrorHandler(char const*, v8::OOMDetails const&) [original-msa-replication/.tools/node/bin/node]
+ 3: 0xcd716b  [original-msa-replication/.tools/node/bin/node]
+ 4: 0xf46aa5  [original-msa-replication/.tools/node/bin/node]
+ 5: 0xf44cac  [original-msa-replication/.tools/node/bin/node]
+ 6: 0xe8753f  [original-msa-replication/.tools/node/bin/node]
+ 7: 0x13d056e  [original-msa-replication/.tools/node/bin/node]
+ 8: 0x1463a3e7ea76
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Jenny baked a cake of some latent quality. Before any tasting, cake quality is roughly uniform across five levels.
+    var cake_quality = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Karen tasted the cake and formed a genuine internal feeling, represented as hearts from 1 (worst) to 5 (best).
+    // Her true feeling depends on the actual cake quality, with some noise from individual taste differences.
+    var karen_felt_hearts = mem(function() {
+        var q = cake_quality()
+        // With high probability, Karen's feeling matches the cake quality; sometimes it differs by one level due to personal taste variation.
+        var same_prob = 0.6
+        var up_prob = 0.2
+        var down_prob = 0.2
+        var shift = categorical({ps: [down_prob, same_prob, up_prob], vs: [-1, 0, 1]})
+        return Math.max(1, Math.min(5, q + shift))
+    })
+
+    // Whether Karen wanted to be nice in this interaction.
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // The available words and their corresponding heart levels.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = [1, 2, 3, 4, 5]
+
+    // Karen decides what to say based on her true feeling and whether she wants to be nice.
+    // Being nice biases her toward saying something more positive than she truly feels,
+    // but does not guarantee the maximum label — there is still some chance she says something closer to her true assessment.
+    var karen_said = mem(function(args) {
+        var speaker = args.speaker
+        var hearts = karen_felt_hearts()
+        var nice = wanted_to_be_nice(speaker)
+
+        if (!nice) {
+            // Without niceness pressure, Karen tends to say a word close to her true feeling.
+            // She picks the matching word most of the time, occasionally off by one level.
+            var probs_true = mapN(function(w) {
+                var diff = Math.abs(w - hearts)
+                return diff == 0 ? 0.7 : diff == 1 ? 0.15 : 0.05
+            }, word_hearts)
+            return categorical({vs: words, ps: probs_true})
+        } else {
+            // With niceness pressure, Karen shifts her utterance upward.
+            // She inflates by 1–2 levels with moderate probability, but may still say something honest.
+            var inflated = Math.min(5, hearts + 2)
+            var probs_nice = mapN(function(w) {
+                var diff = w - hearts
+                if (diff < 0) return 0.02          // very unlikely to go below true feeling when being nice
+                if (diff == 0) return 0.15          // some chance of being honest even when nice
+                if (diff == 1) return 0.35          // moderate inflation
+                if (diff == 2) return 0.35          // larger inflation
+                return 0.13                          // maximum inflation (only possible for low hearts)
+            }, word_hearts)
+            return categorical({vs: words, ps: probs_nice})
+        }
+    })
+
+    // CONDITIONS
+    // Karen wanted to be nice.
+    condition(wanted_to_be_nice('karen'))
+    // "Your cake was amazing," Karen said to Jenny.
+    observe(karen_said({speaker: 'karen', hearts: 5}), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Karen actually felt about Jenny's cake?
+    return {
+        query1: karen_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

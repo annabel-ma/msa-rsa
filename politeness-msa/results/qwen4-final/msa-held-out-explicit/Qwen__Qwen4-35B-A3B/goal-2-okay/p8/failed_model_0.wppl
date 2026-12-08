@@ -1,0 +1,148 @@
+/* ERROR:
+ReferenceError: hearts is not defined
+    at header.wppl:101
+
+100|     } else {
+101|       var val = apply(f, arguments);
+     ----------------^
+102|       globalStore[stringedArgs] = val;
+
+    at /tmp/tmp81e4holg.wppl:128
+
+127|     // "Your presentation was okay," Barbara said to Stephanie.
+128|     observe(barbara_said(), "okay")
+     ------------^
+129|
+*/
+<START_WEBPPL_MODEL>
+// Model: Barbara's presentation feedback - RSA-style pragmatic speaker model
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible words Barbara could use, ordered from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Barbara's goal weights: how much she prioritizes honesty, niceness, and meanness.
+    // These vary from person to person and situation to situation.
+    // We draw them from a Dirichlet-like distribution (normalized gammas or simply as a categorical + magnitudes).
+    // Here we use three independent gamma draws normalized to sum to 1, giving a simplex.
+    var goal_weights = mem(function() {
+        var raw_honest = gamma({a: 2, b: 4})   // shape 2, rate 4 => mean ~0.5
+        var raw_nice   = gamma({a: 2, b: 4})
+        var raw_mean   = gamma({a: 2, b: 4})
+        var total = raw_honest + raw_nice + raw_mean
+        return {
+            honest: raw_honest / total,
+            nice:   raw_nice / total,
+            mean:   raw_mean / total
+        }
+    })
+
+    // Score for each candidate word given hearts and goal weights.
+    // - Honesty score: literal_meaning(word, hearts) — how well the word matches the true feeling.
+    // - Niceness score: how positive the word is relative to the truth (word index minus hearts index).
+    //   Higher when the word overstates quality (makes the listener feel better).
+    // - Meanness score: how negative the word is relative to the truth.
+    //   Higher when the word understates quality (makes the listener feel worse).
+    var word_score = function(word, hearts, weights) {
+        var word_index = _.indexOf(words, word)       // 0..4
+        var hearts_index = hearts - 1                  // 0..4
+
+        // Honesty: literal meaning match between 0 and 1
+        var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+        // Niceness: prefer words that are more positive than the truth.
+        // If word_index > hearts_index, the word is nicer than warranted.
+        // Normalize by max possible shift (4 steps) so it's on [0,1].
+        var niceness_shift = Math.max(0, word_index - hearts_index) / 4
+        var niceness_score = niceness_shift
+
+        // Meanness: prefer words that are more negative than the truth.
+        // If word_index < hearts_index, the word is meaner than warranted.
+        var meanness_shift = Math.max(0, hearts_index - word_index) / 4
+        var meanness_score = meanness_shift
+
+        // Combined score: weighted sum of the three goal scores
+        return weights.honest * honesty_score +
+               weights.nice   * niceness_score +
+               weights.mean   * meanness_score
+    }
+
+    // Barbara's utterance: choose a word probabilistically based on scores.
+    // Use a softmax with temperature to control randomness.
+    var barbara_said_dist = function(hearts, weights) {
+        var scores = map(function(w) { return word_score(w, hearts, weights) }, words)
+        // Softmax: exponentiate scores, normalize
+        var max_score = max(function(x){return x}, scores)
+        var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+        var sum_exp = sum(exp_scores)
+        var probs = map(function(e) { return e / sum_exp }, exp_scores)
+        return categorical({vs: words, ps: probs})
+    }
+
+    // Barbara's actual utterance distribution given her true feelings and goals.
+    var barbara_said = mem(function() {
+        var h = hearts()
+        var w = goal_weights()
+        return barbara_said_dist(h, w)
+    })
+
+    // Barbara's true evaluation: 1 to 5 hearts (worst to best).
+    // In general this would be drawn; here we condition on it being 2.
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Helper: probability that a given goal weight exceeds others,
+    // used to compute marginal probabilities for queries.
+    // We'll compute these via Infer inside the model.
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's presentation deserved 2 out of 5 hearts.
+    condition(hearts() === 2)
+    // "Your presentation was okay," Barbara said to Stephanie.
+    observe(barbara_said(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest?
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice?
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean?
+    //
+    // To answer these, we run a nested inference: given that Barbara said "okay" and had 2 hearts,
+    // what is the posterior distribution over which goal dominated?
+    // We define "goal X was dominant" as having the highest weight among the three.
+
+    var prob_honest = Infer({method: 'enumerate', model: function() {
+        // Re-draw goal weights (hearts is already conditioned to 2)
+        var gw = goal_weights()
+        // Condition on what Barbara said given these weights and hearts=2
+        observe(barbara_said_dist(2, gw), "okay")
+        // Was honesty the dominant goal?
+        return gw.honest >= gw.nice && gw.honest >= gw.mean
+    }})
+
+    var prob_nice = Infer({method: 'enumerate', model: function() {
+        var gw = goal_weights()
+        observe(barbara_said_dist(2, gw), "okay")
+        return gw.nice >= gw.honest && gw.nice >= gw.mean
+    }})
+
+    var prob_mean = Infer({method: 'enumerate', model: function() {
+        var gw = goal_weights()
+        observe(barbara_said_dist(2, gw), "okay")
+        return gw.mean >= gw.honest && gw.mean >= gw.nice
+    }})
+
+    return {
+        query1: prob_honest,
+        query2: prob_nice,
+        query3: prob_mean
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

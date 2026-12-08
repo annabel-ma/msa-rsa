@@ -1,0 +1,120 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Fiona's true internal feeling about the app, on a scale of 1 heart (worst) to 5 hearts (best).
+var fiona_hearts = mem(function(who) {
+  // Prior: uniform over 1-5 hearts before any information.
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+})
+
+// The set of possible utterances Fiona could use.
+var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// Fiona's prior over communicative goals.
+var goalPrior = function(who) {
+  return categorical({vs: ["honest", "nice", "mean"], ps: [1/3, 1/3, 1/3]})
+}
+
+// Fiona's goal, drawn from the prior.
+var fiona_goal = mem(function(who) {
+  return goalPrior(who)
+})
+
+var model = function() {
+  // BACKGROUND: Fiona looked at Yvonne's app and has an internal feeling (1-5 hearts).
+  // Fiona also has a communicative goal that influences what she says.
+  var _hearts = fiona_hearts('fiona')
+  var _goal = fiona_goal('fiona')
+
+  // Get the literal meaning of each word for this heart level.
+  // literal_meaning is only called here, inside the model, so it can draw randomly.
+  var meanings = map(function(utt) {
+    return literal_meaning({word: utt, hearts: _hearts})
+  }, utterances)
+
+  // Given the true feeling (hearts) and the communicative goal, compute a distribution over utterances.
+  var dist = Infer({method: 'enumerate', model: function() {
+    var utt = uniformDraw(utterances)
+    if (_goal === "honest") {
+      // Honest speaker: speak in proportion to how literally accurate each word is.
+      // Add a small floor so every word has some chance (avoids zero probability).
+      factor(Math.pow(meanings[_.indexOf(utterances, utt)], 2) + 0.001)
+    } else if (_goal === "nice") {
+      // Nice speaker: wants to say something positive or at least not hurtful.
+      // Boosts positive words and suppresses negative ones.
+      var i = _.indexOf(utterances, utt)
+      var positivity_bonus = [0.01, 0.02, 0.1, 0.3, 0.4][i]
+      var negativity_penalty = [-0.3, -0.2, 0.0, 0.0, 0.0][i]
+      var adjusted = Math.max(meanings[i] + positivity_bonus + negativity_penalty, 0.001)
+      factor(adjusted)
+    } else {
+      // Mean speaker: wants to distort or misrepresent their true opinion.
+      // Inverts the relationship: high hearts -> say negative words, low hearts -> say positive words.
+      var inverted_hearts = 6 - _hearts  // 5->1, 4->2, 3->3, 2->4, 1->5
+      var inverted_meaning = literal_meaning({word: utt, hearts: inverted_hearts})
+      factor(inverted_meaning * inverted_meaning + 0.001)
+    }
+    return utt
+  }})
+
+  // CONDITIONS
+  // Fiona actually felt that Yvonne's app deserved 5 out of 5 hearts.
+  condition(fiona_hearts('fiona') == 5)
+  // "Your app was bad," Fiona said to Yvonne.
+  factor(dist.score("bad"))
+
+  // QUERIES
+  // Query 1: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: fiona_goal('fiona') == "honest",
+    query2: fiona_goal('fiona') == "nice",
+    query3: fiona_goal('fiona') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

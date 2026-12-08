@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: t is not a function
+    at original-msa-replication/node_modules/webppl/src/util.js:44
+
+43|       while (t) {
+44|         t = t()
+    ------------^
+45|       }
+
+    at /tmp/tmpx82ce6fa.wppl:77
+
+76|     // Compute how well each word describes the (adjusted) feeling using literal_meaning.
+77|     var word_probs = map(function(word) {
+    ---------------------^
+78|       var lm = literal_meaning({word: word, hearts: adjusted_hearts})
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act / politeness theory framework for speaker production under communicative goals.
+
+var model = function() {
+  // Jenny's true feeling about Karen's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+  var jenny_hearts = mem(function(about) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The set of possible words Jenny could use, ordered from worst to best.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Jenny's communicative goal: honest, nice, or mean.
+  // Prior reflects general population tendencies: most people are somewhat considerate.
+  var jenny_goal_prior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+  }
+
+  // Jenny's actual goal in this conversation.
+  var jenny_goal = mem(function() {
+    return jenny_goal_prior()
+  })
+
+  // Given Jenny's hearts and goal, she picks a word to describe the solo.
+  // - Honest: uses literal_meaning with true hearts to weight word choice.
+  // - Nice: inflates hearts by +2 to shift toward more positive words.
+  // - Mean: deflates hearts by -2 to shift toward more negative words.
+  var jenny_said = function({speaker, about}) {
+    var hearts = jenny_hearts(about)
+    var goal = jenny_goal()
+
+    // Adjusted hearts based on communicative goal.
+    var adjusted_hearts = goal == "nice" ? Math.min(hearts + 2, 5) :
+                             goal == "mean" ? Math.max(hearts - 2, 1) :
+                                             hearts
+
+    // Compute how well each word describes the (adjusted) feeling using literal_meaning.
+    var word_probs = map(function(word) {
+      var lm = literal_meaning({word: word, hearts: adjusted_hearts})
+      // Ensure we have a valid number; default to small value if undefined/NaN.
+      return (typeof lm === 'number' && !isNaN(lm)) ? lm : 0.01
+    }, words)
+
+    // Normalize to ensure valid probability distribution.
+    var total = sum(word_probs)
+    var normalized_probs = map(function(p) { return p / total }, word_probs)
+
+    return categorical({vs: words, ps: normalized_probs})
+  }
+
+  // CONDITIONS
+  // Jenny actually felt that Karen's solo deserved 1 out of 5 hearts.
+  condition(jenny_hearts('karens_solo') == 1)
+  // "Your solo was bad," Jenny said to Karen.
+  observe(jenny_said({speaker: 'jenny', about: 'karens_solo'}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: jenny_goal() == "honest",
+    query2: jenny_goal() == "nice",
+    query3: jenny_goal() == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

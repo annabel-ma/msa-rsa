@@ -1,0 +1,112 @@
+/* ERROR:
+Error: Parameter "alpha" should be of type "vector (0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpnyc7lta9.wppl:59
+
+58|   var goalWeights = mem(function(who) {
+59|     return dirichlet([2, 2, 2])
+    -----------^
+60|   })
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics; literal_meaning helper from the WebPPL RSA library.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Ann's actual feeling about the poem, on a scale of 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function(who) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The five possible utterances and their corresponding heart values.
+  var utteranceHearts = [1, 2, 3, 4, 5]
+  var utteranceLabels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Goal weights drawn from a Dirichlet distribution over three goals: honest, nice, mean.
+  // These vary by person and situation. We use dirichlet to get continuous weights,
+  // then pick the dominant goal via categorical proportional to those weights.
+  var goalWeights = mem(function(who) {
+    return dirichlet([2, 2, 2])
+  })
+
+  // The dominant goal is whichever has the highest weight.
+  var goal = mem(function(who) {
+    var weights = goalWeights(who)
+    var totalWeight = sum(weights)
+    var probs = map(function(w) { return w / totalWeight }, weights)
+    return categorical({ps: probs, vs: ['honest', 'nice', 'mean']})
+  })
+
+  // Probability of each utterance given Ann's true feeling and her communicative goals.
+  // Uses literal_meaning to compute how well each word matches the true feeling,
+  // then adjusts based on which goal dominates:
+  //   - Honest: say what matches the truth (use literal meaning directly).
+  //   - Nice: shift toward more positive words.
+  //   - Mean: shift toward more negative words.
+  var utteranceProbability = function(who) {
+    var h = hearts(who)
+    var g = goal(who)
+
+    // How well each utterance literally describes the true feeling (0 to 1).
+    var literalScores = mapIndexed(function(i, hv) {
+      return literal_meaning({word: utteranceLabels[i], hearts: h})
+    }, utteranceHearts)
+
+    // Adjust scores based on the dominant goal.
+    // For honesty: use literal scores as-is (strongly weighted).
+    // For niceness: boost scores for positive utterances (higher heart values).
+    // For meanness: boost scores for negative utterances (lower heart values).
+    var adjustedScores = mapIndexed(function(i, ls) {
+      if (g === 'honest') {
+        // Honesty: follow the literal meaning closely.
+        return Math.pow(ls, 3) + 0.01
+      } else if (g === 'nice') {
+        // Niceness: shift toward positive words. Higher-indexed utterances get boosted.
+        var positivityBonus = (i / 4) * 0.7
+        return Math.pow(ls, 1.5) * 0.3 + positivityBonus + 0.01
+      } else {
+        // Meanness: shift toward negative words. Lower-indexed utterances get boosted.
+        var negativityBonus = ((4 - i) / 4) * 0.7
+        return Math.pow(ls, 1.5) * 0.3 + negativityBonus + 0.01
+      }
+    }, utteranceHearts)
+
+    // Normalize to get a probability distribution.
+    var total = sum(adjustedScores)
+    return map(function(s) { return s / total }, adjustedScores)
+  }
+
+  // What Ann actually says: sample an utterance according to the probability distribution.
+  var whatAnnSaid = function(params) {
+    var probs = utteranceProbability('ann')
+    return categorical({vs: utteranceLabels, ps: probs})
+  }
+
+  // CONDITIONS
+  // Ann actually felt that Diana's poem deserved 3 out of 5 hearts.
+  condition(hearts('ann') == 3)
+  // "Your poem was bad," Ann said to Diana.
+  observe(whatAnnSaid({hearts: 'ann'}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal('ann') == 'honest',
+    query2: goal('ann') == 'nice',
+    query3: goal('ann') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,71 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp03h20d5u.wppl:78
+
+77|   // "Your app was okay," Patrick said to Nathan.
+78|   observe(said_word({hearts: patrick_hearts('patrick'), goal: patrick_goal()}), "okay")
+    --^
+79|
+*/
+<START_WEBPPL_MODEL>
+// Patrick's actual feeling about the app (1 heart = worst, 5 hearts = best)
+var patrick_hearts = mem(function(person) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Patrick's communicative goal when speaking
+var patrick_goal = mem(function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Distribution over what Patrick could say, given his true hearts and goal.
+// An honest speaker picks the word that best matches their true feeling.
+// A nice speaker inflates by 2 hearts (capped at 5).
+// A mean speaker deflates by 2 hearts (floored at 1).
+var said_word = function({hearts, goal}) {
+  var target_hearts = goal === 'nice' ? Math.min(hearts + 2, 5) :
+                      goal === 'mean' ? Math.max(hearts - 2, 1) :
+                      hearts
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Compute raw literal-meaning scores for each word at the target hearts level
+  var eps = 0.001
+  var p0 = literal_meaning({word: 'terrible', hearts: target_hearts}) + eps
+  var p1 = literal_meaning({word: 'bad',      hearts: target_hearts}) + eps
+  var p2 = literal_meaning({word: 'okay',     hearts: target_hearts}) + eps
+  var p3 = literal_meaning({word: 'good',     hearts: target_hearts}) + eps
+  var p4 = literal_meaning({word: 'amazing',  hearts: target_hearts}) + eps
+  // Normalize so probabilities sum to 1
+  var total = p0 + p1 + p2 + p3 + p4
+  var normalized_ps = [p0 / total, p1 / total, p2 / total, p3 / total, p4 / total]
+  return categorical({vs: words, ps: normalized_ps})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Patrick actually felt that Nathan's app deserved 5 out of 5 hearts.
+  condition(patrick_hearts('patrick') == 5)
+  // "Your app was okay," Patrick said to Nathan.
+  observe(said_word({hearts: patrick_hearts('patrick'), goal: patrick_goal()}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: patrick_goal() == 'honest',
+    query2: patrick_goal() == 'nice',
+    query3: patrick_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,82 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp45madrkn.wppl:89
+
+88|     // "Your monologue was terrible," Barbara said to Stephanie.
+89|     observe(barbara_said('barbara'), "terrible")
+    ----^
+90|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Barbara's genuine internal evaluation of the monologue on a 1-to-5 heart scale.
+    // This is her private, honest opinion, independent of social considerations.
+    var barbara_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Barbara's communicative goal determines how she maps her internal feeling onto words.
+    // Prior is uniform over the three possible goals.
+    var barbara_goal = mem(function(person) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1, 1, 1]})
+    })
+
+    // The set of words Barbara could use to describe the monologue.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Barbara's true hearts and her goal, compute an adjusted hearts value.
+    // Honest: reports true feeling (no adjustment).
+    // Nice: inflates by ~2 hearts to be kind (clamped to max 5).
+    // Mean: deflates by ~2 hearts to be harsh (clamped to min 1).
+    var adjusted_hearts = function(hearts, goal) {
+        return goal == 'honest' ? hearts :
+               goal == 'nice'   ? Math.min(hearts + 2, 5) :
+                                  Math.max(hearts - 2, 1)
+    }
+
+    // Barbara selects a word based on her adjusted hearts value.
+    // She picks the best-fitting word with high probability, with some noise.
+    var barbara_said = mem(function(person) {
+        var hearts = barbara_hearts(person)
+        var goal = barbara_goal(person)
+        var adj = adjusted_hearts(hearts, goal)
+        var scores = map(function(word) {
+            return literal_meaning({word: word, hearts: adj})
+        }, words)
+        var best_word = argMax(function(w) {
+            return literal_meaning({word: w, hearts: adj})
+        }, words)
+        // High probability of saying the best word; small chance of random noise.
+        return flip(0.9) ? best_word : uniformDraw(words)
+    })
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's monologue deserved 1 out of 5 hearts.
+    condition(barbara_hearts('barbara') == 1)
+    // "Your monologue was terrible," Barbara said to Stephanie.
+    observe(barbara_said('barbara'), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: barbara_goal('barbara') == 'honest',
+        query2: barbara_goal('barbara') == 'nice',
+        query3: barbara_goal('barbara') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

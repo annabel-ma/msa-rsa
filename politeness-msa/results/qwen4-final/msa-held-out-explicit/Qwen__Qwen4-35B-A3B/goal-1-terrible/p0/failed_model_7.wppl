@@ -1,0 +1,168 @@
+/* ERROR:
+query1 is missing or not a number
+*/
+<START_WEBPPL_MODEL>
+// Model of Ann's communicative goals when saying "terrible" about a 1-heart dance
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The words available to describe the performance, ordered from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Ann's actual feeling about the dance: 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over the five levels; we condition on it being 1.
+    var hearts = mem(function() {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Helper: convert unnormalized log-weights to normalized probabilities.
+    var normalizeLogWeights = function(logWeights) {
+        var maxLW = max(function(x) { return x }, logWeights)
+        var weights = map(function(lw) { return Math.exp(lw - maxLW) }, logWeights)
+        var total = sum(weights)
+        return map(function(w) { return w / total }, weights)
+    }
+
+    // How well each word literally describes the true feeling, using the
+    // pre-calibrated literal_meaning function. Returns values in [0,1].
+    var literalMeaningScores = function(h) {
+        return map(function(w) {
+            return literal_meaning({word: w, hearts: h})
+        }, words)
+    }
+
+    // Compute the probability of each word under the honest goal given hearts h.
+    // An honest speaker picks the word whose literal meaning best matches their
+    // true feeling, using a softmax over literal-meaning scores.
+    var honestWordProbs = function(h) {
+        var scores = literalMeaningScores(h)
+        var sharpness = 8
+        var logWeights = map(function(s) { return sharpness * s }, scores)
+        return normalizeLogWeights(logWeights)
+    }
+
+    // Compute the probability of each word under the nice goal given hearts h.
+    // A nice speaker wants Diana to feel good, so they prefer positive-sounding
+    // words, with a small pull toward truth.
+    var niceWordProbs = function(h) {
+        var positivityScores = mapIndexed(function(i, w) {
+            return i / (words.length - 1)  // terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1
+        }, words)
+        var lmScores = literalMeaningScores(h)
+        var blendWeight = 0.2
+        var combined = mapIndexed(function(i, w) {
+            return (1 - blendWeight) * positivityScores[i] + blendWeight * lmScores[i]
+        }, words)
+        var sharpness = 6
+        var logWeights = map(function(s) { return sharpness * s }, combined)
+        return normalizeLogWeights(logWeights)
+    }
+
+    // Compute the probability of each word under the mean goal given hearts h.
+    // A mean speaker wants Diana to feel bad, preferring negative-sounding words.
+    var meanWordProbs = function(h) {
+        var negativityScores = mapIndexed(function(i, w) {
+            return 1 - i / (words.length - 1)  // terrible=1, bad=0.75, okay=0.5, good=0.25, amazing=0
+        }, words)
+        var lmScores = literalMeaningScores(h)
+        var blendWeight = 0.2
+        var combined = mapIndexed(function(i, w) {
+            return (1 - blendWeight) * negativityScores[i] + blendWeight * lmScores[i]
+        }, words)
+        var sharpness = 6
+        var logWeights = map(function(s) { return sharpness * s }, combined)
+        return normalizeLogWeights(logWeights)
+    }
+
+    // Discrete grid of possible goal weight vectors.
+    var goalWeightGrid = [
+        [1, 1, 1], [3, 1, 1], [1, 3, 1], [1, 1, 3],
+        [5, 1, 1], [1, 5, 1], [1, 1, 5],
+        [3, 3, 1], [3, 1, 3], [1, 3, 3],
+        [5, 3, 1], [5, 1, 3], [3, 5, 1], [1, 5, 3], [3, 1, 5], [1, 3, 5],
+        [5, 5, 1], [5, 1, 5], [1, 5, 5],
+        [5, 3, 3], [3, 5, 3], [3, 3, 5],
+        [5, 5, 3], [5, 3, 5], [3, 5, 5],
+        [5, 5, 5]
+    ]
+
+    // Given hearts h and a chosen goal, return the distribution over words.
+    var wordDistGivenGoal = function(h, chosenGoal) {
+        return chosenGoal === 'honest' ? honestWordProbs(h) :
+               chosenGoal === 'nice'   ? niceWordProbs(h)   :
+                                         meanWordProbs(h)
+    }
+
+    // The speaker (Ann) chooses which goal drives this utterance based on her
+    // goal weights, then picks a word from the corresponding distribution.
+    // Returns just the chosen word.
+    var speaker = cache(function(h) {
+        return Infer({method: 'enumerate', model: function() {
+            var gw = uniformDraw(goalWeightGrid)
+            var totalWeight = gw[0] + gw[1] + gw[2]
+            var pHonest = gw[0] / totalWeight
+            var pNice   = gw[1] / totalWeight
+            var pMean   = gw[2] / totalWeight
+
+            var chosenGoal = categorical({
+                ps: [pHonest, pNice, pMean],
+                vs: ['honest', 'nice', 'mean']
+            })
+
+            var probs = wordDistGivenGoal(h, chosenGoal)
+            var word = categorical({ps: probs, vs: words})
+            return word
+        }})
+    })
+
+    // probability_of_goal computes the posterior probability that a specific
+    // goal drove the utterance, given hearts = 1 and the observed word.
+    // It runs inference conditioning on the observed utterance and returns
+    // whether the dominant goal was the queried one.
+    var probability_of_goal = function(goalName) {
+        Infer({method: 'enumerate', model: function() {
+            var gw = uniformDraw(goalWeightGrid)
+            var totalWeight = gw[0] + gw[1] + gw[2]
+            var pHonest = gw[0] / totalWeight
+            var pNice   = gw[1] / totalWeight
+            var pMean   = gw[2] / totalWeight
+
+            var chosenGoal = categorical({
+                ps: [pHonest, pNice, pMean],
+                vs: ['honest', 'nice', 'mean']
+            })
+
+            var h = 1  // conditioned: hearts = 1
+
+            var probs = wordDistGivenGoal(h, chosenGoal)
+            var word = categorical({ps: probs, vs: words})
+
+            factor(word === 'terrible' ? 0 : -Infinity)
+
+            return chosenGoal === goalName
+        }})
+    }
+
+    // CONDITIONS
+    // Ann actually felt that Diana's dance deserved 1 out of 5 hearts.
+    condition(hearts() === 1)
+    // "Your dance was terrible," Ann said to Diana.
+    observe(speaker(hearts()), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

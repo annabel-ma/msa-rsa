@@ -1,0 +1,100 @@
+/* ERROR:
+TypeError: _result15 is not a function
+    at /tmp/tmpr6jhynl_.wppl:119
+
+118|   return {
+119|     query1: Infer({method: 'enumerate', model: function() { var g = goals(); factor(goals_score(g, 'honest')); return g; }})('goal') == 'honest',
+     ------------^
+120|     query2: Infer({method: 'enumerate', model: function() { var g = goals(); factor(goals_score(g, 'nice')); return g; }})('goal') == 'nice',
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: how well each word matches a given heart rating (0-1 scale)
+var literalMeanings = {
+  terrible: function(h) { return literal_meaning({word: 'terrible', hearts: h}) },
+  bad:      function(h) { return literal_meaning({word: 'bad', hearts: h}) },
+  okay:     function(h) { return literal_meaning({word: 'okay', hearts: h}) },
+  good:     function(h) { return literal_meaning({word: 'good', hearts: h}) },
+  amazing:  function(h) { return literal_meaning({word: 'amazing', hearts: h}) }
+}
+
+// The words Bill could say, in order of increasing praise
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Map each word to its position on the praise scale (0 = most negative, 4 = most positive)
+var word_pos = {terrible: 0, bad: 1, okay: 2, good: 3, amazing: 4}
+
+// Bill's actual feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best)
+var hearts = mem(function(person) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Bill's dominant goal when speaking: honest, nice, or mean
+var goals = function() {
+  return uniformDraw(['honest', 'nice', 'mean'])
+}
+
+// Whether a given goal matches the target goal (used for scoring queries)
+var goals_score = function(goal, target) {
+  return goal === target ? 1 : 0
+}
+
+// Compute the utility of saying a given utterance for a speaker with hearts h and goal g.
+var utterance_utility = function(utterance, h, goal) {
+  // How accurately the word reflects Bill's true feeling (drives the honesty goal)
+  var accuracy = literalMeanings[utterance](h)
+
+  // How positive the word is relative to Bill's true feeling (drives the niceness goal)
+  var positivity = Math.max(0, word_pos[utterance] - (h - 1)) / 4
+
+  // How negative the word is relative to Bill's true feeling (drives the meanness goal)
+  var negativity = Math.max(0, (h - 1) - word_pos[utterance]) / 4
+
+  // Weighted combination depending on goal
+  if (goal === 'honest') {
+    return accuracy * 2 + positivity * 0.5 + negativity * 0.5
+  } else if (goal === 'nice') {
+    return accuracy * 0.5 + positivity * 2 + negativity * 0.5
+  } else {
+    // mean
+    return accuracy * 0.5 + positivity * 0.5 + negativity * 2
+  }
+}
+
+// Pragmatic speaker model: Bill chooses a word based on his true feeling and his goals.
+var speaker_said = cache(function(speaker, listener) {
+  return Infer({method: 'enumerate', model: function() {
+    var h = hearts(speaker)
+    var goal = goals()
+    var utterance = uniformDraw(utterances)
+
+    var u = utterance_utility(utterance, h, goal)
+    factor(_.isNaN(u) || !_.isFinite(u) ? 0 : u)
+
+    return utterance
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Bill actually felt that Tom's painting deserved 5 out of 5 hearts.
+  condition(hearts('bill') == 5)
+  // "Your painting was good," Bill said to Tom.
+  observe(speaker_said('bill', 'tom'), "good")
+
+  // QUERIES
+  // Query 1: Based on what Bill said, how likely do you think it is that Bill's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Bill said, how likely do you think it is that Bill's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Bill said, how likely do you think it is that Bill's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: Infer({method: 'enumerate', model: function() { var g = goals(); factor(goals_score(g, 'honest')); return g; }})('goal') == 'honest',
+    query2: Infer({method: 'enumerate', model: function() { var g = goals(); factor(goals_score(g, 'nice')); return g; }})('goal') == 'nice',
+    query3: Infer({method: 'enumerate', model: function() { var g = goals(); factor(goals_score(g, 'mean')); return g; }})('goal') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

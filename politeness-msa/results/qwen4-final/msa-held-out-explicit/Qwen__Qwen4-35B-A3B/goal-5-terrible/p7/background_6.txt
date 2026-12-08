@@ -1,0 +1,176 @@
+# score: 4.0
+<START_SCRATCHPAD>
+Kevin drew a painting and asked Jake for feedback. Jake saw the painting and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). When Jake responds verbally, he must choose among five possible utterances: "terrible", "bad", "okay", "good", or "amazing". 
+
+Jake's choice of words is influenced by three competing goals that vary in strength from person to person and situation to situation: being honest (telling Kevin how good the painting really was), being nice (choosing words that make Kevin feel good), and being mean (choosing words that make Kevin feel bad). The relative weight of each goal determines how much Jake deviates from his true feeling when choosing what to say.
+
+The literal meaning of each word corresponds to a number of hearts — "terrible" maps to roughly 1 heart, "bad" to about 2, "okay" to about 3, "good" to about 4, and "amazing" to about 5. Jake's actual speech is determined by sampling among the five words with probabilities that reflect a combination of how well each word matches his true feeling (honesty), how positive the word is (niceness), and how negative the word is (meanness), weighted by the respective goal strengths.
+
+Given that Jake actually felt 5 hearts and said "terrible," we want to infer which goal(s) were most likely driving Jake's unusual statement. A saying "terrible" about something that deserved 5 hearts is very inconsistent with honesty and niceness but consistent with meanness, so the posterior over goals should shift strongly toward meanness.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- jakes_hearts
+- honesty_weight
+- niceness_weight
+- meanness_weight
+- word_to_hearts
+- word_valence
+- speech_probability
+- jakes_speech
+  - depends on: jakes_hearts, honesty_weight, niceness_weight, meanness_weight, word_to_hearts, word_valence
+</END_CONCEPT_TRACE>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// Helper: map each word to its canonical heart value
+var word_to_hearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var hearts = [1, 2, 3, 4, 5];
+    return hearts[words.indexOf(word)];
+};
+
+// Helper: valence of each word (how positive/negative it is, from -1 to 1)
+var word_valence = function(word) {
+    var h = word_to_hearts(word);
+    return (h - 3) / 2; // maps 1->-1, 2->-0.5, 3->0, 4->0.5, 5->1
+};
+
+// Jake's speech model: given his true hearts and his goal weights, compute probability of each word
+var speech_probability = function(hearts, honesty_w, niceness_w, meanness_w) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    
+    // Log-probability components for each word
+    var log_probs = map(function(word) {
+        var w_h = word_to_hearts(word);
+        var v = word_valence(word);
+        
+        // Honesty: word matches true feeling (higher when close)
+        var honesty_score = -Math.abs(w_h - hearts);
+        
+        // Niceness: prefer positive words (high valence)
+        var niceness_score = v * 2;
+        
+        // Meanness: prefer negative words (low valence)
+        var meanness_score = -v * 2;
+        
+        // Combine weighted scores
+        return honesty_w * honesty_score + 
+               niceness_w * niceness_score + 
+               meanness_w * meanness_score;
+    }, words);
+    
+    // Softmax to get probabilities
+    var max_lp = max(function(x){return x}, log_probs);
+    var exp_scores = map(function(lp) { return Math.exp(lp - max_lp); }, log_probs);
+    var total = sum(exp_scores);
+    var probs = map(function(e) { return e / total; }, exp_scores);
+    
+    return categorical(probs, words);
+};
+
+var model = function() {
+    // Jake's true feeling (conditioned externally)
+    var jakes_hearts = mem(function() {
+        return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5]);
+    });
+    
+    // Goal weights drawn from Dirichlet-like distribution
+    var honesty_weight = mem(function() {
+        return Beta(2, 2).sample();
+    });
+    var niceness_weight = mem(function() {
+        return Beta(2, 2).sample();
+    });
+    var meanness_weight = mem(function() {
+        return Beta(2, 2).sample();
+    });
+    
+    // Normalize weights
+    var total_w = honesty_weight + niceness_weight + meanness_weight;
+    var h_norm = honesty_weight / total_w;
+    var n_norm = niceness_weight / total_w;
+    var m_norm = meanness_weight / total_w;
+    
+    // Scale up for sharper softmax behavior
+    var scale = 5;
+    
+    // Generate Jake's speech
+    var jakes_speech = mem(function() {
+        return Infer({method: 'enumerate', model: function() {
+            return factor(speech_probability(jakes_hearts(), h_norm * scale, n_norm * scale, m_norm * scale).score('terrible'), 
+                          speech_probability(jakes_hearts(), h_norm * scale, n_norm * scale, m_norm * scale));
+        }});
+    });
+    
+    return {jakes_hearts: jakes_hearts(), jakes_speech: jakes_speech()};
+};
+
+// Actually let me restructure this more cleanly
+
+var model = function() {
+    var jakes_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+    
+    // Goal weights as unnormalized importance
+    var raw_honesty = mem(function() { return Gamma(2, 1).sample(); });
+    var raw_niceness = mem(function() { return Gamma(2, 1).sample(); });
+    var raw_meanness = mem(function() { return Gamma(2, 1).sample(); });
+    
+    var total_raw = raw_honesty + raw_niceness + raw_meanness;
+    var h_frac = raw_honesty / total_raw;
+    var n_frac = raw_niceness / total_raw;
+    var m_frac = raw_meanness / total_raw;
+    
+    var scale = 5;
+    var hearts = jakes_hearts();
+    
+    // Compute speech distribution
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var log_probs = map(function(word) {
+        var w_h = word_to_hearts(word);
+        var v = word_valence(word);
+        var honesty_score = -Math.abs(w_h - hearts);
+        var niceness_score = v * 2;
+        var meanness_score = -v * 2;
+        return h_frac * scale * honesty_score + 
+               n_frac * scale * niceness_score + 
+               m_frac * scale * meanness_score;
+    }, words);
+    
+    var max_lp = max(function(x){return x}, log_probs);
+    var exp_scores = map(function(lp) { return Math.exp(lp - max_lp); }, log_probs);
+    var total_exp = sum(exp_scores);
+    var probs = map(function(e) { return e / total_exp; }, exp_scores);
+    
+    var jakes_speech = mem(function() {
+        return categorical(probs, words);
+    });
+    
+    return {
+        jakes_hearts: hearts,
+        jakes_speech: jakes_speech(),
+        h_frac: h_frac,
+        n_frac: n_frac,
+        m_frac: m_frac
+    };
+};
+
+// CONDITIONS
+// Jake actually felt that Kevin's painting deserved 5 out of 5 hearts.
+condition(model().jakes_hearts == 5);
+
+// "Your painting was terrible," Jake said to Kevin.
+observe(model().jakes_speech, 'terrible');
+
+// QUERIES
+// Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest?
+model().h_frac
+
+// Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice?
+model().n_frac
+
+// Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean?
+model().m_frac
+</START_LANGUAGE_TO_WEBPPL_CODE>
+<END_SCRATCHPAD>

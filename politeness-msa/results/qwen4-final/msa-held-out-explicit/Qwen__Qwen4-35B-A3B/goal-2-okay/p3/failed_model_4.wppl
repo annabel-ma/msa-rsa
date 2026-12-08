@@ -1,0 +1,107 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp4d8admg6.wppl:96
+
+95|   var normalized_probs = map(function(p) { return p / prob_total }, probs)
+96|   return categorical({vs: utterances, ps: normalized_probs})
+    ---------^
+97| }
+*/
+<START_WEBPPL_MODEL>
+// Mika's true feeling about Hailey's app: 1 heart (worst) to 5 hearts (best).
+var mika_hearts = function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// The five possible utterances and the typical hearts value each one conveys.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_hearts = {
+  terrible: 1,
+  bad: 2,
+  okay: 3,
+  good: 4,
+  amazing: 5
+}
+
+// Each goal has a weight; how much honesty, niceness, and meanness matter to Mika here.
+var goal_weights = function() {
+  var w0 = gamma({shape: 2, scale: 1})
+  var w1 = gamma({shape: 2, scale: 1})
+  var w2 = gamma({shape: 2, scale: 1})
+  return {honest: w0, nice: w1, mean: w2}
+}
+
+// Which of the three goals carries the most weight.
+var dominant_goal = function(weights) {
+  return argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+}
+
+// The effective hearts value Mika aims for when choosing words.
+// Honesty centers on the true rating; niceness shifts upward; meanness shifts downward.
+// Shift magnitude is proportional to how much the dominant goal exceeds the average weight.
+var effective_hearts = function(true_hearts, weights) {
+  var dom = dominant_goal(weights)
+  var avg_weight = mean(map(function(g) { return weights[g] }, ['honest', 'nice', 'mean']))
+  var shift_magnitude = Math.max(weights[dom] - avg_weight, 0)
+  var direction = dom === 'nice' ? 1 : dom === 'mean' ? -1 : 0
+  return true_hearts + direction * shift_magnitude
+}
+
+// Probability of each utterance given the effective hearts target.
+// Uses literal_meaning to measure how well each word describes the effective feeling.
+var utterance_distribution = function(eff_hearts) {
+  // Clamp eff_hearts to [1, 5] so literal_meaning always gets a valid input
+  var clamped = Math.min(Math.max(eff_hearts, 1), 5)
+  var raw_scores = map(function(u) {
+    var lm = literal_meaning({word: u, hearts: clamped})
+    // Use a power to sharpen the distribution, plus a small floor to avoid zero probabilities
+    return Math.pow(lm, 3) + 0.01
+  }, utterances)
+  var total = sum(raw_scores)
+  // Ensure all probabilities are strictly positive and sum to 1
+  var probs = map(function(s) { return Math.max(s / total, 1e-6) }, raw_scores)
+  // Re-normalize after clamping
+  var prob_total = sum(probs)
+  var normalized_probs = map(function(p) { return p / prob_total }, probs)
+  return categorical({vs: utterances, ps: normalized_probs})
+}
+
+var model = function() {
+  // Draw Mika's true feeling and goal weights inside the model
+  var true_hearts = mika_hearts('hailey')
+  var weights = goal_weights()
+
+  // Compute effective hearts based on true feeling and dominant goal
+  var eff = effective_hearts(true_hearts, weights)
+
+  // Get the utterance distribution and observe what Mika said
+  var dist = utterance_distribution(eff)
+
+  // CONDITIONS
+  // Mika actually felt that Hailey's app deserved 2 out of 5 hearts.
+  condition(true_hearts == 2)
+  // "Your app was okay," Mika said to Hailey.
+  observe(dist, 'okay')
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: dominant_goal(weights) == 'honest',
+    query2: dominant_goal(weights) == 'nice',
+    query3: dominant_goal(weights) == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

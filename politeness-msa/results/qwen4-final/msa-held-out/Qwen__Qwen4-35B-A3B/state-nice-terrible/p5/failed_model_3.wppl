@@ -1,0 +1,186 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 114: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3863,
+  lineNumber: 114,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Chris's true feeling about Sean's poem, and what they said
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Poem quality on a 1-5 heart scale (latent, uniform prior)
+var poem_quality = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Chris's true feeling about the poem depends on the poem's quality.
+// Better poems lead to more hearts; we add some noise around the quality.
+var chris_felt_about_poem = mem(function({person, about}) {
+  var quality = poem_quality()
+  // True feeling is the poem quality plus some noise (Gaussian, rounded to nearest heart)
+  var raw_feeling = gaussian(quality, 0.7)
+  // Clamp to 1-5 range
+  return Math.min(Math.max(Math.round(raw_feeling), 1), 5)
+})
+
+// Whether Chris wants to be nice (binary, roughly equal prior)
+var wanted_to_be_nice = mem(function(person) {
+  return flip(0.5)
+})
+
+// Helper: compute normalized probability distribution over words given a feeling and niceness
+var word_probs_given = function(feeling, nice) {
+  var base_probs = map(function(word) {
+    return literal_meaning({word: word, hearts: feeling})
+  }, words)
+
+  // If Chris wants to be nice, shift probabilities toward more positive words
+  var shifted_probs = mapIndexed(function(i, p) {
+    // i=0 is terrible, i=4 is amazing
+    var shift = nice ? (i - 2) * 0.5 : 0
+    return p * Math.exp(shift)
+  }, base_probs)
+
+  // Normalize to get valid probabilities
+  var total = sum(shifted_probs)
+  return map(function(p) { return p / total }, shifted_probs)
+}
+
+// Chris's utterance choice given their true feeling and niceness motivation.
+// Returns a distribution over words.
+var chris_said = mem(function({speaker, about}) {
+  var feeling = chris_felt_about_poem({person: speaker, about: about})
+  var nice = wanted_to_be_nice(speaker)
+  var probs = word_probs_given(feeling, nice)
+  return categorical({vs: words, ps: probs})
+})
+
+var model = function() {
+  // Trigger latent variables
+  var quality = poem_quality()
+  var feeling = chris_felt_about_poem({person: 'chris', about: 'poem'})
+  var nice = wanted_to_be_nice('chris')
+
+  // CONDITIONS
+  // Chris wanted to be nice.
+  condition(wanted_to_be_nice('chris'))
+  // "Your poem was terrible," Chris said to Sean.
+  observe(chris_said({speaker: 'chris', about: 'poem'}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's poem?
+  return {
+    query1: chris_felt_about_poem({person: 'chris', about: 'poem'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — the error `dist.score is not a function` suggests that `observe` is receiving something that isn't a proper distribution. The issue might be that `mem` wrapping causes problems with `observe`. Let me reconsider.
+
+The problem is likely that `chris_said` uses `mem`, and when `observe` calls it, the `categorical` inside might not be returning a proper distribution object in certain inference contexts. Actually, looking more carefully, the real issue could be that `literal_meaning` returns values that cause all probabilities to be zero or NaN after normalization, making the distribution invalid.
+
+But actually, re-reading the error more carefully — `dist.score is not a function` — this typically happens when `observe` receives a non-distribution value. The `mem` wrapper should still work fine for returning distributions though...
+
+Let me look at this differently. The issue might be that `categorical` with `ps` containing zeros or very small numbers could fail. Or perhaps the issue is simpler — let me check if `observe` works correctly with `mem`-wrapped functions that return distributions.
+
+Actually, I think the real fix needed is to ensure the distribution returned by `chris_said` is always valid. Let me also consider that `literal_meaning` might return 0 for some words, and after shifting, we might get numerical issues. Let me add safeguards and also make sure the structure works properly with `observe`:
+
+<START_WEBPPL_MODEL>
+// Model: Chris's true feeling about Sean's poem, and what they said
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Poem quality on a 1-5 heart scale (latent, uniform prior)
+var poem_quality = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Chris's true feeling about the poem depends on the poem's quality.
+// Better poems lead to more hearts; we add some noise around the quality.
+var chris_felt_about_poem = mem(function({person, about}) {
+  var quality = poem_quality()
+  // True feeling is the poem quality plus some noise (Gaussian, rounded to nearest heart)
+  var raw_feeling = gaussian(quality, 0.7)
+  // Clamp to 1-5 range
+  return Math.min(Math.max(Math.round(raw_feeling), 1), 5)
+})
+
+// Whether Chris wants to be nice (binary, roughly equal prior)
+var wanted_to_be_nice = mem(function(person) {
+  return flip(0.5)
+})
+
+// Helper: compute normalized probability distribution over words given a feeling and niceness
+var word_probs_given = function(feeling, nice) {
+  var base_probs = map(function(word) {
+    return literal_meaning({word: word, hearts: feeling})
+  }, words)
+
+  // If Chris wants to be nice, shift probabilities toward more positive words
+  var shifted_probs = mapIndexed(function(i, p) {
+    // i=0 is terrible, i=4 is amazing
+    var shift = nice ? (i - 2) * 0.5 : 0
+    return p * Math.exp(shift)
+  }, base_probs)
+
+  // Normalize to get valid probabilities, ensuring no zeros
+  var total = sum(shifted_probs)
+  var normalized = map(function(p) { return Math.max(p / total, 1e-10) }, shifted_probs)
+  var norm_total = sum(normalized)
+  return map(function(p) { return p / norm_total }, normalized)
+}
+
+// Chris's utterance choice given their true feeling and niceness motivation.
+// Returns a distribution over words.
+var chris_said = function({speaker, about}) {
+  var feeling = chris_felt_about_poem({person: speaker, about: about})
+  var nice = wanted_to_be_nice(speaker)
+  var probs = word_probs_given(feeling, nice)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Trigger latent variables
+  var quality = poem_quality()
+  var feeling = chris_felt_about_poem({person: 'chris', about: 'poem'})
+  var nice = wanted_to_be_nice('chris')
+
+  // CONDITIONS
+  // Chris wanted to be nice.
+  condition(wanted_to_be_nice('chris'))
+  // "Your poem was terrible," Chris said to Sean.
+  observe(chris_said({speaker: 'chris', about: 'poem'}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's poem?
+  return {
+    query1: chris_felt_about_poem({person: 'chris', about: 'poem'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

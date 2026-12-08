@@ -1,0 +1,123 @@
+# score: 8.0
+<START_SCRATCHPAD>
+
+In this scenario, Greg designed a mobile app and asked Colin for feedback after Colin had looked at the app. We need to model how Colin actually felt about the app, what goals influenced Colin's choice of words, and why Colin said "amazing" despite potentially wanting to be mean.
+
+Colin's true feeling about the app is represented on a scale from 1 heart (worst) to 5 hearts (best). Before hearing anything about the app, Colin's rating follows some prior distribution over these five levels — perhaps reflecting that most apps are mediocre, so middle values like 2 or 3 hearts are more common than extreme values.
+
+Colin has several communicative goals that vary in strength: being honest (wanting to accurately convey his true feelings), being nice (wanting Greg to feel good about his work), and being mean (wanting Greg to feel bad about his work). Each of these goal strengths is drawn independently from its own distribution. The condition tells us that Colin wanted to be mean, meaning his meanness goal is high relative to typical.
+
+Given Colin's true feeling (in hearts) and his three goal strengths, Colin chooses an utterance from the set {terrible, bad, okay, good, amazing}. His choice is modeled as a pragmatic decision: each candidate word has a utility that reflects how well it serves each of his goals. Being honest means choosing a word whose natural association with a feeling level matches his actual hearts rating — we can use a function like literal_meaning that maps a word and a hearts value to how well that word describes that feeling (between 0 and 1). Being nice means preferring words that would make Greg feel better than his true rating suggests (i.e., words associated with higher hearts than reality). Being mean means preferring words that would make Greg feel worse than his true rating suggests (i.e., words associated with lower hearts than reality). Colin selects the word that maximizes a weighted combination of these goal utilities, where the weights are his respective goal strengths.
+
+The key inference here is reverse-engineering Colin's true feeling from the observation that he said "amazing" while wanting to be mean. If Colin truly liked the app (high hearts), saying "amazing" could be honest regardless of his other goals. But if Colin wanted to be mean and still said "amazing," this is surprising under a straightforward meanness interpretation — it might suggest Colin actually loved the app so much that even his mean streak couldn't pull him down to a negative word, or that his honesty/niceness goals overwhelmed his meanness. The model must jointly infer Colin's hearts and goal strengths given the observed utterance and the condition on meanness.
+
+<START_CONCEPT_TRACE>
+- colin_hearts_prior
+  - A prior distribution over 1–5 hearts representing Colin's baseline feeling about the app before any information.
+
+- colin_hearts
+  - depends on: colin_hearts_prior
+
+- honesty_goal
+  - A continuous value representing how much Colin cares about being truthful.
+
+- niceness_goal
+  - A continuous value representing how much Colin cares about making Greg feel good.
+
+- meanness_goal
+  - A continuous value representing how much Colin cares about making Greg feel bad.
+
+- wanted_to_be_mean
+  - depends on: meanness_goal
+  - A predicate that checks whether Colin's meanness goal exceeds a threshold (e.g., above the median of its prior).
+
+- word_utility_honesty
+  - depends on: colin_hearts
+  - For a given candidate word, returns how well it honestly represents Colin's true feeling using literal_meaning.
+
+- word_utility_niceness
+  - depends on: colin_hearts
+  - For a given candidate word, returns how much saying it would make Greg feel better than Colin's true rating (prefer words implying higher hearts than reality).
+
+- word_utility_meanness
+  - depends on: colin_hearts
+  - For a given candidate word, returns how much saying it would make Greg feel worse than Colin's true rating (prefer words implying lower hearts than reality).
+
+- speaker_said
+  - depends on: colin_hearts, honesty_goal, niceness_goal, meanness_goal, word_utility_honesty, word_utility_niceness, word_utility_meanness
+  - A distribution over utterances {terrible, bad, okay, good, amazing}, where each word's probability is determined by a softmax over the weighted sum of goal utilities. Returns the distribution; observe() conditions on the actual utterance.
+</START_CONCEPT_TRACE>
+
+Wait — I need to re-examine the concept trace against the code. The code uses `speaker_said({person: 'colin', hearts: colin_hearts})` and `wanted_to_be_mean('colin')`. Let me also reconsider the structure more carefully.
+
+Let me also reconsider: the `wanted_to_be_mean` condition is checked via `condition(wanted_to_be_mean('colin'))`, which means it should be a function that takes a person name and returns a boolean. And `speaker_said` takes `{person, hearts}` and returns a distribution over words. Let me refine.
+
+Actually, looking more carefully at the code and the scratchpad examples, let me also reconsider whether `wanted_to_be_mean` should be defined in terms of the meanness goal directly or as a separate concept. The condition says "Colin wanted to be mean" — this is a binary condition. It could be that the meanness goal is simply drawn as a boolean, or it could be that there's a continuous goal strength and the condition checks a threshold. Given the background description says "How much each of these goals matters differs from person to person," a continuous representation seems right, but the condition is binary. Let me think about this...
+
+The simplest approach: have three goal strengths drawn from distributions, and `wanted_to_be_mean` checks if the meanness goal is above some threshold. Alternatively, since the condition explicitly states "Colin wanted to be mean," we could just condition on the meanness goal being high. Let me go with a continuous approach where `wanted_to_be_mean` is a predicate.
+
+Let me also reconsider the word utilities more carefully. The `literal_meaning` function takes `{word, hearts}` and returns how well the word describes a feeling of that many hearts. So for honesty, we want the word whose literal meaning best matches Colin's actual hearts. For niceness, we want words that imply a higher hearts value than Colin's actual feeling (making Greg feel better). For meanness, we want words that imply a lower hearts value (making Greg feel worse).
+
+But wait — if Colin wants to be mean AND says "amazing," that's interesting. "Amazing" is the most positive word. If Colin is mean, he'd want to say something negative. Saying "amazing" while being mean is counterintuitive unless his true feeling is so high that even the meanness pull isn't enough, or his other goals dominate. This is exactly the kind of reasoning the model should capture.
+
+Let me finalize my description and concept trace:
+
+<START_SCRATCHPAD>
+
+In this scenario, Greg designed a mobile app and asked Colin for feedback after Colin had looked at the app. We need to model how Colin actually felt about the app, what goals influenced Colin's choice of words, and why Colin said "amazing" despite potentially wanting to be mean.
+
+Colin's true feeling about the app is represented on a scale from 1 heart (worst) to 5 hearts (best). Before hearing anything about the app, Colin's rating follows a uniform prior over these five levels, since we have no information about the app's quality or Colin's tendencies.
+
+Colin has three communicative goals, each represented as a continuous strength drawn independently from a standard uniform distribution [0, 1]:
+- Honesty: how much Colin wants to accurately convey his true feelings.
+- Niceness: how much Colin wants Greg to feel good about his work.
+- Meanness: how much Colin wants Greg to feel bad about his work.
+
+The condition "Colin wanted to be mean" is expressed as a predicate that checks whether Colin's meanness goal strength exceeds 0.5 (i.e., it is above the median of its prior). This captures the idea that Colin's desire to be mean was notably strong.
+
+Given Colin's true feeling (in hearts) and his three goal strengths, Colin chooses an utterance from the set {terrible, bad, okay, good, amazing}. His choice is modeled pragmatically: each candidate word has a utility computed as a weighted combination of three components:
+1. **Honesty utility**: How well the word literally describes Colin's actual feeling, measured by the `literal_meaning` function which maps a word and a hearts value to a score between 0 and 1 indicating how well that word describes that feeling level.
+2. **Niceness utility**: How much saying this word would make Greg feel better than Colin's true rating suggests. This is captured by how high the word's implied hearts level is relative to Colin's actual hearts — words like "amazing" (associated with 5 hearts) would give high niceness utility when Colin's actual feeling is low.
+3. **Meanness utility**: How much saying this word would make Greg feel worse than Colin's true rating suggests. This is the complement — words like "terrible" (associated with 1 heart) would give high meanness utility when Colin's actual feeling is high.
+
+Colin selects the word that maximizes the weighted sum: honesty_strength × honesty_utility + niceness_strength × niceness_utility + meanness_strength × meanness_utility. This selection is modeled as a softmax (or Boltzmann/rational analysis) over all possible words, where the temperature parameter controls how deterministically Colin picks the highest-utility word versus sometimes choosing suboptimal ones.
+
+The key inference is reverse-engineering Colin's true feeling from the observation that he said "amazing" while his meanness goal was high. Under this model, saying "amazing" while being mean is surprising — it suggests either Colin's true feeling was very high (so even a mean person would acknowledge it), or his honesty or niceness goals were strong enough to override his meanness. The joint posterior over Colin's hearts and goal strengths, conditioned on both the observed utterance and the meanness condition, will reveal what Colin likely thought.
+
+<START_CONCEPT_TRACE>
+- colin_hearts_prior
+  - A uniform prior distribution over {1, 2, 3, 4, 5} representing Colin's baseline feeling about the app.
+
+- colin_hearts
+  - depends on: colin_hearts_prior
+
+- honesty_goal
+  - A continuous value in [0, 1] representing how much Colin cares about being truthful, drawn from Uniform(0, 1).
+
+- niceness_goal
+  - A continuous value in [0, 1] representing how much Colin cares about making Greg feel good, drawn from Uniform(0, 1).
+
+- meanness_goal
+  - A continuous value in [0, 1] representing how much Colin cares about making Greg feel bad, drawn from Uniform(0, 1).
+
+- wanted_to_be_mean
+  - depends on: meanness_goal
+  - A predicate that returns true if the person's meanness goal exceeds 0.5.
+
+- word_utility_honesty
+  - depends on: colin_hearts
+  - For a given candidate word, returns literal_meaning({word: w, hearts: colin_hearts}), measuring how well the word honestly represents Colin's true feeling.
+
+- word_utility_niceness
+  - depends on: colin_hearts
+  - For a given candidate word, returns how much the word inflates Greg's perception upward relative to Colin's true hearts (e.g., based on the difference between the word's implied hearts and Colin's actual hearts, clamped to non-negative).
+
+- word_utility_meanness
+  - depends on: colin_hearts
+  - For a given candidate word, returns how much the word deflates Greg's perception downward relative to Colin's true hearts (e.g., based on the difference between Colin's actual hearts and the word's implied hearts, clamped to non-negative).
+
+- speaker_said
+  - depends on: colin_hearts, honesty_goal, niceness_goal, meanness_goal, word_utility_honesty, word_utility_niceness, word_utility_meanness
+  - A distribution over utterances {terrible, bad, okay, good, amazing}, where each word's log-probability is proportional to the weighted sum of goal utilities (honesty_strength × honesty_utility + niceness_strength × niceness_utility + meanness_strength × meanness_utility), passed through a softmax.
+</START_CONCEPT_TRACE>
+<END_SCRATCHPAD>

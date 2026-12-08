@@ -1,0 +1,104 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 106: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4403,
+  lineNumber: 106,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // Steven's actual feeling about the solo, on a scale of 1 heart (worst) to 5 hearts (best).
+    // Prior centered around 3 (average), reflecting that most performances are middling.
+    var felt_hearts = mem(function({person, topic}) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // Goal weights for honesty, niceness, and meanness. Each is drawn independently
+    // from a Beta distribution, capturing person-to-person and situation-to-situation variation.
+    var goal_weights = mem(function({person, listener, topic}) {
+        return {
+            honesty: beta(3, 2),   // mean ~0.6, tends to be moderate-to-high
+            niceness: beta(2, 3),  // mean ~0.4, tends to be moderate-to-low
+            meanness: beta(1, 5)   // mean ~0.17, usually low but sometimes present
+        }
+    })
+
+    // Utility of saying a given word, combining three goals:
+    // - Honesty: how accurately the word describes the true feeling (via literal_meaning)
+    // - Niceness: how positively the word makes the listener feel (inverted literal meaning)
+    // - Meanness: how negatively the word makes the listener feel (direct literal meaning)
+    var utterance_utility = function({word, hearts, weights}) {
+        var honest_score = literal_meaning({word: word, hearts: hearts})
+        var nice_score = 1 - honest_score
+        var mean_score = honest_score
+        return weights.honesty * honest_score +
+               weights.niceness * nice_score +
+               weights.meanness * mean_score
+    }
+
+    // Steven's utterance choice: softmax over utilities with temperature parameter.
+    // Lower temperature means more deterministic (closer to optimal); higher allows noise.
+    var said = function({speaker, listener, topic}) {
+        var hearts = felt_hearts({person: speaker, topic: topic})
+        var weights = goal_weights({person: speaker, listener: listener, topic: topic})
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var utilities = map(function(word) {
+            return utterance_utility({word: word, hearts: hearts, weights: weights})
+        }, words)
+        var temperature = 0.3
+        return softmax(utilities, temperature)(categorical({vs: words}))
+    }
+
+    // Whether a person wanted to be honest: operationalized as their honesty weight
+    // being the highest among all three goals.
+    var wanted_to_be_honest = function(person) {
+        var weights = goal_weights({person: person, listener: 'zack', topic: 'solo'})
+        return weights.honesty >= weights.niceness && weights.honesty >= weights.meanness
+    }
+
+    // CONDITIONS
+    // Steven wanted to be honest.
+    condition(wanted_to_be_honest('steven'))
+    // "Your solo was terrible," Steven said to Zack.
+    observe(said({speaker: 'steven', listener: 'zack', topic: 'solo'}), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's solo?
+    return {
+        query1: felt_hearts({person: 'steven', topic: 'solo'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+
+**Key modeling decisions:**
+
+1. **Felt hearts prior**: Centered at 3 hearts (most performances are average), with tails at 1/5 and 2/4.
+
+2. **Goal weights**: Three independent Beta distributions — honesty has a moderately high mean (~0.6), niceness moderate (~0.4), and meanness low (~0.17). This captures natural variation across people and situations.
+
+3. **Utility function**: Combines three goals linearly. The `literal_meaning` function provides the honesty component (how well the word matches the true feeling). Niceness rewards saying something more positive than the truth (`1 - honest_score`), while meanness rewards saying something more negative (`honest_score`).
+
+4. **Softmax with temperature 0.3**: Allows some noise in utterance selection while keeping the model largely rational.
+
+5. **Conditioning on honesty**: `wanted_to_be_honest` checks that the honesty weight dominates. Combined with observing "terrible," this strongly constrains the posterior toward low heart values (1-2 hearts), since an honest person saying "terrible" likely genuinely felt the performance was very bad.
+<END_WEBPPL_MODEL>

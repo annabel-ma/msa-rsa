@@ -1,0 +1,121 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Possible utterances Grace could use
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Hearts values corresponding to each utterance word on a 1-5 scale
+  var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // How well each word describes a feeling of a given hearts level (returns value between 0 and 1)
+  var wordFit = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // How much each goal favors saying a particular word given the true feeling.
+  // Honest: says what she truly feels (high fit = good).
+  // Nice: exaggerates positively (prefers positive words regardless of truth).
+  // Mean: understates negatively (prefers negative words regardless of truth).
+  var goalFavorability = function(goal, word, hearts) {
+    if (goal === 'honest') {
+      return wordFit(word, hearts)
+    } else if (goal === 'nice') {
+      return Math.max(0, (utterance_hearts[word] - hearts) / 4)
+    } else { // mean
+      return Math.max(0, (hearts - utterance_hearts[word]) / 4)
+    }
+  }
+
+  // Grace's actual felt evaluation of the solo (1 heart = worst, 5 hearts = best)
+  var grace_hearts = mem(function() {
+    categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+  })
+
+  // Grace's dominant goal for this situation: honest, nice, or mean.
+  var grace_goal = mem(function() {
+    categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Probability distribution over what Grace would say, given her feeling and dominant goal.
+  // Each word's probability is proportional to how much the goal favors it.
+  var utterance_distribution = function() {
+    var hearts = grace_hearts()
+    var goal = grace_goal()
+    var raw_probs = map(function(word) {
+      var fav = goalFavorability(goal, word, hearts)
+      // Add a small floor so no word has exactly zero probability
+      return fav + 0.01
+    }, utterances)
+    var total = sum(raw_probs)
+    return map(function(p) { return p / total }, raw_probs)
+  }
+
+  // CONDITIONS
+  // Grace actually felt that Heather's solo deserved 2 out of 5 hearts.
+  condition(grace_hearts() == 2)
+  // "Your solo was good," Grace said to Heather.
+  observe(Infer({model: function() {
+    var probs = utterance_distribution()
+    var utt = categorical({vs: utterances, ps: probs})
+    return utt
+  }}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: grace_goal() == "honest",
+    query2: grace_goal() == "nice",
+    query3: grace_goal() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,83 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp9r5d72il.wppl:90
+
+89|   // "Your cake was okay," Steven said to Zack.
+90|   observe(categorical({vs: words, ps: speaker_said_dist('steven')}), "okay")
+    --^
+91|
+*/
+<START_WEBPPL_MODEL>
+// Words Steven could use to describe the cake
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Steven's true feeling about the cake on a 1-5 heart scale (1=worst, 5=best)
+var stevens_hearts = mem(function(person) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Steven's communicative goal when responding: honest, nice, or mean
+var stevens_goal = mem(function(person) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+})
+
+// How well each word matches a given hearts level (from human judgments)
+var word_match_scores = function(hearts) {
+  return map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words)
+}
+
+// Given a goal and true hearts, compute probability distribution over words Steven might say
+var speaker_said_dist = function(person) {
+  var hearts = stevens_hearts(person)
+  var goal = stevens_goal(person)
+  // Nice speakers shift their assessment upward; mean speakers shift downward
+  var effective_hearts = goal === 'nice' ? Math.min(hearts + 1, 5) :
+                         goal === 'mean' ? Math.max(hearts - 1, 1) :
+                                           hearts
+  var scores = word_match_scores(effective_hearts)
+  var total = sum(scores)
+  var probs = map(function(s) { return s / total }, scores)
+  return probs
+}
+
+// Draw the word Steven actually says based on his goal and true feelings
+var speaker_said = function(person) {
+  var probs = speaker_said_dist(person)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Draw Steven's true feeling and goal
+  var hearts = stevens_hearts('steven')
+  var goal = stevens_goal('steven')
+
+  // CONDITIONS
+  // Steven actually felt that Zack's cake deserved 4 out of 5 hearts.
+  condition(stevens_hearts('steven') == 4)
+  // "Your cake was okay," Steven said to Zack.
+  observe(categorical({vs: words, ps: speaker_said_dist('steven')}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: stevens_goal('steven') == "honest",
+    query2: stevens_goal('steven') == "nice",
+    query3: stevens_goal('steven') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

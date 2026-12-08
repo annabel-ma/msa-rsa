@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmphlo3sfcp.wppl:101
+
+100|   // "Your monologue was okay," Albert said to Frank.
+101|   observe(albert_said('albert'), 'okay')
+     --^
+102|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map from hearts (1-5) to utterances with goal-dependent bias
+var utterance_distribution = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Get literal meaning of each word for the given hearts level
+  var meanings = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words)
+
+  // Goal-dependent bias toward positive or negative words
+  // Positive words are indices 3,4 ('good','amazing'); negative words are indices 0,1 ('terrible','bad')
+  var biases = mapIndexed(function(i, w) {
+    if (goal === 'nice') {
+      // Nice speakers prefer positive words
+      return i >= 3 ? 2.0 : (i === 2 ? 1.0 : 0.3)
+    } else if (goal === 'mean') {
+      // Mean speakers prefer negative words
+      return i <= 1 ? 2.0 : (i === 2 ? 1.0 : 0.3)
+    } else {
+      // Honest speakers have no extra bias
+      return 1.0
+    }
+  }, words)
+
+  // Combine literal meaning with goal bias
+  var scores = mapIndexed(function(i, m) {
+    return Math.max(m * biases[i], 0.001)
+  }, meanings)
+
+  // Normalize to probabilities
+  var total = sum(scores)
+  var probs = map(function(s) { return s / total }, scores)
+
+  // Return the distribution itself (not a sample from it)
+  return categorical({vs: words, ps: probs})
+}
+
+// Albert's true feeling about the monologue on a scale from 1 heart (worst) to 5 hearts (best)
+var albert_hearts = mem(function(person) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Albert's communicative goal
+var albert_goal = mem(function(person) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// What Albert says depends on his true hearts and his goal
+var albert_said = function(person) {
+  var hearts = albert_hearts(person)
+  var goal = albert_goal(person)
+  return utterance_distribution(hearts, goal)
+}
+
+var model = function() {
+
+  // CONDITIONS
+  // Albert actually felt that Frank's monologue deserved 5 out of 5 hearts.
+  condition(albert_hearts('albert') == 5)
+
+  // "Your monologue was okay," Albert said to Frank.
+  observe(albert_said('albert'), 'okay')
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Albert said, how likely do you think it is that Albert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: albert_goal('albert') == 'honest',
+    query2: albert_goal('albert') == 'nice',
+    query3: albert_goal('albert') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

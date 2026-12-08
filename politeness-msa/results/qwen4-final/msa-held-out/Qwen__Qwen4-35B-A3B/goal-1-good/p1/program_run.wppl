@@ -1,0 +1,123 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: the set of possible utterances and their literal meanings
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each word literally describes a given heart level (0-1 scale)
+var literal_word_score = function({word, hearts}) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// How well saying a given word aligns with a speaker's goal, given true hearts.
+// For "honest": alignment is just how literally accurate the word is.
+// For "nice": alignment is how positive-sounding the word is (regardless of truth).
+// For "mean": alignment is how negative-sounding the word is (regardless of truth).
+var goal_alignment_score = function({goal, word, hearts}) {
+  if (goal === 'honest') {
+    // Honest speaker wants accuracy — alignment is the literal meaning match
+    return literal_word_score({word: word, hearts: hearts})
+  } else if (goal === 'nice') {
+    // Nice speaker wants to make Barbara feel good — prefer positive words
+    // Positive words score high regardless of true feeling
+    var positivity = {'terrible': 0.0, 'bad': 0.25, 'okay': 0.5, 'good': 0.85, 'amazing': 1.0}
+    return positivity[word]
+  } else {
+    // Mean speaker wants to hurt Barbara's feelings — prefer negative words
+    var negativity = {'terrible': 1.0, 'bad': 0.75, 'okay': 0.5, 'good': 0.15, 'amazing': 0.0}
+    return negativity[word]
+  }
+}
+
+// The distribution over what Stephanie could say, given her goal and true feeling.
+// Combines literal accuracy and goal alignment with noise via softmax-like scoring.
+var stephanie_said = function({goal, hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words)
+    // Combine literal meaning and goal alignment; honest speakers weight literal more
+    var litScore = literal_word_score({word: word, hearts: hearts})
+    var goalScore = goal_alignment_score({goal: goal, word: word, hearts: hearts})
+    // Weighted combination: for honest, literal matters most; for nice/mean, goal matters most
+    var combined = goal === 'honest' ? (0.7 * litScore + 0.3 * goalScore) :
+                   goal === 'nice'   ? (0.2 * litScore + 0.8 * goalScore) :
+                                       (0.2 * litScore + 0.8 * goalScore)
+    // Add noise floor so no word has zero probability
+    factor(Math.log(combined + 0.05))
+    return word
+  }})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Stephanie's true feeling about the dance on a 1-5 heart scale
+  var hearts = mem(function(who) {
+    return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+  })
+
+  // Stephanie's communicative goal: honest, nice, or mean
+  // Prior: people are somewhat more likely to be nice than mean in social interactions
+  var stephanie_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+  })
+
+  // CONDITIONS
+  // Stephanie actually felt that Barbara's dance deserved 1 out of 5 hearts.
+  condition(hearts('stephanie') == 1)
+  // "Your dance was good," Stephanie said to Barbara.
+  observe(stephanie_said({goal: stephanie_goal(), hearts: hearts('stephanie')}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: stephanie_goal() == "honest",
+    query2: stephanie_goal() == "nice",
+    query3: stephanie_goal() == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

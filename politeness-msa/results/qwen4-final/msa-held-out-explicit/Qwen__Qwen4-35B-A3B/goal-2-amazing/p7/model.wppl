@@ -1,0 +1,89 @@
+<START_WEBPPL_MODEL>
+// Barbara's communicative goals model
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Barbara's actual feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Barbara's goal weights: how much each goal matters to her in this situation.
+    // Each weight is drawn independently from [0, 1]; the dominant goal is the one with the highest weight.
+    var goalWeights = mem(function() {
+        return {
+            honest: uniformDraw([0, 1]),
+            nice: uniformDraw([0, 1]),
+            mean: uniformDraw([0, 1])
+        }
+    })
+
+    // The dominant goal is whichever goal has the highest weight for Barbara in this situation.
+    var dominantGoal = function() {
+        var weights = goalWeights()
+        var goals = ['honest', 'nice', 'mean']
+        return argMax(function(g) {
+            return g === 'honest' ? weights.honest :
+                   g === 'nice' ? weights.nice :
+                   weights.mean
+        }, goals)
+    }
+
+    // Given the actual feeling and the dominant goal, compute the "ideal" hearts rating
+    // that Barbara wants to communicate.
+    // - Honest: ideal equals actual feeling.
+    // - Nice: ideal is shifted upward (make the person feel good).
+    // - Mean: ideal is shifted downward (make the person feel bad).
+    var idealHearts = function({hearts_felt, goal}) {
+        var shift = goal === 'honest' ? 0 :
+                    goal === 'nice' ? 2 :
+                    -2
+        return Math.min(Math.max(hearts_felt + shift, 1), 5)
+    }
+
+    // Barbara chooses a word from {terrible, bad, okay, good, amazing}.
+    // The probability of each word depends on how well it describes the ideal hearts rating,
+    // using the literal_meaning function which maps words to heart values.
+    // We use a soft-max style selection so there is some noise.
+    var barbara_said = mem(function({hearts_felt}) {
+        var goal = dominantGoal()
+        var ideal = idealHearts({hearts_felt: hearts_felt, goal: goal})
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var wordHearts = map(function(w) {
+            return literal_meaning({word: w, hearts: ideal})
+        }, words)
+        // Use softmax-style probabilities: raise each match quality to a power to sharpen,
+        // then normalize. A higher exponent means more deterministic word choice.
+        var sharpness = 5
+        var probs = map(function(m) {
+            return Math.pow(m, sharpness) + 0.01
+        }, wordHearts)
+        var total = sum(probs)
+        var normalizedProbs = map(function(p) { return p / total }, probs)
+        return categorical({vs: words, ps: normalizedProbs})
+    })
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's solo deserved 2 out of 5 hearts.
+    var hearts_felt = heartsPrior()
+    condition(hearts_felt == 2)
+    // "Your solo was amazing," Barbara said to Stephanie.
+    condition(barbara_said({hearts_felt: hearts_felt}) == "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = dominantGoal()
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

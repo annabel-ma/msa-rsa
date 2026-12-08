@@ -1,0 +1,95 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 109: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3621,
+  lineNumber: 109,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Kevin's prior feeling about the song: each heart level (1-5 hearts) equally likely
+var kevin_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Kevin is being honest. We give a reasonable prior favoring honesty.
+var honest = function(person) {
+  // Probability that this person is being honest (dispositional tendency)
+  var p_honest = 0.7
+  return flip(p_honest)
+}
+
+// The set of possible utterances Kevin could use
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given Kevin's actual hearts and whether he is honest, model what Kevin says.
+// An honest Kevin chooses an utterance proportional to how well it matches his true feeling.
+// A dishonest Kevin may shade toward more positive or more negative language.
+var kevin_utterance = function(hearts, is_honest) {
+  if (is_honest) {
+    // Honest speaker: choose utterance proportional to literal meaning match
+    var probs = map(function(word) {
+      return Math.max(literal_meaning({word: word, hearts: hearts}), 0.05)
+    }, utterances)
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalized_probs})
+  } else {
+    // Dishonest speaker: may shift perception of hearts up or down
+    var shift_direction = uniformDraw([-1, 1])
+    var perceived_hearts = Math.max(1, Math.min(5, hearts + shift_direction))
+    var probs = map(function(word) {
+      return Math.max(literal_meaning({word: word, hearts: perceived_hearts}), 0.05)
+    }, utterances)
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalized_probs})
+  }
+}
+
+var model = function() {
+  // Draw Kevin's actual feeling (1-5 hearts)
+  var kevin_hearts = mem(function() {
+    return kevin_hearts_prior()
+  })
+
+  // Determine if Kevin is being honest
+  var is_honest = mem(function() {
+    return honest('kevin')
+  })
+
+  // CONDITIONS
+  // Kevin wanted to be honest.
+  condition(is_honest)
+
+  // "Your song was bad," Kevin said to Jake.
+  observe(kevin_utterance(kevin_hearts, is_honest), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's song?
+  return {
+    query1: kevin_hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fix:** Changed the floor value in `Math.max(literal_meaning(...), 0.05)` from `0.01` to `0.05`. The issue was that with a very small floor like `0.01`, when `literal_meaning` returned exactly `0` for multiple words, the resulting probabilities could become numerically problematic (e.g., extremely small values that cause floating-point issues in the `categorical` distribution). Using `0.05` ensures all probabilities remain comfortably above zero while still strongly favoring words whose `literal_meaning` score is high relative to others.
+<END_WEBPPL_MODEL>

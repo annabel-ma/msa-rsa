@@ -1,0 +1,110 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank & Goodman (2012) RSA model, extended with a "mean speaker" intent.
+// Helper provided by the environment: literal_meaning({word: w, hearts: h}) returns how well word w describes a feeling of h hearts, between 0 and 1.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// prior over how the speaker actually felt about the movie, in hearts (1 = worst, 5 = best)
+var actual_feeling_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// whether the speaker wanted to be mean is a general personality/intent state
+var wanted_to_be_mean = mem(function(person) {
+  return flip(0.5)
+})
+
+// how much the speaker prefers negative words when trying to be mean, on a 0-1 scale
+var meanness_strength = function(person) {
+  return beta({a: 2, b: 2})
+}
+
+// distribution over what the speaker could say, given her true feeling and her intent
+var utterance_distribution = function({speaker, about, hearts, is_mean, strength}) {
+  // probability of each word under an honest, literal speaker
+  var honest_probs = map(function(w) {
+    return Math.pow(literal_meaning({word: w, hearts: hearts}), 4) + 0.001
+  }, words)
+  // probability of each word under a mean speaker: honest fit, but with extra weight on negative words
+  var mean_probs = mapIndexed(function(i, w) {
+    var negativity_weight = Math.pow((5 - i) / 4, 2 * strength)
+    return (Math.pow(literal_meaning({word: w, hearts: hearts}), 4) + 0.001) * negativity_weight
+  }, words)
+  return categorical(is_mean ? mean_probs : honest_probs, words)
+}
+
+// wrapper so we can call speaker_said({speaker: 'kara', about: 'movie'})
+var speaker_said = function({speaker, about}) {
+  var hearts = actual_feeling({person: speaker, about: about})
+  var is_mean = wanted_to_be_mean(speaker)
+  var strength = meanness_strength(speaker)
+  return Infer({method: 'enumerate', model: function() {
+    return utterance_distribution({speaker: speaker, about: about, hearts: hearts, is_mean: is_mean, strength: strength})
+  }})
+}
+
+// wrapper so we can call actual_feeling({person: 'kara', about: 'movie'})
+var actual_feeling = function({person, about}) {
+  return actual_feeling_prior()
+}
+
+var model = function() {
+  // CONDITIONS
+  // Kara wanted to be mean.
+  condition(wanted_to_be_mean('kara'))
+  // "Your movie was bad," Kara said to Molly.
+  observe(speaker_said({speaker: 'kara', about: 'movie'}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's movie?
+  return {
+    query1: actual_feeling({person: 'kara', about: 'movie'})
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

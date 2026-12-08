@@ -1,0 +1,94 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpwdo5_fze.wppl:71
+
+70| var honesty_weight = mem(function(person) {
+71|   return gamma({a: 2, b: 4})  // Mean ~0.5, varies widely
+    ---------^
+72| })
+*/
+<START_WEBPPL_MODEL>
+// Helper: map from utterance to heart level (1=terrible, 2=bad, 3=okay, 4=good, 5=amazing)
+var utterance_to_hearts = {
+  "terrible": 1,
+  "bad": 2,
+  "okay": 3,
+  "good": 4,
+  "amazing": 5
+}
+
+var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// The distribution over what a speaker would say given their true feeling and goal weights.
+// Uses literal_meaning to score how well each utterance matches the true feeling (honesty),
+// then adds bonuses for niceness (positive words) and meanness (negative words).
+var utterance_distribution = function(hearts, honesty_weight, niceness_weight, meanness_weight) {
+  return Infer({method: 'enumerate', model: function() {
+    var utt = uniformDraw(utterances)
+    // How literally accurate is this utterance for the true feeling? (0 to 1)
+    var honest_score = literal_meaning({word: utt, hearts: hearts})
+    // Niceness bonus: how positive is the word? (higher hearts = more positive)
+    var nice_score = (utterance_to_hearts[utt] - 1) / 4.0
+    // Meanness bonus: how negative is the word? (lower hearts = more negative)
+    var mean_score = 1.0 - nice_score
+    factor(honesty_weight * honest_score + niceness_weight * nice_score + meanness_weight * mean_score)
+    return utt
+  }})
+}
+
+// Goal weights are drawn per person and situation. We use mem so they stay consistent.
+var honesty_weight = mem(function(person) {
+  return gamma({a: 2, b: 4})  // Mean ~0.5, varies widely
+})
+
+var niceness_weight = mem(function(person) {
+  return gamma({a: 2, b: 4})
+})
+
+var meanness_weight = mem(function(person) {
+  return gamma({a: 2, b: 4})
+})
+
+// Whether a person wanted to be honest (their honesty weight is high relative to other goals).
+var wanted_honest = function(person) {
+  return honesty_weight(person) > niceness_weight(person) && honesty_weight(person) > meanness_weight(person)
+}
+
+// What a person said to someone, drawn from their utterance distribution.
+var what_said = function(speaker_person, listener_person) {
+  var hearts = ann_feeling_hearts()
+  var dist = utterance_distribution(hearts, honesty_weight(speaker_person), niceness_weight(speaker_person), meanness_weight(speaker_person))
+  return dist
+}
+
+var model = function() {
+  // Ann's true feeling about the app on a scale of 1-5 hearts (prior: uniform over 5 levels)
+  var ann_feeling_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // CONDITIONS
+  // Ann wanted to be honest.
+  condition(wanted_honest('ann'))
+  // "Your app was okay," Ann said to Diana.
+  observe(what_said('ann', 'diana'), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's app?
+  return {
+    query1: ann_feeling_hearts()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

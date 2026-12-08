@@ -1,0 +1,67 @@
+<START_WEBPPL_MODEL>
+// Helper function for factorial (needed for binomial PMF)
+var factorial = function(x) {
+  if (x < 0) return 0
+  return x == 0 ? 1 : x * factorial(x - 1)
+}
+
+// Binomial probability mass function: P(X = k) where X ~ Binomial(n, p)
+var binomPMF = function(k, n, p) {
+  var binom_coeff = factorial(n) / (factorial(k) * factorial(n - k))
+  return binom_coeff * Math.pow(p, k) * Math.pow(1 - p, n - k)
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Jake's actual feeling about the cookie on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior reflects general opinions about homemade cookies: mostly okay to good, rarely amazing or terrible.
+  var actual_feeling = mem(function({person}) {
+    return categorical({
+      ps: [0.10, 0.20, 0.35, 0.25, 0.10],
+      vs: [1, 2, 3, 4, 5]
+    })
+  })
+
+  // Whether a person wants to be nice (socially motivated to avoid hurting others' feelings).
+  var wanted_to_be_nice = mem(function({person}) {
+    return flip(0.5)
+  })
+
+  // The set of words Jake could use to describe the cookie.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // A pragmatic speaker model: Jake chooses an utterance based on how well each word matches
+  // his actual feeling (via literal_meaning), modulated by whether he wants to be nice.
+  // When wanting to be nice, there is added probability weight toward more positive words,
+  // making negative utterances less likely even when warranted.
+  var speaker = function(person, listener) {
+    Infer({method: 'enumerate', model: function() {
+      var utt = uniformDraw(utterances)
+      var feeling = actual_feeling({person: person})
+      var match = literal_meaning({word: utt, hearts: feeling})
+      var is_nice = wanted_to_be_nice({person: person})
+      var positivity = _.indexOf(utterances, utt) / (utterances.length - 1)
+      factor(match + (is_nice ? 0.5 * positivity : 0))
+      return utt
+    }})
+  }
+
+  // CONDITIONS
+  // Jake wanted to be nice.
+  condition(wanted_to_be_nice({person: 'jake'}))
+
+  // "Your cookie was terrible," Jake said to Kevin.
+  observe(speaker('jake', 'kevin'), 'terrible')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's cookie?
+  return {
+    query1: actual_feeling({person: 'jake'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

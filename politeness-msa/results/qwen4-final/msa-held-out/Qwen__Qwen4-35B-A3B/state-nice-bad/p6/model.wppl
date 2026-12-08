@@ -1,0 +1,65 @@
+<START_WEBPPL_MODEL>
+// Helper: the five evaluation words Mika could use, ordered from worst to best.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The heart rating (1-5) that each word most naturally describes.
+var word_hearts = {
+  terrible: 1,
+  bad: 2,
+  okay: 3,
+  good: 4,
+  amazing: 5
+}
+
+// Mika's dispositional tendency toward being nice or not.
+// This is a binary property drawn from a prior; it affects what Mika says, not what Mika feels.
+var wanted_to_be_nice = function(name) {
+  return flip(0.5) // prior probability of wanting to be nice
+}
+
+// A pragmatic speaker model: given true feeling (hearts) and niceness disposition,
+// returns a distribution over possible utterances.
+// When Mika wants to be nice, she shifts her utterance more positive relative to her true feeling.
+// When she doesn't want to be nice, her utterance closely tracks her true feeling.
+var said_evaluation = cache(function({speaker, hearts}) {
+  var nice = wanted_to_be_nice(speaker)
+  return Infer({method: 'enumerate', model: function() {
+    var utt = uniformDraw(utterances)
+    // How well does this word literally describe the true feeling?
+    var fit = literal_meaning({word: utt, hearts: hearts})
+    if (nice) {
+      // Nice speakers shift upward: they weight more positive words higher.
+      // We add a bonus proportional to how positive the word is (its heart value).
+      var niceness_bonus = 0.5 * (word_hearts[utt] - hearts) / 4.0
+      factor(Math.exp(fit + niceness_bonus))
+    } else {
+      // Non-nice speakers track their true feeling closely.
+      factor(Math.exp(fit * 3))
+    }
+    return utt
+  }})
+})
+
+var model = function() {
+  // Mika's true feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = uniformDraw([1, 2, 3, 4, 5])
+
+  // CONDITIONS
+  // Mika wanted to be nice.
+  condition(wanted_to_be_nice('mika'))
+
+  // "Your song was bad," Mika said to Hailey.
+  observe(said_evaluation({speaker: 'mika', hearts: hearts}), 'bad')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's song?
+  return {
+    query1: hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

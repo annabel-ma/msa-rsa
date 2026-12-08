@@ -1,0 +1,100 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpupcvby_i.wppl:107
+
+106|   // "Your song was bad," Wendy said to Emma.
+107|   observe(wendys_utterance({person: 'wendy', hearts: wendys_hearts('wendy'), goal: wendys_goal('wendy')}), "bad")
+     --^
+108|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Wendy's true feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+  var wendys_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Wendy's communicative goal: honest, nice, or mean.
+  var wendys_goal = mem(function(person) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+  })
+
+  // The set of possible utterances Wendy could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given Wendy's true feeling (hearts), her goal, and the utterance she chose,
+  // compute the probability of each utterance.
+  // An honest speaker picks the word that best matches her true feeling.
+  // A nice speaker softens negative feedback by shifting probability toward more positive words.
+  // A mean speaker exaggerates negativity by shifting probability toward more negative words.
+  var utterance_probs = function(hearts, goal) {
+    // Compute how well each word literally describes the feeling (0 to 1 scale).
+    var literal_scores = map(function(utt) {
+      return literal_meaning({word: utt, hearts: hearts})
+    }, utterances)
+
+    if (goal === 'honest') {
+      // Honest speaker: probability proportional to literal meaning match.
+      // Add a small floor so no word is completely impossible.
+      var probs = map(function(s) { return s + 0.01 }, literal_scores)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+    } else if (goal === 'nice') {
+      // Nice speaker: shift probability toward more positive words.
+      // For low hearts, this means saying "okay" or "good" instead of "bad" or "terrible".
+      // We boost scores for positive words and dampen negative ones.
+      var boosted = mapIndexed(function(i, s) {
+        // i=0 is terrible, i=4 is amazing. Boost higher-indexed words.
+        var positivity_bonus = (i - (hearts - 1)) * 0.15
+        return Math.max(0, s + positivity_bonus) + 0.01
+      }, literal_scores)
+      var total_boosted = sum(boosted)
+      return map(function(p) { return p / total_boosted }, boosted)
+    } else {
+      // Mean speaker: shift probability toward more negative words.
+      // Even if the feeling isn't the worst, exaggerate downward.
+      var exaggerated = mapIndexed(function(i, s) {
+        // i=0 is terrible, i=4 is amazing. Boost lower-indexed words.
+        var negativity_bonus = ((4 - i) - (4 - hearts)) * 0.15
+        return Math.max(0, s + negativity_bonus) + 0.01
+      }, literal_scores)
+      var total_exag = sum(exaggerated)
+      return map(function(p) { return p / total_exag }, exaggerated)
+    }
+  }
+
+  // Wendy's utterance distribution given her hearts, goal.
+  var wendys_utterance = function({person, hearts, goal}) {
+    var probs = utterance_probs(hearts, goal)
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // CONDITIONS
+  // Wendy actually felt that Emma's song deserved 1 out of 5 hearts.
+  condition(wendys_hearts('wendy') == 1)
+  // "Your song was bad," Wendy said to Emma.
+  observe(wendys_utterance({person: 'wendy', hearts: wendys_hearts('wendy'), goal: wendys_goal('wendy')}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: wendys_goal('wendy') == 'honest',
+    query2: wendys_goal('wendy') == 'nice',
+    query3: wendys_goal('wendy') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

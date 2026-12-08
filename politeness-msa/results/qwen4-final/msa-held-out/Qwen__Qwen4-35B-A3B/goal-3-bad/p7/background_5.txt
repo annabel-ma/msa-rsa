@@ -1,0 +1,168 @@
+# score: 5.0
+<START_SCRATCHPAD>
+Jasmine has an internal feeling about the movie, modeled as a number of hearts from 1 to 5. This is conditioned to be 3.
+
+Jasmine has a communicative goal when answering Victoria's question. The goal can be "honest" (report her true feeling), "nice" (soften or avoid hurting Victoria's feelings), or "mean" (say something harsher than she feels). These goals have different prior probabilities.
+
+The mapping from hearts to words uses literal_meaning: each word corresponds to a heart level (terrible=1, bad=2, okay=3, good=4, amazing=5), and literal_meaning gives the probability that a given word describes a given heart level.
+
+Given her goal, Jasmine chooses what to say. If her goal is honest, she picks a word proportional to how well it matches her actual feeling via literal_meaning. If her goal is nice, she shifts toward more positive words than her feeling warrants. If her goal is mean, she shifts toward more negative words.
+
+Victoria does not know Jasmine's internal state or goal; we are modeling the listener's inference. But since the queries ask about Jasmine's goal given what was said, we model this as a pragmatic speaker (Jasmine) producing an utterance, and then we query the posterior over goals.
+
+The key reasoning: Jasmine felt 3 hearts (okay). She said "bad." Saying "bad" is slightly below her true feeling. An honest speaker would say "okay" most likely but could say "bad" with some probability. A nice speaker would tend to say something more positive ("good" or "amazing"), making "bad" unlikely. A mean speaker would tend to say something more negative ("terrible"), making "bad" somewhat plausible but perhaps less aligned than for honesty.
+
+Structure:
+- jasmine_hearts: the true feeling (conditioned to 3)
+- jasmine_goal: drawn from a categorical prior over {honest, nice, mean}
+- jasmine_said: the word Jasmine says, which depends on her goal and her hearts value. For each goal, there is a distribution over words that reflects how that goal modulates the communication. Honest speakers use literal_meaning directly. Nice speakers shift the distribution upward. Mean speakers shift it downward.
+
+Dependencies:
+- jasmine_hearts (conditioned)
+- jasmine_goal (prior)
+- jasmine_said depends on jasmine_goal, jasmine_hearts
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- jasmine_hearts
+- jasmine_goal
+- jasmine_said
+  - depends on: jasmine_goal, jasmine_hearts
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// CONDITIONS
+// Jasmine actually felt that Victoria's movie deserved 3 out of 5 hearts.
+var model = function() {
+    var jasmine_hearts = function(who) {
+        return mem('jasmine_hearts_value');
+    };
+    mem(function() {
+        var h = uniformDraw([1, 2, 3, 4, 5]);
+        condition(jasmine_hearts('jasmine') == 3);
+        return h;
+    })();
+
+    // Actually, let me restructure this properly.
+};
+```
+
+Let me redo this carefully:
+
+```javascript
+var model = function() {
+    // Jasmine's true feeling about the movie (hearts scale 1-5)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+    condition(hearts == 3);
+
+    // Jasmine's communicative goal
+    var goal = mem(function() {
+        return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+    });
+
+    // What Jasmine says depends on her goal and her true feeling
+    // Words map to heart levels: terrible=1, bad=2, okay=3, good=4, amazing=5
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var heart_levels = [1, 2, 3, 4, 5];
+
+    // For each word, compute its literal meaning given the true hearts
+    var word_probs = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts});
+    }, words);
+
+    // Normalize
+    var sum_wp = sum(word_probs);
+    var normalized_honest = map(function(p) { return p / sum_wp; }, word_probs);
+
+    // For a nice speaker, shift probabilities toward more positive words
+    // For a mean speaker, shift toward more negative words
+    var shifted_nice = mapIndexed(function(i, p) {
+        // Shift up: boost higher-index words
+        var shift = Math.max(0, i - 2) * 0.3 + (i > 2 ? 0.2 : 0);
+        return p + shift;
+    }, word_probs);
+    var sum_nice = sum(shifted_nice);
+    var normalized_nice = map(function(p) { return p / sum_nice; }, shifted_nice);
+
+    var shifted_mean = mapIndexed(function(i, p) {
+        // Shift down: boost lower-index words
+        var shift = Math.max(0, 2 - i) * 0.3 + (i < 2 ? 0.2 : 0);
+        return p + shift;
+    }, word_probs);
+    var sum_mean = sum(shifted_mean);
+    var normalized_mean = map(function(p) { return p / sum_mean; }, shifted_mean);
+
+    var said_probs = goal == 'honest' ? normalized_honest :
+                     goal == 'nice' ? normalized_nice :
+                     normalized_mean;
+
+    var said = mem(function() {
+        return categorical(said_probs, words);
+    });
+
+    observe(function(x) { return x; }, 'bad');
+
+    return {goal: goal, said: said};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+
+Hmm, I need to reconsider the structure. The `observe` call needs to match the distribution properly. Let me also reconsider the shifting approach to be more principled.
+
+```javascript
+var model = function() {
+    // Jasmine's true feeling about the movie (hearts scale 1-5)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+    condition(hearts == 3);
+
+    // Jasmine's communicative goal
+    var goal = mem(function() {
+        return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+    });
+
+    // Words and their corresponding heart levels
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+    // Compute probability of each word given true feeling, modulated by goal
+    var said = mem(function() {
+        if (goal == 'honest') {
+            // Use literal_meaning directly
+            var probs = map(function(w) {
+                return literal_meaning({word: w, hearts: hearts});
+            }, words);
+            var total = sum(probs);
+            return categorical(map(function(p) { return p / total; }, probs), words);
+        } else if (goal == 'nice') {
+            // Shift toward more positive words: pretend the feeling is higher
+            var perceived_hearts = Math.min(5, hearts + 2);
+            var probs = map(function(w) {
+                return literal_meaning({word: w, hearts: perceived_hearts});
+            }, words);
+            var total = sum(probs);
+            return categorical(map(function(p) { return p / total; }, probs), words);
+        } else {
+            // Mean: shift toward more negative words: pretend the feeling is lower
+            var perceived_hearts = Math.max(1, hearts - 2);
+            var probs = map(function(w) {
+                return literal_meaning({word: w, hearts: perceived_hearts});
+            }, words);
+            var total = sum(probs);
+            return categorical(map(function(p) { return p / total; }, probs), words);
+        }
+    });
+
+    observe(said, 'bad');
+
+    return {goal: goal, said: said};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

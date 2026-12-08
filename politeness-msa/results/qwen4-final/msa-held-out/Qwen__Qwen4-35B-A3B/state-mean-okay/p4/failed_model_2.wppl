@@ -1,0 +1,81 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 95: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseExpressionStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2080:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2495:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3732,
+  lineNumber: 95,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Steven's actual feeling about the poem on a scale from 1 heart (worst) to 5 hearts (best).
+    var actual_feeling = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Steven wanted to be mean in his communication.
+    var wanted_to_be_mean = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // Steven chooses an utterance based on his true feeling and communicative intent.
+    // A mean speaker shades their utterance downward relative to their true feeling,
+    // biasing toward less favorable words. Returns a distribution over utterances.
+    var speaker_said = function({speaker, message}) {
+        return Infer({method: 'enumerate', model: function() {
+            var feeling = actual_feeling({person: speaker})
+            var is_mean = wanted_to_be_mean(speaker)
+
+            // Meanness strength: how much the speaker biases toward negative utterances.
+            var meanness_strength = is_mean ? 2 : 0
+
+            // For each candidate utterance, compute a utility combining:
+            //   - literal accuracy: how well the word describes the true feeling (via literal_meaning)
+            //   - meanness bonus: more negative words get extra utility when the speaker wants to be mean
+            var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var utilities = mapIndexed(function(i, utt) {
+                var lm = literal_meaning({word: utt, hearts: feeling})
+                var negativity_bonus = (4 - i) / 4 * meanness_strength
+                return lm + negativity_bonus
+            }, utterances)
+
+            // Choose utterance via softmax over utilities
+            var max_util = max(function(u) { return u }, utilities)
+            var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+            categorical({vs: utterances, ps: exp_utilities})
+        }})
+    }
+
+    // CONDITIONS
+    // Steven wanted to be mean.
+    condition(wanted_to_be_mean('steven'))
+    // "Your poem was okay," Steven said to Zack.
+    observe(speaker_said({speaker: 'steven', message: 'okay'}), 'okay')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's poem?
+    return {
+        query1: actual_feeling({person: 'steven'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key fix:** Changed `speaker_said` from a `mem()`-wrapped function returning a plain string into a regular function that returns an `Infer({method: 'enumerate', ...})` distribution. This way `observe(speaker_said(...), 'okay')` receives a proper distribution object with a `.score()` method, matching the pattern used by `speaker` in the RSA examples.
+<END_WEBPPL_MODEL>

@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpjqwgo0us.wppl:94
+
+93|   // "Your recital performance was good," Steven said to Zack.
+94|   observe(speaker(niceness, state), "good")
+    --^
+95|
+*/
+<START_WEBPPL_MODEL>
+// Model: Steven's true feeling about Zack's recital, inferred from his utterance given that he is nice.
+
+var model = function() {
+  // Steven's actual feeling about the recital (1-5 hearts, uniform prior)
+  var stevens_feeling = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Steven's niceness trait (continuous 0-1, higher = more desire to be kind)
+  var stevens_niceness = mem(function() {
+    return uniform(0, 1)
+  })
+
+  // Speaker model: given true feeling and niceness, produces a distribution over utterances.
+  // Uses a Gaussian kernel around the true feeling as baseline match, then adds a niceness-proportional bonus for positive words.
+  var speaker = function(niceness, feeling) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_heart_values = [1, 2, 3, 4, 5]
+
+    // Baseline: how well each word matches the true feeling using a Gaussian kernel
+    // A word at heart value h gets high probability if |h - feeling| is small
+    var base_probs = map(function(h) {
+      var dist_from_feeling = Math.abs(h - feeling)
+      // Use a Gaussian-like kernel: closer words are more likely
+      return Math.exp(-0.5 * dist_from_feeling * dist_from_feeling / 1.0)
+    }, word_heart_values)
+
+    // Niceness bonus: shift probability toward more positive words
+    // The bonus is proportional to niceness and how much more positive the word is than the true feeling
+    var niceness_bonus = mapIndexed(function(i, w) {
+      var positivity_shift = Math.max(0, word_heart_values[i] - feeling)
+      return niceness * positivity_shift * 0.15
+    }, words)
+
+    // Combine base probabilities with niceness bonus
+    var combined = mapIndexed(function(i, w) {
+      return base_probs[i] + niceness_bonus[i]
+    }, words)
+
+    // Normalize to get a proper distribution
+    var total = sum(combined)
+    var normalized_ps = map(function(p) { return p / total }, combined)
+    return categorical({vs: words, ps: normalized_ps})
+  }
+
+  // Draw latent variables
+  var state = stevens_feeling()
+  var niceness = stevens_niceness()
+
+  // CONDITIONS
+  // Steven wanted to be nice.
+  condition(niceness > 0.5)
+  // "Your recital performance was good," Steven said to Zack.
+  observe(speaker(niceness, state), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+  return {
+    query1: state
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,130 @@
+# score: 9.0
+<START_SCRATCHPAD>
+Rebecca has an internal feeling about the painting, represented as a number of hearts from 1 (worst) to 5 (best). This is her true assessment.
+
+Rebecca's communicative goal determines how she translates her internal feeling into an utterance. Her goal can be "honest" (say what she truly thinks), "nice" (be kind and say something positive regardless), or "mean" (say something negative regardless). Each goal is equally likely a priori.
+
+Given Rebecca's goal, she chooses among five possible utterances: "terrible," "bad," "okay," "good," or "amazing." The probability of each utterance depends on both her goal and how well that word matches her actual feeling. For an honest speaker, the probability of saying a word is proportional to how well that word describes her feeling (using literal_meaning with her hearts). For a nice speaker, she biases toward positive words ("good," "amazing") regardless of her true feeling. For a mean speaker, she biases toward negative words ("terrible," "bad") regardless of her true feeling.
+
+The listener (Cheryl, or us) observes Rebecca's utterance and conditions on it to infer which goal was most likely driving her speech. Since we also know her true feeling (3 hearts = "okay"), we can reason about whether her statement was genuinely reflective of her belief (honest), overly generous (nice), or unduly harsh (mean).
+
+Key relationships:
+- rebecca_hearts: the true feeling (1-5 scale)
+- rebecca_goal: the communicative intent (honest, nice, mean)
+- rebecca_said: the utterance chosen, depending on both hearts and goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- rebecca_hearts
+
+- rebecca_goal
+
+- rebecca_said
+  - depends on: rebecca_hearts, rebecca_goal
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper functions
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+};
+
+// Model
+var model = function() {
+    // Rebecca's true feeling about the painting (1 to 5 hearts)
+    var rebecca_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    });
+
+    // Rebecca's communicative goal
+    var rebecca_goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ["honest", "nice", "mean"])
+    });
+
+    // Rebecca's utterance given her hearts and goal
+    var rebecca_said = mem(function() {
+        var hearts = rebecca_hearts();
+        var goal = rebecca_goal();
+        var utterances = ["terrible", "bad", "okay", "good", "amazing"];
+        
+        // Compute probability of each utterance based on goal and hearts
+        var probs;
+        if (goal === "honest") {
+            // Probability proportional to how well the word matches her feeling
+            probs = map(function(u) {
+                return Math.max(literal_meaning({word: u, hearts: hearts}), 0.01)
+            }, utterances);
+        } else if (goal === "nice") {
+            // Bias toward positive words, but still somewhat influenced by feeling
+            probs = mapIndexed(function(i, u) {
+                var baseMatch = literal_meaning({word: u, hearts: hearts});
+                var positivityBonus = i >= 3 ? 3.0 : (i === 2 ? 1.0 : 0.3);
+                return Math.max(baseMatch * 0.5 + positivityBonus, 0.01)
+            }, utterances);
+        } else { // mean
+            // Bias toward negative words, but still somewhat influenced by feeling
+            probs = mapIndexed(function(i, u) {
+                var baseMatch = literal_meaning({word: u, hearts: hearts});
+                var negativityBonus = i <= 1 ? 3.0 : (i === 2 ? 1.0 : 0.3);
+                return Math.max(baseMatch * 0.5 + negativityBonus, 0.01)
+            }, utterances);
+        }
+        
+        // Normalize probabilities
+        var total = sum(probs);
+        var normalizedProbs = map(function(p) { return p / total }, probs);
+        
+        return categorical(normalizedProbs, utterances)
+    });
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's painting deserved 3 out of 5 hearts.
+    condition(rebecca_hearts() == 3);
+    
+    // "Your painting was okay," Rebecca said to Cheryl.
+    observe(rebecca_said(), "okay");
+
+    // QUERIES
+    // Query 1: How likely do you think it is that Rebecca's goal was to be honest?
+    var q1 = rebecca_goal() == "honest";
+    
+    // Query 2: How likely do you think it is that Rebecca's goal was to be nice?
+    var q2 = rebecca_goal() == "nice";
+    
+    // Query 3: How likely do you think it is that Rebecca's goal was to be mean?
+    var q3 = rebecca_goal() == "mean";
+
+    return {q1: q1, q2: q2, q3: q3}
+};
+
+Infer({method: 'rejection', samples: 1000}, model);
+```
+<END_SCRATCHPAD>

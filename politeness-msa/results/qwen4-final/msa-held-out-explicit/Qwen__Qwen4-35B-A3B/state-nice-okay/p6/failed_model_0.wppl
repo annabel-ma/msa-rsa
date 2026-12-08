@@ -1,0 +1,108 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpj6_ohema.wppl:116
+
+115|   // "Your solo was okay," Patrick said to Nathan.
+116|   observe(said({speaker: 'patrick', listener: 'nathan'}), "okay")
+     --^
+117|
+*/
+<START_WEBPPL_MODEL>
+
+// Prior over how much each person cares about different communication goals
+var goalPrior = function({person}) {
+  return {
+    honesty: beta(3, 2),       // Most people lean toward honesty
+    niceness: beta(2, 3),      // Niceness varies; often moderate
+    meanness: beta(1, 5)       // Meanness is rare
+  }
+}
+
+// Whether a person prioritizes being nice above other goals
+var wanted_to_be_nice = function(person) {
+  var goals = goalPrior({person: person})
+  return goals.niceness > goals.honesty && goals.niceness > goals.meanness
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // How much each of the goals (honesty, niceness, meanness) matters to this person
+  var goals = mem(function({person}) {
+    return goalPrior({person: person})
+  })
+
+  // Patrick's private assessment of the solo, from 1 heart (worst) to 5 hearts (best).
+  // Uniform prior since we have no information about the quality of the performance.
+  var actual_feeling = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // What word best describes a given feeling level, measured empirically.
+  // Returns probability for each of the five possible words.
+  var wordForFeeling = function(hearts) {
+    return map(function(h) {
+      return literal_meaning({word: 'good', hearts: h})
+    }, [1, 2, 3, 4, 5])
+  }
+
+  // Patrick chooses what to say by balancing his goals:
+  //   - Honesty: pick a word that accurately reflects his true feeling
+  //   - Niceness: pick a word that makes the listener feel good (positive words)
+  //   - Meanness: pick a word that makes the listener feel bad (negative words)
+  var said = mem(function({speaker, listener}) {
+    var speaker_goals = goals({person: speaker})
+    var feeling = actual_feeling({person: speaker})
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var feelings = [1, 2, 3, 4, 5]
+
+    // Probability of each word if the speaker were purely honest
+    var honestProbs = wordForFeeling(feeling)
+
+    // Utility of each word for each goal direction
+    var honestUtilities = map(function(h) { return literal_meaning({word: 'good', hearts: h}) }, feelings)
+    var niceUtilities = map(function(h) { return literal_meaning({word: 'good', hearts: h}) }, feelings)
+    var meanUtilities = map(function(h) { return 1 - literal_meaning({word: 'good', hearts: h}) }, feelings)
+
+    // Combined utility: weighted sum of all three goals
+    var totalWeight = speaker_goals.honesty + speaker_goals.niceness + speaker_goals.meanness
+    var combinedUtilities = mapIndexed(function(i, u) {
+      return (speaker_goals.honesty * honestUtilities[i] +
+              speaker_goals.niceness * niceUtilities[i] +
+              speaker_goals.meanness * meanUtilities[i]) / totalWeight
+    }, feelings)
+
+    // Convert utilities to probabilities via softmax-style weighting
+    var maxUtil = max(function(x) { return x }, combinedUtilities)
+    var expWeights = map(function(u) { return Math.exp(5 * (u - maxUtil)) }, combinedUtilities)
+    var sumExp = sum(expWeights)
+    var utteranceProbs = map(function(w) { return w / sumExp }, expWeights)
+
+    return categorical({vs: words, ps: utteranceProbs})
+  })
+
+  // CONDITIONS
+  // Patrick wanted to be nice.
+  condition(wanted_to_be_nice('patrick'))
+  // "Your solo was okay," Patrick said to Nathan.
+  observe(said({speaker: 'patrick', listener: 'nathan'}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Patrick actually felt about Nathan's solo?
+  return {
+    query1: actual_feeling({person: 'patrick'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

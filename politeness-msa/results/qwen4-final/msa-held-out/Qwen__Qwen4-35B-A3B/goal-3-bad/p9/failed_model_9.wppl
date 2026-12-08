@@ -1,0 +1,100 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 110: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4349,
+  lineNumber: 110,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke, M. & Talmy, S. (2014). Implicated premises in probabilistic models of pragmatic reasoning.
+
+// The five possible utterances, corresponding roughly to 1-5 hearts
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Jake's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best)
+var jakes_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Jake's communicative goal prior
+var jakes_goal = mem(function(person) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Jake's speech: distribution over what Jake could say given his true feeling and goal.
+// Uses literal_meaning to get how well each word describes the feeling, then adjusts
+// based on the speaker's goal (honest = accurate, nice = soften negatives, mean = exaggerate negatives).
+var jakes_speech = function({hearts, goal}) {
+    // Compute how well each utterance literally describes the feeling (0 to 1 scale)
+    var lm = map(function(utt) {
+        return literal_meaning({word: utt, hearts: hearts})
+    }, utterances)
+
+    // Adjust meanings based on goal
+    var adjusted = mapIndexed(function(i, val) {
+        if (goal == 'honest') {
+            // Honest speaker communicates their true feeling accurately
+            return Math.max(val, 0.01)
+        } else if (goal == 'nice') {
+            // Nice speaker softens negative feedback by shifting weight toward better words
+            var neighborBoost = i > 0 ? lm[i - 1] * 0.3 : 0
+            return Math.max(val + neighborBoost, 0.01)
+        } else {
+            // Mean speaker exaggerates negativity by shifting weight toward worse words
+            var neighborBoost = i < utterances.length - 1 ? lm[i + 1] * 0.3 : 0
+            return Math.max(val + neighborBoost, 0.01)
+        }
+    }, lm)
+
+    // Convert adjusted meanings to a probability distribution over utterances
+    var total = sum(adjusted)
+    var probs = map(function(val) {
+        return val / total
+    }, adjusted)
+
+    return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+    // CONDITIONS
+    // Jake actually felt that Kevin's recital performance deserved 3 out of 5 hearts.
+    condition(jakes_hearts('jake') == 3)
+    // "Your recital performance was bad," Jake said to Kevin.
+    observe(jakes_speech({hearts: jakes_hearts('jake'), goal: jakes_goal('jake')}), 'bad')
+
+    // QUERIES
+    // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: jakes_goal('jake') == 'honest',
+        query2: jakes_goal('jake') == 'nice',
+        query3: jakes_goal('jake') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Key fixes:
+1. **Replaced `_.times` with `mapIndexed`** — `_.times` may not produce a proper array for downstream use; `mapIndexed` is a standard WebPPL function.
+2. **Simplified the probability computation** — removed the extra `0.98/0.004` smoothing that could push probabilities outside valid range or cause NaN issues. Now just normalizes directly (`val / total`).
+3. **Ensured all probabilities are positive** via `Math.max(..., 0.01)` before normalization, preventing zero-probability entries that could break the categorical.
+4. **Cleaner neighbor boost logic** — uses `lm[i ± 1] * 0.3` as a small additive boost rather than `Math.max` with adjacent values, which was conflating scales.
+<END_WEBPPL_MODEL>

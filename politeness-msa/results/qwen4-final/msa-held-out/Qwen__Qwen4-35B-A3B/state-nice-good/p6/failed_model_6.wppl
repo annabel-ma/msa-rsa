@@ -1,0 +1,80 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpbxux2v9j.wppl:90
+
+89|   // "Your recital performance was good," Steven said to Zack.
+90|   observe(speaker(niceness, state), "good")
+    --^
+91|
+*/
+<START_WEBPPL_MODEL>
+// Model: Steven's true feeling about Zack's recital, inferred from his utterance given that he is nice.
+
+var model = function() {
+  // Steven's actual feeling about the recital (1-5 hearts, uniform prior)
+  var stevens_feeling = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Steven's niceness trait (continuous 0-1, higher = more desire to be kind)
+  var stevens_niceness = mem(function() {
+    return uniform(0, 1)
+  })
+
+  // Speaker model: given true feeling and niceness, produces a distribution over utterances.
+  // Uses literal_meaning as baseline, then adds a niceness-proportional bonus for positive words.
+  var speaker = function(niceness, feeling) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_heart_values = [1, 2, 3, 4, 5]
+
+    // Baseline: how well each word matches the true feeling (returns 0-1)
+    var base_probs = map(function(w) {
+      return literal_meaning({word: w, hearts: feeling})
+    }, words)
+
+    // Niceness bonus: shift probability toward more positive words
+    var niceness_bonus = mapIndexed(function(i, w) {
+      var positivity_shift = Math.max(0, word_heart_values[i] - feeling)
+      return niceness * positivity_shift * 0.15
+    }, words)
+
+    // Combine base probabilities with niceness bonus
+    var combined = mapIndexed(function(i, w) {
+      return base_probs[i] + niceness_bonus[i]
+    }, words)
+
+    // Normalize to get a proper distribution using categorical with ps
+    var total = sum(combined)
+    var normalized_ps = map(function(p) { return p / total }, combined)
+    return categorical({vs: words, ps: normalized_ps})
+  }
+
+  // Draw latent variables
+  var state = stevens_feeling()
+  var niceness = stevens_niceness()
+
+  // CONDITIONS
+  // Steven wanted to be nice.
+  condition(niceness > 0.5)
+  // "Your recital performance was good," Steven said to Zack.
+  observe(speaker(niceness, state), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+  return {
+    query1: state
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,190 @@
+<START_SCRATCHPAD>
+Grace watched Heather's presentation and formed a private feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This internal evaluation is the ground truth of how good Grace thought the presentation was.
+
+Grace then needs to communicate this feeling to Heather by choosing an utterance from the set {terrible, bad, okay, good, amazing}. However, Grace does not simply report her true feeling verbatim; she chooses her words based on a communicative goal.
+
+Grace has a goal for the interaction, chosen from a small set of possibilities: being honest, being nice, or being mean. 
+- If her goal is **honest**, she attempts to map her internal feeling to the most accurate word available (e.g., 5 hearts maps to 'amazing').
+- If her goal is **nice**, she may choose a word that is more positive than her true feeling warrants, perhaps to spare Heather's feelings or maintain social harmony, even if she privately thought the presentation was poor. Conversely, if she already thinks it was great, being nice aligns with being honest.
+- If her goal is **mean**, she might choose a word that is harsher than her true feeling, potentially to hurt Heather or be sarcastic.
+
+The mapping from "Goal + Internal Feeling" to "Utterance" determines what Heather hears. The probability of a specific word being chosen depends on how well that word describes the feeling (using a semantic model of word meanings) adjusted by the bias introduced by the goal. For instance, an 'honest' speaker maximizes the fit between the word and the feeling. A 'nice' speaker shifts the distribution towards positive words. A 'mean' speaker shifts the distribution towards negative words.
+
+We observe that Grace actually felt 5 hearts (the maximum rating). We also observe that she said "okay". We must infer which goal makes this combination plausible. Saying "okay" for a 5-heart presentation is a significant deviation from honesty. It implies either a misunderstanding (unlikely in this simple model), a strong "nice" motive (perhaps downplaying excellence to seem humble or because 'okay' is seen as a safe, modest descriptor?), or a "mean" motive (though calling a 5-star presentation 'okay' is less likely to be interpreted as 'mean' in the sense of insults, it could be seen as gaslighting or invalidation). However, typically "nice" involves upward adjustment (over-rating) and "mean" involves downward adjustment (under-rating). Since 5 hearts is the best possible, a downward adjustment to "okay" suggests a lack of positivity or a specific strategic choice.
+
+Wait, let's refine the "Nice" vs "Mean" directionality relative to the truth.
+If Truth = 5 (Amazing):
+- Honest says "Amazing".
+- Nice might say "Amazing" (can't really go higher). Or perhaps "Good" is safer? But usually, Nice pushes *up* from the truth. If truth is max, Nice stays at max.
+- Mean pushes *down*. If truth is 5, Mean might say "Bad" or "Okay".
+
+If Truth = 1 (Terrible):
+- Honest says "Terrible".
+- Nice pushes *up* (says "Okay" or "Good").
+- Mean says "Terrible".
+
+In our scenario, Truth is 5. Grace said "Okay". This is a downward shift. This strongly suggests the goal was not honest (who calls a 5 amazing thing just 'okay'?) and likely not nice (why downgrade perfection?). It points toward a goal where she downgraded the assessment.
+
+However, we must model the general mechanism. The speaker selects a word $w$ to maximize a utility function involving the literal meaning of $w$ given the hearts $h$, plus a bias term depending on the goal $g$. Alternatively, we can model it as a noisy channel or a pragmatic selection where the speaker considers what the listener would infer. Given the prompt structure usually implies a simpler probabilistic mapping:
+The probability of saying $w$ given hearts $h$ and goal $g$ is proportional to $\text{literal\_meaning}(w, h) \times \text{goal\_bias}(w, g)$.
+Or, perhaps the goal determines the *target* hearts, and then the word is selected based on the target?
+Let's stick to the utility framework often used in these scenarios: The speaker picks the word that best describes their feeling *given their goal*.
+Actually, a common pattern in these problems is that the "Goal" acts as a filter or a modifier on the reporting strategy.
+Let's assume the standard pragmatic model:
+1. Draw Goal ($Honest, Nice, Mean$).
+2. Determine Hearts ($1..5$).
+3. Select Word: The speaker chooses the word $w$ that maximizes $U(w) = \text{literal\_meaning}(w, \text{hearts}) + \text{bonus}(w, \text{goal})$.
+   - Honest: Bonus is 0. Picks word closest to true hearts.
+   - Nice: Bonus favors positive words ('good', 'amazing'). Even if hearts are low, they pick high words. If hearts are high, they definitely pick high words.
+   - Mean: Bonus favors negative words ('bad', 'terrible'). Even if hearts are high, they might pick lower words to be critical/mean.
+
+In this specific case: Hearts=5. Said="Okay".
+"Okay" is a middle word (3 hearts equivalent).
+If Honest: Would say "Amazing" (5). Probability of saying "Okay" is low.
+If Nice: Wants to be positive. "Okay" is neutral/mildly positive. Why not "Amazing"? Maybe "Nice" means "don't overdo it"? Unlikely. Usually Nice = Over-rate. So Nice should say "Amazing".
+If Mean: Wants to be negative/critical. "Okay" is much lower than "Amazing". This fits the "Mean" profile of underrating a great performance.
+
+Therefore, the inference should favor 'mean' or at least rule out 'honest'.
+
+Let's verify the dependencies.
+- `grace_hearts`: The internal state (1-5).
+- `grace_goal`: The intention (honest, nice, mean).
+- `grace_said_to_heather`: The utterance. Depends on `grace_hearts` and `grace_goal`.
+
+<START_CONCEPT_TRACE>
+- grace_hearts
+- grace_goal
+- grace_said_to_heather
+  - depends on: grace_hearts, grace_goal
+</END_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+Based on the scenario and the logic derived above, here is the WebPPL code.
+
+```javascript
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper to get the set of possible words and their approximate heart values for bias calculation
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var word_values = [1, 2, 3, 4, 5]; // Mapping words to heart scales for bias logic
+
+// Define the goals
+var goals = ['honest', 'nice', 'mean'];
+
+// CONDITIONS
+// Grace actually felt that Heather's presentation deserved 5 out of 5 hearts.
+condition(hearts('grace') == 5);
+
+// "Your presentation was okay," Grace said to Heather.
+observe(grace_said_to_heather(), "okay");
+
+// QUERIES
+// Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest?
+grace_goal() == 'honest'
+
+// Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice?
+grace_goal() == 'nice'
+
+// Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean?
+grace_goal() == 'mean'
+
+// MODEL DEFINITIONS
+
+// Function to retrieve Grace's internal feeling (memoized so it stays constant)
+var hearts = function(name) {
+  return mem(function() {
+    // Uniform prior over 1 to 5 hearts
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+};
+
+// Function to retrieve Grace's communicative goal (memoized)
+var grace_goal = function() {
+  return mem(function() {
+    // Uniform prior over goals
+    return categorical([1/3, 1/3, 1/3], goals);
+  });
+};
+
+// Function determining what Grace said
+var grace_said_to_heather = function() {
+  return mem(function() {
+    var h = hearts('grace');
+    var g = grace_goal();
+    
+    // Calculate the probability of each word being chosen
+    // We use a softmax-like approach or factor-based selection.
+    // The score of a word w is composed of:
+    // 1. How accurately w describes h (using the provided helper)
+    // 2. A bias based on the goal g.
+    
+    var scores = map(function(w) {
+      // Base accuracy: how well does word w match hearts h? (0 to 1)
+      var accuracy = literal_meaning({word: w, hearts: h});
+      
+      // Goal Bias:
+      // Honest: No extra bias.
+      // Nice: Add bonus for positive words (values > h). 
+      //       If w is very positive, boost it.
+      // Mean: Add bonus for negative words (values < h).
+      //       If w is very negative, boost it.
+      
+      var w_val = word_values[words.indexOf(w)];
+      var bias = 0;
+      
+      if (g === 'nice') {
+        // Nice speakers prefer higher-rated words.
+        // Boost increases if the word is more positive than the current hearts?
+        // Actually, usually 'Nice' implies ignoring the negative truth and saying something good.
+        // So simply boosting all positive words generally works, or specifically those >= h.
+        // Let's boost words that are positive (val >= 4) slightly, or val > h significantly.
+        if (w_val >= 4) { bias += 0.5; } 
+        if (w_val > h) { bias += 0.5; } // Downplaying bad stuff / Upgrading
+      } else if (g === 'mean') {
+        // Mean speakers prefer lower-rated words.
+        // Boost words that are negative (val <= 2) or val < h.
+        if (w_val <= 2) { bias += 0.5; }
+        if (w_val < h) { bias += 0.5; } // Underrating good stuff
+      }
+      
+      // Combine accuracy and bias. 
+      // We multiply accuracy by (1 + bias) or add log-bias? 
+      // Since accuracy is 0-1, adding a small constant bias works if we treat it as log-prob space later,
+      // but here we are defining a distribution.
+      // Let's treat the final value as the unnormalized probability.
+      // Accuracy is roughly P(word | hearts).
+      // We adjust this probability mass towards the goal-congruent words.
+      
+      // Simple heuristic: Final Score = Accuracy + Bias
+      // We clamp to ensure non-negative.
+      return Math.max(0.01, accuracy + bias);
+    }, words);
+    
+    // Normalize scores to probabilities
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    
+    // Sample the word based on these probabilities
+    return categorical(probs, words);
+  });
+};
+```
+<END_SCRATCHPAD>

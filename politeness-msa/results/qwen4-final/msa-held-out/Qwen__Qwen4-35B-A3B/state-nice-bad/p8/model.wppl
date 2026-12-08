@@ -1,0 +1,81 @@
+<START_WEBPPL_MODEL>
+
+// Source: Inspired by Frank & Goodman (2012) RSA and the literal_meaning framework
+// Models how a speaker who wants to be nice may soften their feedback.
+
+var model = function() {
+
+  // Matt's actual feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior is uniform over the five levels.
+  var actual_feeling_prior = function({speaker}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  }
+
+  // Whether the speaker wants to be nice (a social disposition).
+  // Prior: roughly even odds.
+  var wanted_to_be_nice = function({person}) {
+    return flip(0.5)
+  }
+
+  // The set of possible utterances and their corresponding heart-level meanings.
+  // Each word maps to a heart value that represents its literal meaning.
+  var utteranceWords = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utteranceHearts = [1, 2, 3, 4, 5]
+
+  // A pragmatic speaker model: given Matt's true feeling and whether he wants to be nice,
+  // he chooses an utterance. He weighs how accurately the word reflects his true feeling
+  // (via literal_meaning) against his desire to be nice (softening negative feedback).
+  var speaker_said = function({speaker, listener, question}) {
+    return Infer({method: 'enumerate', model: function() {
+      var feeling = actual_feeling_prior({speaker: speaker})
+      var nice = wanted_to_be_nice({person: speaker})
+
+      // Choose which word to say
+      var chosen_utterance = uniformDraw(utteranceWords)
+      var chosen_heart = _.find(function(h) {
+        return utteranceWords[_.indexOf(utteranceWords, chosen_utterance)] === chosen_utterance
+      }, [chosen_utterance])
+
+      // Get the heart level for the chosen utterance
+      var utterance_heart = utteranceHearts[_.indexOf(utteranceWords, chosen_utterance)]
+
+      // How well does this word describe Matt's true feeling? (0 to 1)
+      var accuracy = literal_meaning({word: chosen_utterance, hearts: feeling})
+
+      // Niceness factor: if Matt wants to be nice, he prefers words that are
+      // more positive than his true feeling (i.e., softer language).
+      // If he doesn't want to be nice, niceness has no effect.
+      var niceness_bonus = nice ? Math.max(0, (utterance_heart - feeling) * 0.3) : 0
+
+      // Combined utility: accuracy in describing true feeling + bonus for being nice
+      var utility = accuracy + niceness_bonus
+
+      // Factor in the combined utility
+      factor(utility > 0 ? Math.log(Math.max(utility, 0.001)) : -10)
+
+      return chosen_utterance
+    }})
+  }
+
+  // CONDITIONS
+  // Matt wanted to be nice.
+  condition(wanted_to_be_nice({person: 'matt'}))
+
+  // "Your movie was bad," Matt said to Larry.
+  observe(speaker_said({speaker: 'matt', listener: 'larry', question: 'how_was_my_movie'}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's movie?
+  var matt_actual_feeling = actual_feeling_prior({speaker: 'matt'})
+
+  return {
+    query1: matt_actual_feeling
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

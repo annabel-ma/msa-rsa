@@ -1,0 +1,117 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp5o1tc7va.wppl:123
+
+122|   // "Your song was amazing," Steven said to Zack.
+123|   observe(said({speaker: 'steven', hearts: steven_hearts('steven')}), "amazing")
+     --^
+124|
+*/
+<START_WEBPPL_MODEL>
+// Helper: utterance options with their associated heart values for literal_meaning
+var utteranceOptions = [
+  {word: 'terrible', hearts: 1},
+  {word: 'bad',      hearts: 2},
+  {word: 'okay',     hearts: 3},
+  {word: 'good',     hearts: 4},
+  {word: 'amazing',  hearts: 5}
+]
+
+var utteranceWords = map(function(opt) { return opt.word }, utteranceOptions)
+
+// Prior over Steven's true feeling (1-5 hearts, uniform before any information)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over Steven's communicative goal
+var goalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// For each utterance option, compute how well it matches a target feeling level.
+// Returns an array of probabilities (one per word) given the target hearts.
+var wordProbsGivenTarget = cache(function(targetHearts) {
+  var rawScores = map(function(opt) {
+    // literal_meaning returns 0-1; add small epsilon to avoid zero probability
+    return Math.max(literal_meaning({word: opt.word, hearts: targetHearts}), 0.01)
+  }, utteranceOptions)
+  var totalScore = sum(rawScores)
+  return map(function(s) { return s / totalScore }, rawScores)
+})
+
+// Determine the target heart level Steven wants to convey based on his goal and true feeling.
+var targetHeartsForGoal = function(hearts, goal) {
+  return goal === 'honest' ? hearts :
+         goal === 'nice'   ? Math.min(5, hearts + 2) :
+                             Math.max(1, hearts - 2)
+}
+
+// Pragmatic speaker model: Steven chooses an utterance based on his true feeling and goal.
+// Takes {speaker, hearts} and returns a distribution over utterances, marginalizing over goals.
+var said = cache(function(args) {
+  var h = args.hearts
+  var goalList = ['honest', 'nice', 'mean']
+
+  // Build flat lists of all (goal, word) pairs and their joint probabilities
+  var allGoals = []
+  var allWords = []
+  var allProbs = []
+
+  var buildPairs = function(goal) {
+    var th = targetHeartsForGoal(h, goal)
+    var wprobs = wordProbsGivenTarget(th)
+    var goalProb = 1 / 3
+    var addPair = function(wi) {
+      allGoals.push(goal)
+      allWords.push(utteranceWords[wi])
+      allProbs.push(wprobs[wi] * goalProb)
+    }
+    mapIndexed(function(i, x) { addPair(i) }, utteranceWords)
+  }
+
+  map(function(g) { buildPairs(g) }, goalList)
+
+  // Normalize into a proper distribution
+  var total = sum(allProbs)
+  var normalizedProbs = map(function(p) { return p / total }, allProbs)
+
+  return categorical({vs: allWords, ps: normalizedProbs})
+})
+
+var model = function() {
+  // Steven's true feeling about the song (1-5 hearts)
+  var steven_hearts = mem(function() { return heartsPrior() })
+
+  // Steven's communicative goal
+  var goal = mem(function() { return goalPrior() })
+
+  // CONDITIONS
+  // Steven actually felt that Zack's song deserved 1 out of 5 hearts.
+  condition(steven_hearts('steven') == 1)
+  // "Your song was amazing," Steven said to Zack.
+  observe(said({speaker: 'steven', hearts: steven_hearts('steven')}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal() == 'honest',
+    query2: goal() == 'nice',
+    query3: goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

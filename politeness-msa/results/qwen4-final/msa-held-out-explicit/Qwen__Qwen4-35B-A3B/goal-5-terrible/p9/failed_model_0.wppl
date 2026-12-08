@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpdzu094xi.wppl:93
+
+92|   // "Your movie was terrible," Zack said to Steven.
+93|   observe(speaker_said({speaker: 'zack', about: 'steven', hearts: 5}), "terrible")
+    --^
+94|
+*/
+<START_WEBPPL_MODEL>
+// Model: Zack's utterance about Steven's movie, with goals of honesty, niceness, and meanness.
+
+var model = function() {
+  // Zack's true feeling about the movie (1-5 hearts scale)
+  var zack_hearts = mem(function(about) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Zack's dominant goal: honest, nice, or mean
+  var zack_goal = mem(function(speaker) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // How likely is each utterance given the speaker's goal and the true hearts?
+  var speaker_said = function({speaker, about, hearts}) {
+    var goal = zack_goal(speaker)
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    if (goal === 'honest') {
+      // Honest speaker uses literal_meaning to pick the best word for their feeling
+      var probs = map(function(u) {
+        return literal_meaning({word: u, hearts: hearts})
+      }, utterances)
+      var total = sum(probs)
+      return categorical({vs: utterances, ps: map(function(p) { return p / total }, probs)})
+    } else if (goal === 'nice') {
+      // Nice speaker picks a positive-sounding word regardless of true feeling
+      var probs = map(function(u) {
+        var lm = literal_meaning({word: u, hearts: hearts})
+        // Boost positive words, suppress negative ones
+        var positivity = u === 'amazing' ? 0.9 : u === 'good' ? 0.8 : u === 'okay' ? 0.3 : u === 'bad' ? 0.05 : 0.02
+        return Math.max(lm * 0.1, positivity)
+      }, utterances)
+      var total = sum(probs)
+      return categorical({vs: utterances, ps: map(function(p) { return p / total }, probs)})
+    } else {
+      // Mean speaker picks a negative-sounding word regardless of true feeling
+      var probs = map(function(u) {
+        var lm = literal_meaning({word: u, hearts: hearts})
+        // Boost negative words, suppress positive ones
+        var negativity = u === 'terrible' ? 0.9 : u === 'bad' ? 0.8 : u === 'okay' ? 0.3 : u === 'good' ? 0.05 : 0.02
+        return Math.max(lm * 0.1, negativity)
+      }, utterances)
+      var total = sum(probs)
+      return categorical({vs: utterances, ps: map(function(p) { return p / total }, probs)})
+    }
+  }
+
+  // CONDITIONS
+  // Zack actually felt that Steven's movie deserved 5 out of 5 hearts.
+  condition(zack_hearts('steven') == 5)
+  // "Your movie was terrible," Zack said to Steven.
+  observe(speaker_said({speaker: 'zack', about: 'steven', hearts: 5}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = zack_goal('zack')
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

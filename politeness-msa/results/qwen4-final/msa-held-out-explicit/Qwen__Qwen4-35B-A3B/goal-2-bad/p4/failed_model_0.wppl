@@ -1,0 +1,122 @@
+/* ERROR:
+ReferenceError: exp is not defined
+    at header.wppl:101
+
+100|     } else {
+101|       var val = apply(f, arguments);
+     ----------------^
+102|       globalStore[stringedArgs] = val;
+
+    at /tmp/tmpgbhhmmuu.wppl:128
+
+127|     // "Your song was bad," Bob said to John.
+128|     observe(bobs_speech(), "bad")
+     ------------^
+129|
+*/
+<START_WEBPPL_MODEL>
+// A model of Bob's feedback to John about his song, using a goal-based pragmatic speaker model.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The words Bob could use and their "ideal" heart ratings (1=terrible to 5=amazing).
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Bob's actual feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var bobs_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Bob's three communicative goal strengths: how much he cares about being honest, nice, or mean.
+    // Each is drawn independently from a Beta-like distribution over [0, 1].
+    var honesty_strength = mem(function() {
+        return beta(2, 2)
+    })
+    var niceness_strength = mem(function() {
+        return beta(2, 2)
+    })
+    var meanness_strength = mem(function() {
+        return beta(2, 2)
+    })
+
+    // The utility of saying a given word, given Bob's true feeling and his goals.
+    // - Honesty component: how literally accurate the word is for Bob's true feeling (via literal_meaning).
+    // - Niceness component: how positive the word is relative to Bob's true feeling (upgrading makes John feel good).
+    // - Meanness component: how negative the word is relative to Bob's true feeling (downgrading makes John feel bad).
+    var utterance_utility = function(word) {
+        var h = bobs_hearts()
+        var w = word_hearts[word]
+
+        // How well the word literally describes Bob's feeling (0 to 1).
+        var honesty_score = literal_meaning({word: word, hearts: h})
+
+        // Niceness: how much more positive the word is than Bob truly feels.
+        // If the word implies more hearts than Bob thinks, that's "nice."
+        var niceness_score = Math.max(0, (w - h)) / 4
+
+        // Meanness: how much more negative the word is than Bob truly feels.
+        // If the word implies fewer hearts than Bob thinks, that's "mean."
+        var meanness_score = Math.max(0, (h - w)) / 4
+
+        // Combined utility weighted by goal strengths, plus a small noise term.
+        return honesty_strength() * honesty_score +
+               niceness_strength() * niceness_score +
+               meanness_strength() * meanness_score
+    }
+
+    // Bob's speech: sample an utterance via a softmax over utilities with temperature parameter.
+    var bobs_speech = mem(function() {
+        var temperature = 0.5
+        var log_utilities = map(function(word) {
+            return utterance_utility(word) / temperature
+        }, utterances)
+        return categorical({vs: utterances, ps: exp(log_utilities)})
+    })
+
+    // Helper: determine which goal was dominant (had the highest strength).
+    var dominant_goal = function() {
+        var h = honesty_strength()
+        var n = niceness_strength()
+        var m = meanness_strength()
+        return argMax(function(g) { return g }, 
+                      [{goal: 'honest', strength: h}, 
+                       {goal: 'nice', strength: n}, 
+                       {goal: 'mean', strength: m}]).goal
+    }
+
+    // Query functions: probability that each goal was dominant.
+    var probability_of_honest_goal = function() {
+        return dominant_goal() == 'honest'
+    }
+    var probability_of_nice_goal = function() {
+        return dominant_goal() == 'nice'
+    }
+    var probability_of_mean_goal = function() {
+        return dominant_goal() == 'mean'
+    }
+
+    // CONDITIONS
+    // Bob actually felt that John's song deserved 2 out of 5 hearts.
+    condition(bobs_hearts() == 2)
+
+    // "Your song was bad," Bob said to John.
+    observe(bobs_speech(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Bob said, how likely do you think it is that Bob's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Bob said, how likely do you think it is that Bob's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Bob said, how likely do you think it is that Bob's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_honest_goal(),
+        query2: probability_of_nice_goal(),
+        query3: probability_of_mean_goal()
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,88 @@
+<START_WEBPPL_MODEL>
+// Model of George's feedback to Henry about his song.
+// Hearts scale: 1 (worst) to 5 (best). Goals are continuous in [0, 1].
+
+var model = function() {
+    // CONDITIONS
+    // George actually felt that Henry's song deserved 4 out of 5 hearts.
+    var hearts = mem(function() { return 4 })
+
+    // QUERIES
+    // Query 1: Based on what George said, how likely do you think it is that George's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what George said, how likely do you think it is that George's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what George said, how likely do you think it is that George's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+
+    // --- Background knowledge functions ---
+
+    // The set of possible utterances George could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Map each word to its heart level for literal meaning computation.
+    var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // How well a word literally describes the true feeling (0 to 1).
+    // Uses the provided literal_meaning helper which returns how well a word
+    // describes a feeling given the hearts value.
+    var literalMeaningOfWord = function(word, h) {
+        return literal_meaning({word: word, hearts: h})
+    }
+
+    // Compute the speaker utility for saying a given word, combining honesty, niceness, and meanness goals.
+    // - Honesty: reward for choosing a word whose literal meaning matches the true feeling.
+    // - Niceness: reward for choosing a word that is more positive than the truth (makes listener feel good).
+    // - Meanness: reward for choosing a word that is more negative than the truth (makes listener feel bad).
+    var speakerUtility = function(word, h, honesty, niceness, meanness) {
+        var lm = literalMeaningOfWord(word, h)
+        var wordH = wordHearts[word]
+
+        // Honesty component: how accurately the word reflects the true feeling.
+        var honestyScore = lm
+
+        // Niceness component: how much more positive the word is relative to the truth.
+        // If the word overstates the feeling (wordH > h), that's nice.
+        var nicenessScore = Math.max(0, (wordH - h) / 4)
+
+        // Meanness component: how much more negative the word is relative to the truth.
+        // If the word understates the feeling (wordH < h), that's mean.
+        var meannessScore = Math.max(0, (h - wordH) / 4)
+
+        // Combined utility: weighted sum of goal satisfactions.
+        return honesty * honestyScore + niceness * nicenessScore + meanness * meannessScore
+    }
+
+    // Pragmatic speaker: chooses a word via softmax over utilities weighted by goals.
+    var speaker = function(honesty, niceness, meanness) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            var u = speakerUtility(word, hearts(), honesty, niceness, meanness)
+            factor(u * 10) // temperature parameter to sharpen or soften choices
+            return word
+        }})
+    }
+
+    // --- Latent variables drawn inside the model ---
+
+    // George's communicative goals: honesty, niceness, and meanness, each independently from Beta(1,1) ~ Uniform(0,1).
+    var honesty = mem(function() { return beta(1, 1) })
+    var niceness = mem(function() { return beta(1, 1) })
+    var meanness = mem(function() { return beta(1, 1) })
+
+    // CONDITIONS
+    // George actually felt that Henry's song deserved 4 out of 5 hearts.
+    condition(hearts() === 4)
+    // "Your song was good," George said to Henry.
+    observe(speaker(honesty(), niceness(), meanness()), "good")
+
+    // QUERIES
+    return {
+        query1: honesty(),
+        query2: niceness(),
+        query3: meanness()
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

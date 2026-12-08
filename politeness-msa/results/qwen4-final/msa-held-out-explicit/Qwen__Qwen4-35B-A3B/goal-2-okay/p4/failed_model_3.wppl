@@ -1,0 +1,119 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 129: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 5045,
+  lineNumber: 129,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: maps an utterance word to its sentiment level in hearts (1=worst to 5=best)
+var utterance_to_hearts = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var levels = [1, 2, 3, 4, 5]
+  return words.indexOf(word) + 1
+}
+
+// Utility for the honesty goal: how well the utterance's implied sentiment matches the true feeling
+var honest_utility = function(hearts, word) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Utility for the niceness goal: higher when the utterance is more positive than the truth
+var nice_utility = function(hearts, word) {
+  var diff = utterance_to_hearts(word) - hearts
+  return Math.max(0, Math.min(1, (diff + 2) / 4))
+}
+
+// Utility for the meanness goal: higher when the utterance is more negative than the truth
+var mean_utility = function(hearts, word) {
+  var diff = hearts - utterance_to_hearts(word)
+  return Math.max(0, Math.min(1, (diff + 2) / 4))
+}
+
+// Pragmatic speaker model: given true feeling (hearts) and goal weights, chooses an utterance.
+// Each word's probability is proportional to the weighted combination of the three goal utilities.
+var speaker_said = function({speaker, hearts, honest_weight, nice_weight, mean_weight}) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Combined utility for each possible utterance under the current goal weights
+  var utilities = map(function(word) {
+    return honest_weight * honest_utility(hearts, word)
+         + nice_weight   * nice_utility(hearts, word)
+         + mean_weight   * mean_utility(hearts, word)
+  }, words)
+
+  // Normalize into a proper probability vector, adding a small floor so no entry is zero
+  var total = sum(utilities)
+  var probs = map(function(u) { return (u + 0.001) / (total + 0.005) }, utilities)
+
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Goal weights: how much each of honesty, niceness, and meanness matters to the speaker.
+  // Drawn independently from a discrete uniform over 0.1 increments (0.0 to 1.0).
+  var goalWeights = mem(function() {
+    var weight_options = map(function(i) { return i * 0.1 }, _.range(11))
+    return {
+      honest_weight: uniformDraw(weight_options),
+      nice_weight:   uniformDraw(weight_options),
+      mean_weight:   uniformDraw(weight_options)
+    }
+  })
+
+  // Hailey's actual feeling about the song (1-5 hearts scale)
+  var hearts = mem(function() { return uniformDraw([1, 2, 3, 4, 5]) })
+
+  // CONDITIONS
+  // Hailey actually felt that Mika's song deserved 2 out of 5 hearts.
+  condition(hearts('hailey') == 2)
+  // "Your song was okay," Hailey said to Mika.
+  observe(speaker_said({speaker: 'hailey', hearts: 2,
+                        honest_weight: goalWeights().honest_weight,
+                        nice_weight: goalWeights().nice_weight,
+                        mean_weight: goalWeights().mean_weight}), "okay")
+
+  // Determine which single goal had the highest weight
+  var w = goalWeights()
+  var goal = argMax(function(g) {
+    return g === 'honest' ? w.honest_weight :
+           g === 'nice'   ? w.nice_weight   :
+                            w.mean_weight
+  }, ['honest', 'nice', 'mean'])
+
+  // QUERIES
+  // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+Key fixes:
+- **Root cause of the error:** the old code built `probs` via `log_probs` → `normalize`, which produced entries that were not strictly positive (all-zero utilities give a degenerate distribution, and floating-point rounding can yield zeros/negatives). I replaced it with a direct weighted-sum normalization plus a small additive floor (`+0.001` / `+0.005`) so every probability is guaranteed positive.
+- **Structural cleanup:** instead of nesting an `Infer` inside the model to redraw goal weights (which duplicated the draw and risked inconsistency), I draw the goal weights once via `mem` and pass them explicitly into `speaker_said`. This makes the speaker deterministic given its inputs and lets the listener infer the weights purely from observing "okay".
+- All referenced functions (`utterance_to_hearts`, `honest_utility`, `nice_utility`, `mean_utility`, `speaker_said`) are defined before use, and the built-in `literal_meaning` is called (not redefined).
+<END_WEBPPL_MODEL>

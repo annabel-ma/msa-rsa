@@ -1,0 +1,131 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model of Ann's communicative word choice given her true feeling and dominant goal
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible words to describe a painting, from worst to best.
+    var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Ann's actual feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Diana had no idea what people thought, so there is no prior information; uniform over 1-5.
+    var hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: each goal has a base salience that varies by person and situation.
+    // These are drawn independently and determine which goal dominates.
+    var goalWeights = mem(function(person) {
+      var honest_weight = gaussian(0, 1)
+      var nice_weight = gaussian(0, 1)
+      var mean_weight = gaussian(0, 1)
+      return {honest: honest_weight, nice: nice_weight, mean: mean_weight}
+    })
+
+    // The dominant goal is the one with the highest weight.
+    var dominantGoal = mem(function(person) {
+      var weights = goalWeights(person)
+      var goals = ["honest", "nice", "mean"]
+      var wts = [weights.honest, weights.nice, weights.mean]
+      var maxWeight = Math.max(wts[0], wts[1], wts[2])
+      var result = wts[0] == maxWeight ? "honest" :
+                   wts[1] == maxWeight ? "nice" :
+                   "mean"
+      return result
+    })
+
+    // Given the speaker's true feeling (hearts) and dominant goal, choose a word.
+    // We use literal_meaning to get how well each word describes the true feeling,
+    // then adjust based on the goal:
+    //   - Honest: pick word proportional to literal match with true feeling
+    //   - Nice: shift toward higher-rated words (add bonus for positive words)
+    //   - Mean: shift toward lower-rated words (add bonus for negative words)
+    var said = mem(function(person) {
+      var h = hearts(person)
+      var goal = dominantGoal(person)
+
+      // Compute utility for each word under this goal
+      var utilities = mapIndexed(function(i, word) {
+        // How well does this word literally describe the true feeling?
+        var lm = literal_meaning({word: word, hearts: h})
+
+        // Word positivity: 0 for "terrible" to 1 for "amazing"
+        var word_positivity = i / (words.length - 1)
+
+        return goal == "honest" ? lm :
+               goal == "nice" ? lm + 0.5 * word_positivity :
+               lm + 0.5 * (1 - word_positivity)
+      }, words)
+
+      // Convert utilities to probabilities via softmax-like approach
+      var ps = map(function(u) { return Math.exp(u * 3) }, utilities)
+      var total = sum(ps)
+      var normalized_ps = map(function(p) { return p / total }, ps)
+
+      // Sample a word from the distribution
+      return categorical({vs: words, ps: normalized_ps})
+    })
+
+    // CONDITIONS
+    // Ann actually felt that Diana's painting deserved 5 out of 5 hearts.
+    condition(hearts('ann') == 5)
+    // "Your painting was amazing," Ann said to Diana.
+    factor(said('ann') == "amazing" ? 0 : -1e9)
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = dominantGoal('ann')
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

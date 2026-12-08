@@ -1,0 +1,110 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpcrswgt9c.wppl:117
+
+116|   // "Your painting was amazing," Hailey said to Mika.
+117|   observe(speaker_said({speaker: 'hailey', listener: 'mika'}), "amazing")
+     --^
+118|
+*/
+<START_WEBPPL_MODEL>
+// Model: Hailey's communicative goal inference given her true feeling and utterance.
+
+// The word options Hailey could use, ordered from worst to best.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Map a word to its corresponding heart level (1-5).
+var word_to_hearts = function(word) {
+  var index = _.indexOf(words, word)
+  return index + 1
+}
+
+// Map hearts (1-5) to the most fitting word label.
+var hearts_to_word = function(h) {
+  if (h <= 1) return 'terrible'
+  if (h <= 2) return 'bad'
+  if (h <= 3) return 'okay'
+  if (h <= 4) return 'good'
+  return 'amazing'
+}
+
+// Hailey's true feeling about the painting on a scale of 1 to 5 hearts.
+var hearts = mem(function(who) {
+  // Prior over how someone might feel about a painting; uniform over 1-5.
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Hailey's communicative goal when answering Mika.
+var haileys_goal = mem(function(speaker) {
+  // Equal prior over honest, nice, and mean goals.
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Given a goal and true feeling, what word does the speaker say?
+// Uses literal_meaning to softly map hearts to words, then adjusts based on goal.
+var speaker_said = function({speaker, listener}) {
+  var true_hearts = hearts(speaker)
+  var goal = haileys_goal(speaker)
+
+  // Compute a distribution over words depending on the goal.
+  if (goal === 'honest') {
+    // Honest speaker says the word that best matches their true feeling.
+    // Use literal_meaning to get soft probabilities for each word.
+    var probs = map(function(w) {
+      return literal_meaning({word: w, hearts: true_hearts})
+    }, words)
+    // Normalize to ensure valid distribution.
+    var total = sum(probs)
+    var normalized = map(function(p) { return p / total }, probs)
+    return categorical({vs: words, ps: normalized})
+  } else if (goal === 'nice') {
+    // Nice speaker inflates: shifts toward more positive words.
+    // They boost the probability of higher-rated words.
+    var inflated_hearts = Math.min(true_hearts + 1, 5)
+    var probs = map(function(w) {
+      return literal_meaning({word: w, hearts: inflated_hearts})
+    }, words)
+    var total = sum(probs)
+    var normalized = map(function(p) { return p / total }, probs)
+    return categorical({vs: words, ps: normalized})
+  } else {
+    // Mean speaker deflates: shifts toward more negative words.
+    var deflated_hearts = Math.max(true_hearts - 1, 1)
+    var probs = map(function(w) {
+      return literal_meaning({word: w, hearts: deflated_hearts})
+    }, words)
+    var total = sum(probs)
+    var normalized = map(function(p) { return p / total }, probs)
+    return categorical({vs: words, ps: normalized})
+  }
+}
+
+var model = function() {
+  // CONDITIONS
+  // Hailey actually felt that Mika's painting deserved 4 out of 5 hearts.
+  condition(hearts('hailey') == 4)
+  // "Your painting was amazing," Hailey said to Mika.
+  observe(speaker_said({speaker: 'hailey', listener: 'mika'}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: haileys_goal('hailey') == "honest",
+    query2: haileys_goal('hailey') == "nice",
+    query3: haileys_goal('hailey') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

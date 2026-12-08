@@ -1,0 +1,70 @@
+/* ERROR:
+ReferenceError: hearts is not defined
+    at /tmp/tmpo_cqd7u2.wppl:82
+
+81|     // James actually felt that Kyle's app deserved 3 out of 5 hearts.
+82|     condition(hearts == 3)
+    --------------^
+83|     // "Your app was okay," James said to Kyle.
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words James could use to describe the app.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The set of possible goals that could influence word choice.
+    var goalOptions = ['honest', 'nice', 'mean']
+
+    // How much each goal matters to James in this situation. Drawn from a Dirichlet distribution
+    // so that weights vary across people and situations. Each component has prior strength 1.0.
+    var goals = mem(function() {
+        return dirichlet({ps: [1.0, 1.0, 1.0], vs: goalOptions})
+    })
+
+    // The dominant goal is the one with the highest weight.
+    var dominantGoal = mem(function() {
+        return argMax(function(g) { return goals()[g] }, goalOptions)
+    })
+
+    // Given the true feeling (hearts) and the dominant goal, choose a word.
+    // Under honesty: pick the word whose literal meaning best matches the true feeling.
+    // Under niceness: aim for the most positive word (highest literal meaning).
+    // Under meanness: aim for the most negative word (lowest literal meaning).
+    // A noise term ensures any word remains possible regardless of goal.
+    var james_said_dist = function() {
+        var h = hearts
+        var g = dominantGoal()
+        var noise = 0.2
+        var ps = map(function(word) {
+            var lm = literal_meaning({word: word, hearts: h})
+            var target = g == 'honest' ? lm :
+                         g == 'nice'  ? Math.max.apply(null, map(function(w) { return literal_meaning({word: w, hearts: h}) }, words)) :
+                                        Math.min.apply(null, map(function(w) { return literal_meaning({word: w, hearts: h}) }, words))
+            return noise + (1 - noise) * Math.max(0, 1 - Math.abs(lm - target))
+        }, words)
+        return categorical({vs: words, ps: ps})
+    }
+
+    // CONDITIONS
+    // James actually felt that Kyle's app deserved 3 out of 5 hearts.
+    condition(hearts == 3)
+    // "Your app was okay," James said to Kyle.
+    observe(james_said_dist(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: dominantGoal() == "honest",
+        query2: dominantGoal() == "nice",
+        query3: dominantGoal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

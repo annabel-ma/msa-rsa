@@ -1,0 +1,79 @@
+/* ERROR:
+Error: Parameter "alpha" missing from Dirichlet distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpitl1b4v_.wppl:51
+
+50|   var goal_weights = mem(function({person}) {
+51|     return dirichlet({a: [1, 1, 1]})
+    -----------^
+52|   })
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+  // Albert heard Frank's monologue and formed a genuine feeling about it.
+  // Prior over how Albert actually felt: uniform across 1-5 hearts.
+  var actual_feeling_hearts = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights drawn per person and situation from a Dirichlet distribution.
+  // Honesty: prefer words matching true feeling. Niceness: prefer positive words. Meanness: prefer negative words.
+  var goal_weights = mem(function({person}) {
+    return dirichlet({a: [1, 1, 1]})
+  })
+
+  // Whether this person's niceness weight dominates their other goals.
+  var wanted_to_be_nice = function(person) {
+    var w = goal_weights({person: person})
+    return w[1] > w[0] && w[1] > w[2]
+  }
+
+  // The five possible utterances and their ideal heart levels.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var ideal_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // Albert chooses an utterance by maximizing a weighted combination of honesty, niceness, and meanness.
+  // Honesty: literal_meaning of the word for his true feeling (higher = more honest).
+  // Niceness: ideal heart level of the word (higher = makes listener feel better).
+  // Meanness: inverse of ideal heart level (lower ideal = makes listener feel worse).
+  var speaker_said = function({person, words}) {
+    var hearts = actual_feeling_hearts({person: person})
+    var w = goal_weights({person: person})
+    var chosen = categorical(
+      map(function(u) {
+        return Math.exp(w[0] * literal_meaning({word: u, hearts: hearts}) +
+                        w[1] * ideal_hearts[u] / 5 +
+                        w[2] * (6 - ideal_hearts[u]) / 5)
+      }, utterances),
+      utterances
+    )
+    return chosen === words
+  }
+
+  // CONDITIONS
+  // Albert wanted to be nice.
+  condition(wanted_to_be_nice('albert'))
+
+  // "Your monologue was terrible," Albert said to Frank.
+  observe(speaker_said({person: 'albert', words: 'terrible'}), 'terrible')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Albert actually felt about Frank's monologue?
+  return {
+    query1: actual_feeling_hearts({person: 'albert'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

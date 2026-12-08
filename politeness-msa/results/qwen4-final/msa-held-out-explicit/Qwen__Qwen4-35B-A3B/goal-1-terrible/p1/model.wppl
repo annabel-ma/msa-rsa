@@ -1,0 +1,89 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Possible words and their corresponding hearts levels (1=worst to 5=best)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = [1, 2, 3, 4, 5]
+
+    // Stephanie's actual feeling about the poem: 1 heart (worst) to 5 hearts (best), uniform prior
+    var hearts_felt = mem(function(person) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Goal strengths: how much each goal matters varies from person to person and situation to situation
+    // Each strength is drawn uniformly from [0, 1]
+    var goal_honest_strength = mem(function(person) {
+        return uniform(0, 1)
+    })
+
+    var goal_nice_strength = mem(function(person) {
+        return uniform(0, 1)
+    })
+
+    var goal_mean_strength = mem(function(person) {
+        return uniform(0, 1)
+    })
+
+    // Word selection: given hearts felt and goal strengths, choose a word
+    // Each word's utility is a weighted combination of how well it serves each goal
+    var word_choice = mem(function(person) {
+        var hearts = hearts_felt(person)
+        var h = goal_honest_strength(person)
+        var n = goal_nice_strength(person)
+        var m = goal_mean_strength(person)
+
+        // Compute utilities for each word based on all three goals
+        var utilities = mapIndexed(function(i, word) {
+            // How well the word describes the true feeling (honesty satisfaction)
+            var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+            // Niceness: prefer words implying higher hearts than truth (inflating perception)
+            var niceness_score = Math.max(0, (word_hearts[i] - hearts) / 4)
+
+            // Meanness: prefer words implying lower hearts than truth (deflating perception)
+            var meanness_score = Math.max(0, (hearts - word_hearts[i]) / 4)
+
+            // Weighted combination of goal satisfactions
+            return h * honesty_score + n * niceness_score + m * meanness_score
+        }, words)
+
+        // Softmax-style selection using factor
+        return Infer({method: 'enumerate', model: function() {
+            var w = categorical({vs: words})
+            var idx = _.indexOf(words, w)
+            factor(utilities[idx])
+            return w
+        }})
+    })
+
+    // What Stephanie actually said to Barbara
+    var stephanie_said = function(person) {
+        return word_choice(person)
+    }
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's poem deserved 1 out of 5 hearts.
+    condition(hearts_felt('stephanie') == 1)
+    // "Your poem was terrible," Stephanie said to Barbara.
+    observe(stephanie_said('stephanie'), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    // We infer which goal was dominant by comparing each goal's strength to the others
+    var h = goal_honest_strength('stephanie')
+    var n = goal_nice_strength('stephanie')
+    var m = goal_mean_strength('stephanie')
+    var max_goal = Math.max(h, n, m)
+    return {
+        query1: h >= max_goal,
+        query2: n >= max_goal,
+        query3: m >= max_goal
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,102 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpmmuxsi4m.wppl:109
+
+108|   // Sarah wanted to be honest.
+109|   condition(honesty >= 0.5)
+     --^
+110|
+*/
+<START_WEBPPL_MODEL>
+// Helper: softmax over an array of scores
+var softmax = function(scores) {
+  var maxScore = max(function(x) { return x }, scores);
+  var exps = map(function(s) { return Math.exp(s - maxScore) }, scores);
+  var total = sum(exps);
+  return map(function(e) { return e / total }, exps);
+};
+
+// The true quality of the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+var solo_quality = function() {
+  // Prior over how good a cello solo might be at a concert
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Sarah's felt evaluation of the solo, influenced by actual quality but with subjective variation.
+// Depends on: solo_quality
+var sarah_hearts_fn = function(sq) {
+  // Sarah's personal taste/mood adds noise to her perception of quality
+  var noise = uniformDraw([-1, 0, 0, 0, 1]);
+  var raw = sq + noise;
+  return Math.max(1, Math.min(5, raw));
+};
+
+// Returns a distribution over what Sarah could say, given her hearts and goal weights.
+// Depends on: sarah_hearts, honesty_level, niceness_level, meanness_level
+var sarah_said_to_lucy_fn = function(hearts, honesty, niceness, meanness) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var word_values = [1, 2, 3, 4, 5];
+
+  // For each possible word, compute utility based on all three goals
+  var utilities = mapIndexed(function(i, wv) {
+    // How well this word literally describes her feeling (0 to 1)
+    var lm = literal_meaning({word: words[i], hearts: hearts});
+
+    // Honesty: prefer words that match her true feeling
+    var honest_utility = lm * honesty;
+
+    // Niceness: prefer positive-sounding words regardless of truth
+    var nice_utility = ((wv - 1) / 4) * niceness;
+
+    // Meanness: prefer negative-sounding words regardless of truth
+    var mean_utility = ((5 - wv) / 4) * meanness;
+
+    return honest_utility + nice_utility + mean_utility;
+  }, word_values);
+
+  // Convert utilities to probabilities via softmax
+  var probs = softmax(utilities);
+
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // The true quality of the solo (1-5 hearts)
+  var sq = mem(function() { return solo_quality(); });
+
+  // Sarah's felt evaluation, influenced by the solo quality with some subjective noise
+  var hearts = mem(function() { return sarah_hearts_fn(sq); });
+
+  // Communicative goals: continuous values between 0 and 1
+  // Most people are somewhat honest and somewhat nice; meanness is rare
+  var honesty = mem(function() { return gamma({shape: 4, rate: 4}) / 8; });   // centered around 0.5
+  var niceness = mem(function() { return gamma({shape: 3, rate: 5}) / 5; });  // centered around 0.6
+  var meanness = mem(function() { return gamma({shape: 1, rate: 8}) / 8; });  // centered around 0.125
+
+  // CONDITIONS
+  // Sarah wanted to be honest.
+  condition(honesty >= 0.5)
+
+  // "Your solo was good," Sarah said to Lucy.
+  observe(sarah_said_to_lucy_fn(hearts, honesty, niceness, meanness), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's solo?
+  return {
+    query1: hearts
+  }
+};
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

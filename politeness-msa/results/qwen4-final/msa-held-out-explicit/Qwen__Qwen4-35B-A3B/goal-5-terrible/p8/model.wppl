@@ -1,0 +1,93 @@
+<START_WEBPPL_MODEL>
+// Helper: map each word to the number of hearts it represents (1-5 scale)
+var word_hearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+var all_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Compute the utility of saying a given word, weighted by goal strengths.
+// honesty_utility: how well the word matches the true feeling (0 to 1)
+// niceness_utility: how much better the word makes things feel vs truth (0 to 1), or 0 if word is not an improvement
+// meanness_utility: how much worse the word makes things feel vs truth (0 to 1), or 0 if word is not a worsening
+var word_utility = function({word, hearts_felt_val, honesty_weight, niceness_weight, meanness_weight}) {
+  var honesty_util = literal_meaning({word: word, hearts: hearts_felt_val})
+  var word_h = word_hearts[word]
+  var niceness_util = Math.max(0, (word_h - hearts_felt_val) / 4)
+  var meanness_util = Math.max(0, (hearts_felt_val - word_h) / 4)
+  return honesty_weight * honesty_util + niceness_weight * niceness_util + meanness_weight * meanness_util
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Kara's true feeling about the poem, on a 1-5 heart scale.
+  var hearts_felt = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights for honesty, niceness, and meanness. These vary from person to person
+  // and situation to situation. We draw them as three independent non-negative values
+  // using exponential distributions (rate=2), then normalize so they sum to 1.
+  var goal_weights = mem(function(person) {
+    // Draw three non-negative weights using exponential distributions (rate=2).
+    var raw = [exponential(2), exponential(2), exponential(2)]
+    var total = sum(raw)
+    return map(function(w) { return w / total }, raw)
+  })
+
+  // The distribution over what Kara could say, determined by her true feeling and goal weights.
+  // She chooses among the five words with probability proportional to exp(motivation_strength * utility).
+  var kara_said = function() {
+    var hw = goal_weights('kara')
+    var honesty_w = hw[0]
+    var niceness_w = hw[1]
+    var meanness_w = hw[2]
+    var hearts_val = hearts_felt('kara')
+
+    // Overall motivation strength scales how sharply she picks the best word.
+    var motivation_strength = 5
+
+    var utilities = map(function(word) {
+      return word_utility({word: word, hearts_felt_val: hearts_val,
+                           honesty_weight: honesty_w, niceness_weight: niceness_w,
+                           meanness_weight: meanness_w})
+    }, all_words)
+
+    // Convert utilities to probabilities via softmax
+    var max_util = max(function(x){return x}, utilities)
+    var probs = map(function(u) { return Math.exp(motivation_strength * (u - max_util)) }, utilities)
+    var prob_sum = sum(probs)
+    var normalized_probs = map(function(p) { return p / prob_sum }, probs)
+
+    return normalized_probs
+  }
+
+  // CONDITIONS
+  // Kara actually felt that Molly's poem deserved 5 out of 5 hearts.
+  condition(hearts_felt('kara') == 5)
+
+  // "Your poem was terrible," Kara said to Molly.
+  var probs = kara_said()
+  var terrible_index = 0 // 'terrible' is the first element in all_words
+  factor(Math.log(probs[terrible_index]))
+
+  // QUERIES
+  // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var gw = goal_weights('kara')
+  return {
+    query1: gw[0] > 0.5 ? 1 : 0,
+    query2: gw[1] > 0.5 ? 1 : 0,
+    query3: gw[2] > 0.5 ? 1 : 0
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

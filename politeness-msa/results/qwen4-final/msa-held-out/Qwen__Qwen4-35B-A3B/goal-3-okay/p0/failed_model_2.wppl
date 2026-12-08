@@ -1,0 +1,86 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp0twk4gh6.wppl:93
+
+92|     // "Your movie was okay," Chris said to Sean.
+93|     observe(speaker_utterance({goal: chris_goal('chris'), hearts: 3}), "okay")
+    ----^
+94|
+*/
+<START_WEBPPL_MODEL>
+var WORDS = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var GOALS = ['honest', 'nice', 'mean']
+var GOAL_PRIOR_PS = [0.5, 0.35, 0.15]
+
+// How well each word matches a given heart level (returns probability 0–1)
+var word_match_probs = function(hearts) {
+    return map(function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+    }, WORDS)
+}
+
+// For a given goal and base word-match probabilities, compute adjusted word probabilities.
+// 'nice' boosts positive words; 'mean' boosts negative words; 'honest' uses literal meaning.
+var probs_for_goal = function(g, base_probs) {
+    var adjusted = mapIndexed(function(i, p) {
+        if (g === 'nice') {
+            // Boost positive words (indices 3='good', 4='amazing')
+            return i >= 3 ? p * 2.5 : p
+        } else if (g === 'mean') {
+            // Boost negative words (indices 0='terrible', 1='bad')
+            return i <= 1 ? p * 2.5 : p
+        } else {
+            // Honest: use literal meaning directly
+            return p
+        }
+    }, base_probs)
+    var total = sum(adjusted)
+    return map(function(p) { return p / total }, adjusted)
+}
+
+// Speaker utterance distribution given a person's name, their true hearts, and their communicative goal.
+var speaker_utterance = cache(function({goal, hearts}) {
+    var base_probs = word_match_probs(hearts)
+    var adjusted = probs_for_goal(goal, base_probs)
+    return categorical({vs: WORDS, ps: adjusted})
+})
+
+var model = function() {
+    // Chris's true feeling about the movie (1 heart = worst, 5 hearts = best)
+    var chris_hearts = mem(function(name) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Chris's communicative goal when answering Sean
+    var chris_goal = mem(function(name) {
+        return categorical({vs: GOALS, ps: GOAL_PRIOR_PS})
+    })
+
+    // CONDITIONS
+    // Chris actually felt that Sean's movie deserved 3 out of 5 hearts.
+    condition(chris_hearts('chris') == 3)
+    // "Your movie was okay," Chris said to Sean.
+    observe(speaker_utterance({goal: chris_goal('chris'), hearts: 3}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: chris_goal('chris') == 'honest',
+        query2: chris_goal('chris') == 'nice',
+        query3: chris_goal('chris') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

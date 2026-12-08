@@ -1,0 +1,148 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 96: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3275,
+  lineNumber: 96,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: the five words Bill could use.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Whether a person wants to be honest (dispositional tendency).
+var honest = function(person) {
+  // Prior probability of being honest is around 0.5 for any given person.
+  return flip(0.5)
+}
+
+// Bill's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+var true_feeling = mem(function() {
+  // Each heart level is equally likely as a prior.
+  uniformDraw([1, 2, 3, 4, 5])
+})
+
+// What Bill says about the poem, given his true feeling and whether he is being honest.
+// Returns a distribution over the five possible words.
+var bill_said = mem(function() {
+  var feeling = true_feeling()
+  var is_honest = honest('bill')
+
+  if (is_honest) {
+    // If honest, Bill chooses a word with probability proportional to how well it matches his feeling.
+    // literal_meaning returns a value between 0 and 1 indicating how aptly each word describes the feeling.
+    var probs = map(function(word) {
+      return literal_meaning({word: word, hearts: feeling})
+    }, words)
+    // Ensure probabilities sum to at least some small epsilon to avoid zero-sum issues.
+    var total = sum(probs)
+    var normalized_probs = total > 0 ? map(function(p) { return p / total }, probs) : [0.2, 0.2, 0.2, 0.2, 0.2]
+    categorical({ps: normalized_probs, vs: words})
+  } else {
+    // If not honest, Bill may say something that doesn't reflect his true feelings; more uniform.
+    categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: words})
+  }
+})
+
+var model = function() {
+  // CONDITIONS
+  // Bill wanted to be honest.
+  condition(honest('bill'))
+
+  // "Your poem was amazing," Bill said to Tom.
+  observe(bill_said(), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's poem?
+  return {
+    query1: true_feeling()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — let me re-examine the error. The issue is `observe(bill_said(), 'amazing')`. In WebPPL, `observe` expects a distribution (the return of an `Infer` call), but `bill_said()` returns the result of `categorical(...)`, which should already be a distribution... 
+
+Actually, looking more carefully at the examples, `observe` in WebPPL works by calling `.score()` on its first argument. The problem might be that `mem()` wrapping causes issues with the distribution object. Let me look at the working example again — in the apple example, `speaker(access, observed)` returns an `Infer(...)` result, and `observe` is called on that.
+
+The real issue is that `bill_said` uses `mem()` which caches the *value*, not the distribution. When `observe` tries to call `.score()` on the cached result, it gets the sampled value rather than the distribution.
+
+The fix is to not use `mem` for `bill_said`, or to restructure so that `observe` works correctly. Actually, looking at the WebPPL semantics more carefully: `observe(dist, value)` should work when `dist` is a stochastic function (like `categorical`). But `mem` wraps the function so it returns a cached sample, not a distribution.
+
+Let me reconsider. The solution is to make `bill_said` return a proper distribution that `observe` can score against. I'll restructure using `Infer`:
+
+<START_WEBPPL_MODEL>
+// Helper: the five words Bill could use.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Whether a person wants to be honest (dispositional tendency).
+var honest = function(person) {
+  // Prior probability of being honest is around 0.5 for any given person.
+  return flip(0.5)
+}
+
+// Bill's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+var true_feeling = mem(function() {
+  // Each heart level is equally likely as a prior.
+  uniformDraw([1, 2, 3, 4, 5])
+})
+
+// What Bill says about the poem, given his true feeling and whether he is being honest.
+// This function returns a distribution over the five possible words.
+var bill_said_dist = function() {
+  var feeling = true_feeling()
+  var is_honest = honest('bill')
+
+  if (is_honest) {
+    // If honest, Bill chooses a word with probability proportional to how well it matches his feeling.
+    // literal_meaning returns a value between 0 and 1 indicating how aptly each word describes the feeling.
+    var probs = map(function(word) {
+      return literal_meaning({word: word, hearts: feeling})
+    }, words)
+    // Ensure probabilities sum to at least some small epsilon to avoid zero-sum issues.
+    var total = sum(probs)
+    var normalized_probs = total > 0 ? map(function(p) { return p / total }, probs) : [0.2, 0.2, 0.2, 0.2, 0.2]
+    return categorical({ps: normalized_probs, vs: words})
+  } else {
+    // If not honest, Bill may say something that doesn't reflect his true feelings; more uniform.
+    return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: words})
+  }
+}
+
+var model = function() {
+  // CONDITIONS
+  // Bill wanted to be honest.
+  condition(honest('bill'))
+
+  // "Your poem was amazing," Bill said to Tom.
+  observe(bill_said_dist(), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's poem?
+  return {
+    query1: true_feeling()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

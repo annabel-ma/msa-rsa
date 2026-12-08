@@ -1,0 +1,169 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 103: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3933,
+  lineNumber: 103,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: given a hearts value and a goal, return the distribution over utterances
+var utteranceDistribution = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Determine the shift in effective hearts based on goal
+  // Nice speakers inflate their assessment; mean speakers deflate it.
+  var shift = goal === 'nice' ? uniformDraw([1, 2]) :
+              goal === 'mean' ? -uniformDraw([1, 2]) :
+              0
+  var effective_hearts = Math.min(Math.max(hearts + shift, 1), 5)
+
+  // Compute how well each word describes the (possibly shifted) feeling
+  var probs = map(function(word) {
+    return literal_meaning({word: word, hearts: effective_hearts})
+  }, words)
+
+  // Normalize to ensure valid probability distribution
+  var total = sum(probs)
+  var normalized_probs = map(function(p) { return p / total }, probs)
+
+  return categorical({vs: words, ps: normalized_probs})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Jasmine's true feeling about the cake on a scale from 1 heart (worst) to 5 hearts (best).
+  var jasmine_hearts = mem(function({athlete}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Jasmine's goal when responding: honest (convey true opinion), nice (inflate positively), or mean (deflate negatively).
+  var jasmine_goal_prior = mem(function() {
+    return uniformDraw(['honest', 'nice', 'mean'])
+  })
+
+  // Sample what Jasmine said based on her true feeling and goal.
+  // utteranceDistribution already returns a distribution, so we call sample on it here.
+  var jasmine_said = mem(function() {
+    return sample(utteranceDistribution(jasmine_hearts({athlete: 'jasmine'}), jasmine_goal_prior()))
+  })
+
+  // CONDITIONS
+  // Jasmine actually felt that Victoria's cake deserved 4 out of 5 hearts.
+  condition(jasmine_hearts({athlete: 'jasmine'}) == 4)
+
+  // "Your cake was amazing," Jasmine said to Victoria.
+  observe(jasmine_said(), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: jasmine_goal_prior() == 'honest',
+    query2: jasmine_goal_prior() == 'nice',
+    query3: jasmine_goal_prior() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+
+Wait — I realize the issue persists. Let me re-examine. The `mem` function caches the result. When `jasmine_said` is called via `mem`, the first time it runs, it calls `sample(utteranceDistribution(...))`. But `utteranceDistribution` itself contains `uniformDraw([1, 2])` which is a random draw — this happens *inside* the distribution construction, not as a separate stochastic choice. The `uniformDraw` inside `utteranceDistribution` creates a new random variable each time the function is called, but since `utteranceDistribution` is called within `mem`, the result is cached.
+
+Actually, the real problem is more subtle. The `uniformDraw([1, 2])` inside `utteranceDistribution` is itself a stochastic primitive. When `utteranceDistribution` is called inside `jasmine_said` (which is wrapped in `mem`), the `uniformDraw` for the shift becomes part of the model's random choices. This should work fine with `sample()` wrapping the returned distribution.
+
+Let me reconsider — perhaps the issue is that `literal_meaning` can return 0 for some words, making the normalization produce NaN or zero probabilities. Let me add a small epsilon floor.
+
+<START_WEBPPL_MODEL>
+
+// Helper: given a hearts value and a goal, return the distribution over utterances
+var utteranceDistribution = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Determine the shift in effective hearts based on goal
+  // Nice speakers inflate their assessment; mean speakers deflate it.
+  var shift = goal === 'nice' ? uniformDraw([1, 2]) :
+              goal === 'mean' ? -uniformDraw([1, 2]) :
+              0
+  var effective_hearts = Math.min(Math.max(hearts + shift, 1), 5)
+
+  // Compute how well each word describes the (possibly shifted) feeling
+  var probs = map(function(word) {
+    return literal_meaning({word: word, hearts: effective_hearts})
+  }, words)
+
+  // Add a small floor to avoid zero probabilities
+  var floored_probs = map(function(p) { return Math.max(p, 0.01) }, probs)
+
+  // Normalize to ensure valid probability distribution
+  var total = sum(floored_probs)
+  var normalized_probs = map(function(p) { return p / total }, floored_probs)
+
+  return categorical({vs: words, ps: normalized_probs})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Jasmine's true feeling about the cake on a scale from 1 heart (worst) to 5 hearts (best).
+  var jasmine_hearts = mem(function({athlete}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Jasmine's goal when responding: honest (convey true opinion), nice (inflate positively), or mean (deflate negatively).
+  var jasmine_goal_prior = mem(function() {
+    return uniformDraw(['honest', 'nice', 'mean'])
+  })
+
+  // What Jasmine said depends on her true feeling and her goal.
+  // We use Infer to marginalize over the shift uncertainty inside utteranceDistribution.
+  var jasmine_said = mem(function() {
+    var hearts = jasmine_hearts({athlete: 'jasmine'})
+    var goal = jasmine_goal_prior()
+    return Infer({method: 'enumerate', model: function() {
+      return utteranceDistribution(hearts, goal)
+    }})
+  })
+
+  // CONDITIONS
+  // Jasmine actually felt that Victoria's cake deserved 4 out of 5 hearts.
+  condition(jasmine_hearts({athlete: 'jasmine'}) == 4)
+
+  // "Your cake was amazing," Jasmine said to Victoria.
+  observe(jasmine_said(), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: jasmine_goal_prior() == 'honest',
+    query2: jasmine_goal_prior() == 'nice',
+    query3: jasmine_goal_prior() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,123 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp7zy2keam.wppl:127
+
+126|   // "Your recital performance was terrible," Sean said to Chris.
+127|   observe(speaker_utterance({speaker: 'sean', listener: 'chris', topic: 'recital_performance'}), "terrible")
+     --^
+128|
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: literal_meaning is provided by the environment.
+// literal_meaning({word: 'good', hearts: 4}) returns how well a word describes a feeling, between 0 and 1.
+
+var model = function() {
+
+  // Sean's true feeling about Chris's recital performance (1 heart = worst, 5 hearts = best)
+  var sean_hearts = mem(function(speaker_name) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights for honesty, niceness, and meanness — drawn from a Dirichlet-like distribution
+  // These represent how much each communicative goal matters to this person in this situation.
+  var goal_weight = mem(function(goal) {
+    // Draw all three weights together via a Dirichlet so they sum to 1
+    var raw = [gamma(1, 1), gamma(1, 1), gamma(1, 1)]
+    var total = sum(raw)
+    var honest_w = raw[0] / total
+    var nice_w = raw[1] / total
+    var mean_w = raw[2] / total
+    return goal === 'honest' ? honest_w : goal === 'nice' ? nice_w : mean_w
+  })
+
+  // The set of possible utterances
+  var utterance_set = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // How well each word matches Sean's true feeling (honesty score per word)
+  var literalMeaningScores = mem(function() {
+    var h = sean_hearts('sean')
+    return map(function(word) {
+      return literal_meaning({word: word, hearts: h})
+    }, utterance_set)
+  })
+
+  // Niceness score: how positive a word is relative to the truth.
+  // A more positive word than the truth serves niceness better.
+  // We use the word's positivity index minus the hearts level, normalized.
+  var nicenessScore = mem(function() {
+    var h = sean_hearts('sean')
+    // Word positivity indices: terrible=1, bad=2, okay=3, good=4, amazing=5
+    var word_positivity = [1, 2, 3, 4, 5]
+    return map(function(wp) {
+      // If the word is more positive than the truth, it serves niceness; if less, it hurts niceness.
+      // Normalize to 0-1 range: difference ranges from -4 to +4
+      return Math.max(0, (wp - h + 4)) / 8
+    }, word_positivity)
+  })
+
+  // Meanness score: how negative a word is relative to the truth.
+  // A more negative word than the truth serves meanness better.
+  var meannessScore = mem(function() {
+    var h = sean_hearts('sean')
+    var word_positivity = [1, 2, 3, 4, 5]
+    return map(function(wp) {
+      // If the word is more negative than the truth, it serves meanness; if more positive, it hurts meanness.
+      return Math.max(0, (h - wp + 4)) / 8
+    }, word_positivity)
+  })
+
+  // Speaker utterance model: given hearts and goal weights, choose an utterance
+  // via a softmax over weighted utilities.
+  var speaker_utterance = function({speaker, listener, topic}) {
+    var h_lms = literalMeaningScores()
+    var h_ns = nicenessScore()
+    var h_ms = meannessScore()
+    var hw_honest = goal_weight('honest')
+    var hw_nice = goal_weight('nice')
+    var hw_mean = goal_weight('mean')
+
+    // Utility for each word = weighted combination of goal scores
+    var utilities = mapIndexed(function(i, word) {
+      return hw_honest * h_lms[i] + hw_nice * h_ns[i] + hw_mean * h_ms[i]
+    }, utterance_set)
+
+    // Softmax: sample proportional to exponentiated utility
+    var max_util = max(function(x) {return x}, utilities)
+    var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+    var total_exp = sum(exp_utilities)
+    var probs = map(function(e) { return e / total_exp }, exp_utilities)
+
+    return categorical({vs: utterance_set, ps: probs})
+  }
+
+  // CONDITIONS
+  // Sean actually felt that Chris's recital performance deserved 3 out of 5 hearts.
+  condition(sean_hearts('chris') == 3)
+  // "Your recital performance was terrible," Sean said to Chris.
+  observe(speaker_utterance({speaker: 'sean', listener: 'chris', topic: 'recital_performance'}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_weight('honest'),
+    query2: goal_weight('nice'),
+    query3: goal_weight('mean')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

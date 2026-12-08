@@ -1,0 +1,104 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Fiona has a true internal evaluation of the app, represented as a number of hearts from 1 (worst) to 5 (best). This is her genuine feeling about the app before any social considerations.
+
+Fiona then has a goal that shapes how she communicates her evaluation. Her possible goals are "honest" (she wants to tell Yvonne what she truly thinks), "nice" (she wants to spare Yvonne's feelings or be polite), and "mean" (she wants to say something harsher than she feels). Each goal has some prior probability.
+
+Given Fiona's hearts and her goal, she chooses a word to describe the app. The word choices map onto heart levels: "terrible" corresponds roughly to 1 heart, "bad" to 2 hearts, "okay" to 3 hearts, "good" to 4 hearts, and "amazing" to 5 hearts. The `literal_meaning` function provides the probability that each word describes a given heart level. An honest speaker picks a word whose literal meaning matches their true hearts. A nice speaker shifts toward more positive words than their true feeling warrants (to be kind or polite). A mean speaker shifts toward more negative words than their true feeling warrants (to be harsh or critical).
+
+The listener (Yvonne or an outside observer) hears the word and can reason backward: given that Fiona said "bad," what does this imply about Fiona's hearts and goal? If Fiona truly had 5 hearts but said "bad," this is very inconsistent with being honest (an honest person with 5 hearts would say "amazing"), somewhat consistent with being nice (though even a nice person wouldn't typically say "bad" when they feel "amazing"), and potentially consistent with being mean (a mean person might say something negative regardless of their true feelings, though it's odd to be mean when you actually like something).
+
+The key inference is that saying "bad" when you feel 5/5 hearts is socially surprising and suggests the speaker may have been deliberately misleading — perhaps trying to be ironic, testing Yvonne, or there is some other explanation. The model reasons over which goal best explains this mismatch between felt hearts and spoken word.
+
+- fiona_hearts
+- fiona_goal
+  - depends on: (prior only)
+- fiona_said
+  - depends on: fiona_hearts, fiona_goal, literal_meaning
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- fiona_hearts
+
+- fiona_goal
+
+- fiona_said
+  - depends on: fiona_hearts, fiona_goal, literal_meaning
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: map a word to its corresponding heart level for literal_meaning
+var wordToHearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Fiona's true feeling about the app (1 to 5 hearts)
+var fiona_hearts = function(person) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+// Fiona's communicative goal
+var fiona_goal = function(person) {
+  return mem(function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+  })();
+};
+
+// Given hearts and goal, compute distribution over words Fiona might say
+var fiona_said = function(person) {
+  var hearts = fiona_hearts(person);
+  var goal = fiona_goal(person);
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words);
+    // Compute how well this word matches the true hearts via literal_meaning
+    var lm = literal_meaning({word: word, hearts: hearts});
+    // Adjust log-probability based on goal
+    if (goal === 'honest') {
+      // Honest: prefer words that match true hearts
+      factor(lm * 5);
+    } else if (goal === 'nice') {
+      // Nice: shift toward more positive words (higher heart words)
+      var wordHeart = wordToHearts[word];
+      var positivityShift = (wordHeart - hearts) / 4; // positive if word is more positive than feeling
+      factor(positivityShift * 3 + lm * 1);
+    } else { // mean
+      // Mean: shift toward more negative words (lower heart words)
+      var wordHeart2 = wordToHearts[word];
+      var negativityShift = (hearts - wordHeart2) / 4; // positive if word is more negative than feeling
+      factor(negativityShift * 3 + lm * 1);
+    }
+    return word;
+  }});
+};
+
+var model = function() {
+  var fh = fiona_hearts('fiona');
+  var fg = fiona_goal('fiona');
+  var fs = fiona_said('fiona');
+
+  // CONDITIONS
+  // Fiona actually felt that Yvonne's app deserved 5 out of 5 hearts.
+  condition(fh == 5);
+  // "Your app was bad," Fiona said to Yvonne.
+  observe(fs, "bad");
+
+  // QUERIES
+  Query 1: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be honest?
+    fg == "honest";
+  Query 2: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be nice?
+    fg == "nice";
+  Query 3: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be mean?
+    fg == "mean";
+};
+
+Infer({method: 'rejection', samples: 1000, model: model});
+```
+<END_SCRATCHPAD>

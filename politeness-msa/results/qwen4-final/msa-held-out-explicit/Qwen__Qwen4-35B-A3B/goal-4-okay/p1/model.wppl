@@ -1,0 +1,71 @@
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker model with multiple competing goals
+
+var model = function() {
+    // Kyle's actual feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+    var kyle_hearts = mem(function(who) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kyle's goal of being honest: wanting to tell James how good the work really was.
+    // Higher values mean stronger desire for honesty. Range: 0 to 1.
+    var kyle_honesty = mem(function() {
+        return beta(2, 2)
+    })
+
+    // Kyle's goal of being nice: wanting to make James feel good about the work.
+    // Higher values mean stronger desire to be nice. Range: 0 to 1.
+    var kyle_niceness = mem(function() {
+        return beta(2, 2)
+    })
+
+    // Kyle's goal of being mean: wanting to make James feel bad about the work.
+    // Higher values mean stronger desire to be mean. Range: 0 to 1.
+    var kyle_meanness = mem(function() {
+        return beta(2, 2)
+    })
+
+    // Kyle's choice of word depends on both their actual feeling and their relative goals.
+    // Honesty pulls toward the true feeling; niceness inflates the perceived quality;
+    // meanness deflates it. The resulting distribution over words reflects the weighted blend.
+    var what_kyle_said = function({hearts, honesty, niceness, meanness}) {
+        return Infer({method: 'enumerate', model: function() {
+            var total_weight = honesty + niceness + meanness
+            var safe_total = Math.max(total_weight, 0.001)
+            var effective_hearts = (honesty * hearts + niceness * 5 + meanness * 1) / safe_total
+            var clamped_hearts = Math.min(Math.max(effective_hearts, 1), 5)
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var raw_weights = map(function(w) {
+                return Math.max(literal_meaning({word: w, hearts: clamped_hearts}), 0.001)
+            }, words)
+            var sum_w = sum(raw_weights)
+            var safe_sum = Math.max(sum_w, 0.001)
+            var normalized_weights = map(function(rw) { return rw / safe_sum }, raw_weights)
+            var final_weights = map(function(nw) {
+                return _.isNaN(nw) || nw < 0 ? 0.001 : nw
+            }, normalized_weights)
+            return categorical({vs: words, ps: final_weights})
+        }})
+    }
+
+    // CONDITIONS
+    // Kyle actually felt that James's presentation deserved 4 out of 5 hearts.
+    condition(kyle_hearts('kyle') == 4)
+    // "Your presentation was okay," Kyle said to James.
+    observe(what_kyle_said({hearts: kyle_hearts('kyle'), honesty: kyle_honesty(), niceness: kyle_niceness(), meanness: kyle_meanness()}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kyle_honesty(),
+        query2: kyle_niceness(),
+        query3: kyle_meanness()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

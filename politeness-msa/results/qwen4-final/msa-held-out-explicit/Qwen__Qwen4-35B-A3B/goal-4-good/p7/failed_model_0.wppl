@@ -1,0 +1,100 @@
+/* ERROR:
+dist { params: { mu: 0.5, sigma: 0.25 } }
+*/
+<START_WEBPPL_MODEL>
+// Model of Peter's utterance about Ed's poem, reasoning backward from what he said to his goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Peter's true feeling about the poem, on a 1-to-5 heart scale (1=worst, 5=best).
+    var peter_hearts = mem(function(work) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+    })
+
+    // Peter's three goal weights: how much each goal matters to him in this situation.
+    // Each weight is drawn independently from a Beta-like distribution over [0, 1].
+    var goal_weights = mem(function() {
+      return {
+        honest: Math.pow(gaussian(0.5, 0.25), 2) * 4,   // roughly centered around 0.5
+        nice:   Math.pow(gaussian(0.5, 0.25), 2) * 4,
+        mean:   Math.pow(gaussian(0.3, 0.2), 2) * 4     // meanness tends to be lower on average
+      }
+    })
+
+    // The set of possible utterances and their corresponding heart values.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_heart_value = function(word) {
+      var mapping = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+      return mapping[word]
+    }
+
+    // How well a word matches Peter's true feeling (honesty score).
+    // Uses literal_meaning to get how well the word describes the true feeling.
+    var honesty_score = function(word, hearts) {
+      return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // How much saying this word makes Ed feel better than the truth (niceness score).
+    // Positive when overstating, negative when understating.
+    var niceness_score = function(word, hearts) {
+      var diff = word_heart_value(word) - hearts
+      // Normalize to [0, 1]: +4 maps to 1, 0 maps to 0.5, -4 maps to 0
+      return (diff + 4) / 8
+    }
+
+    // How much saying this word makes Ed feel worse than the truth (meanness score).
+    // Positive when understating, negative when overstating.
+    var meanness_score = function(word, hearts) {
+      var diff = hearts - word_heart_value(word)
+      return (diff + 4) / 8
+    }
+
+    // Peter's word choice: picks the utterance that maximizes weighted goal satisfaction.
+    // Returns a distribution over utterances given the author and work.
+    var peter_said = function({author, work}) {
+      return Infer({method: 'enumerate', model: function() {
+        var hearts = peter_hearts(work)
+        var weights = goal_weights()
+        var word = uniformDraw(utterances)
+        var h_score = honesty_score(word, hearts)
+        var n_score = niceness_score(word, hearts)
+        var m_score = meanness_score(word, hearts)
+        // Weighted combination of goal satisfactions
+        var total_utility = weights.honest * h_score +
+                            weights.nice * n_score +
+                            weights.mean * m_score
+        factor(total_utility)
+        return word
+      }})
+    }
+
+    // Which goal was dominant for Peter (the one with the highest weight).
+    var peter_goal = function(goal_name) {
+      var weights = goal_weights()
+      var all_goals = ['honest', 'nice', 'mean']
+      var all_weights = map(function(g) { return weights[g] }, all_goals)
+      return argMax(function(x) { return x }, all_weights) == goal_name
+    }
+
+    // CONDITIONS
+    // Peter actually felt that Ed's poem deserved 4 out of 5 hearts.
+    condition(peter_hearts('poem') == 4)
+    // "Your poem was good," Peter said to Ed.
+    observe(peter_said({author: 'ed', work: 'poem'}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: peter_goal('honest'),
+        query2: peter_goal('nice'),
+        query3: peter_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,93 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Rebecca has an internal feeling about the painting, represented as a number of hearts from 1 to 5. This is her true private assessment, which Cheryl does not know.
+
+Rebecca also has a communicative goal that influences what she says. Her goal can be "honest" (she wants to convey her true opinion), "nice" (she wants to make Cheryl feel good regardless of her true opinion), or "mean" (she wants to hurt Cheryl's feelings). The prior probability of each goal depends on the social context—since Rebecca is being asked directly by the artist, honesty and niceness are both plausible goals, while meanness is less likely in this context.
+
+Given Rebecca's true feeling (hearts) and her goal, she chooses a word to say. The mapping from hearts to words uses literal meanings: each word (terrible, bad, okay, good, amazing) has a "hearts value" representing how well it describes a given feeling level. An honest speaker picks the word whose hearts value best matches her actual hearts. A nice speaker picks a word that is more positive than her true feeling warrants—she inflates her assessment to be kind. A mean speaker picks a word that is more negative than warranted.
+
+The key reasoning problem: we observe that Rebecca said "okay" and we know her true feeling was 3 hearts. We need to infer which goal is most likely given these two pieces of evidence. If her true feeling is 3 hearts (which maps reasonably to "okay"), then saying "okay" is consistent with honesty. It would also be consistent with niceness if someone with lower feelings was being nice, but since her feeling IS 3, niceness doesn't require inflation. Meanness seems unlikely because she didn't say something negative.
+
+Structure:
+- rebecca_hearts: Rebecca's true feeling (conditioned to 3)
+- rebecca_goal: her communicative intention (prior over honest/nice/mean)
+- rebecca_said: the word she chose, determined by hearts and goal via a pragmatic model where each goal biases toward different words relative to the true feeling
+
+The speaker model works as follows: for each possible goal, compute a distribution over words. An honest speaker's distribution peaks at the word matching their hearts. A nice speaker shifts weight toward more positive words. A mean speaker shifts toward more negative words. The shift magnitude reflects how strongly that goal drives distortion.
+
+- rebecca_hearts
+  - conditioned to 3
+- rebecca_goal
+  - independent prior
+- rebecca_said
+  - depends on: rebecca_hearts, rebecca_goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- rebecca_hearts
+- rebecca_goal
+- rebecca_said
+  - depends on: rebecca_hearts, rebecca_goal
+</START_CONCEPT_TRACE>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var wordHearts = [1, 2, 3, 4, 5];
+
+// Map from hearts to the most natural word
+var heartsToWord = function(hearts) {
+  return wordHearts[hearts - 1];
+};
+
+// Given a goal and true hearts, return a distribution over words
+var wordDistGivenGoal = function(hearts, goal) {
+  var logProbs = map(function(w) {
+    var wHeart = literal_meaning({word: w, hearts: hearts});
+    if (goal === 'honest') {
+      // Honest: pick word that best matches true feeling
+      return Math.max(wHeart, 0.01);
+    } else if (goal === 'nice') {
+      // Nice: prefer words more positive than truth; boost higher-valence words
+      var bias = 0.5 * (literal_meaning({word: w, hearts: 5}) - literal_meaning({word: w, hearts: hearts}));
+      return Math.max(wHeart + Math.max(bias, 0), 0.01);
+    } else { // mean
+      // Mean: prefer words more negative than truth
+      var bias = 0.5 * (literal_meaning({word: w, hearts: 1}) - literal_meaning({word: w, hearts: hearts}));
+      return Math.max(wHeart + Math.max(bias, 0), 0.01);
+    }
+  }, words);
+  return softmax(logProbs, words);
+};
+
+var model = function() {
+  // Rebecca's true feeling
+  var rebecca_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Rebecca's goal
+  var rebecca_goal = mem(function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+  });
+
+  // What Rebecca said
+  var rebecca_said = mem(function() {
+    var dist = wordDistGivenGoal(rebecca_hearts(), rebecca_goal());
+    return categorical(dist.p, dist.s);
+  });
+
+  // CONDITIONS
+  condition(rebecca_hearts() == 3);
+  observe(rebecca_said(), "okay");
+
+  // QUERIES
+  var q1 = rebecca_goal() == "honest";
+  var q2 = rebecca_goal() == "nice";
+  var q3 = rebecca_goal() == "mean";
+
+  return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

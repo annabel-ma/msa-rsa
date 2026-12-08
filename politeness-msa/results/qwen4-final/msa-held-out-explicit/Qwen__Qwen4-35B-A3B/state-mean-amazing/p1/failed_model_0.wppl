@@ -1,0 +1,110 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp7nq30aja.wppl:120
+
+119|   // "Your recital performance was amazing," Frank said to Albert.
+120|   observe(said({person: 'frank', words: words}), 'amazing')
+     --^
+121|
+*/
+<START_WEBPPL_MODEL>
+// Helper: literal meaning of a word given hearts (1-5)
+// Already defined in the environment as literal_meaning({word, hearts})
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Frank's genuine feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+  // We model this as depending on an underlying recital quality.
+  var felt_hearts = mem(function({person}) {
+    // Recital quality is drawn from a uniform distribution over [1, 5]
+    var recital_quality = uniformDraw([1, 2, 3, 4, 5])
+    return recital_quality
+  })
+
+  // Goal dimensions that vary from person to person and situation to situation.
+  // Each is drawn independently from a uniform distribution over [0, 1].
+
+  // How much Frank wants his words to accurately reflect his true feelings.
+  var honesty_goal = mem(function({person}) {
+    return uniform(0, 1)
+  })
+
+  // How much Frank wants to make Albert feel good.
+  var niceness_goal = mem(function({person}) {
+    return uniform(0, 1)
+  })
+
+  // How much Frank wants to make Albert feel bad.
+  var meanness_goal = mem(function({person}) {
+    return uniform(0, 1)
+  })
+
+  // Whether a person wanted to be mean: operationalized as their meanness goal being high.
+  var wanted_to_be_mean = function({person}) {
+    return meanness_goal({person: person}) > 0.6
+  }
+
+  // The available words Frank could use to describe the performance.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // The heart value each word literally represents.
+  var word_heart_values = {
+    terrible: 1,
+    bad: 2,
+    okay: 3,
+    good: 4,
+    amazing: 5
+  }
+
+  // Frank chooses a word based on his true feeling and his communicative goals.
+  // Utility for saying a word = honesty * accuracy(word, hearts) + (niceness - meanness) * valence(word)
+  // where accuracy measures closeness between the word's heart value and actual hearts,
+  // and valence is the word's own heart value (higher = more positive).
+  var said = function({person, words}) {
+    var hearts = felt_hearts({person: person})
+    var honesty = honesty_goal({person: person})
+    var niceness = niceness_goal({person: person})
+    var meanness = meanness_goal({person: person})
+
+    // Compute utility for each candidate word
+    var utilities = map(function(word) {
+      var word_hv = word_heart_values[word]
+      // Accuracy: how close the word's heart value is to the true feeling (1 - distance)
+      var accuracy = 1 - Math.abs(word_hv - hearts) / 4
+      // Valence: the word's own positivity (normalized to [0, 1])
+      var valence = (word_hv - 1) / 4
+      // Overall utility
+      return honesty * accuracy + (niceness - meanness) * valence
+    }, words)
+
+    // Choose word with probability proportional to exp(utility)
+    return categorical({vs: words, ps: map(function(u) { return Math.exp(u) }, utilities)})
+  }
+
+  // CONDITIONS
+  // Frank wanted to be mean.
+  condition(wanted_to_be_mean({person: 'frank'}))
+
+  // "Your recital performance was amazing," Frank said to Albert.
+  observe(said({person: 'frank', words: words}), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Frank actually felt about Albert's recital performance?
+  return {
+    query1: felt_hearts({person: 'frank'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,107 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // Henry's actual feeling about the recital performance, on a scale from 1 heart (worst) to 5 hearts (best).
+  var henry_hearts = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Henry's goal weights: how much each of honesty, niceness, and meanness matters to him in this situation.
+  // Each weight is drawn independently from a discrete uniform distribution over [0, 1] in steps of 0.1.
+  var henry_goal_weights = mem(function({person}) {
+    var possible_weights = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    return {
+      honest: uniformDraw(possible_weights),
+      nice:   uniformDraw(possible_weights),
+      mean:   uniformDraw(possible_weights)
+    }
+  })
+
+  // The dominant goal is whichever goal has the highest weight for Henry.
+  var henry_dominant_goal = mem(function({person}) {
+    var weights = henry_goal_weights({person: person})
+    var goals = ['honest', 'nice', 'mean']
+    var wts = map(function(g) { return weights[g] }, goals)
+    var best_index = argMax(function(i) { return i }, wts)
+    return best_index === 0 ? 'honest' :
+           best_index === 1 ? 'nice' : 'mean'
+  })
+
+  // Given Henry's true feeling (hearts) and his dominant goal, compute a score for each possible utterance.
+  // An honest speaker picks the word whose literal meaning best matches their true hearts.
+  // A nice speaker prefers words that are more positive than their true feeling.
+  // A mean speaker prefers words that are less positive than their true feeling.
+  var utterance_scores = function({person, hearts}) {
+    var goal = henry_dominant_goal({person: person})
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    if (goal === 'honest') {
+      // Honest: prefer the word whose literal meaning best matches the true hearts level.
+      return map(function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+      }, words)
+    } else if (goal === 'nice') {
+      // Nice: prefer words that are more positive than the true feeling.
+      // Score based on how much more positive the word is relative to true hearts.
+      var word_levels = [1, 2, 3, 4, 5]
+      return mapIndexed(function(i, w) {
+        var diff = word_levels[i] - hearts
+        return diff >= 0 ? 1 + diff * 0.5 : 0
+      }, words)
+    } else {
+      // Mean: prefer words that are less positive than the true feeling.
+      var word_levels = [1, 2, 3, 4, 5]
+      return mapIndexed(function(i, w) {
+        var diff = hearts - word_levels[i]
+        return diff >= 0 ? 1 + diff * 0.5 : 0
+      }, words)
+    }
+  }
+
+  // Speaker model: Henry chooses an utterance based on his dominant goal and true feeling, with some noise.
+  // Returns a distribution over what Henry could say.
+  var speaker_said = cache(function({person, hearts}) {
+    return Infer({method: 'enumerate', model: function() {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var scores = utterance_scores({person: person, hearts: hearts})
+      // Use softmax-style scoring so that even with a dominant goal there is uncertainty.
+      var max_score = max(function(i) { return i }, scores)
+      var adjusted = map(function(s) { return s === max_score ? s + 1 : s }, scores)
+      var total = sum(adjusted)
+      var ps = map(function(s) { return s / total }, adjusted)
+      var chosen = categorical({ps: ps, vs: words})
+      factor(1)
+      return chosen
+    }})
+  })
+
+  // Query helper: given a goal label, return whether Henry's dominant goal matches it.
+  var henry_goal = function({person, goal}) {
+    return henry_dominant_goal({person: person}) === goal
+  }
+
+  // CONDITIONS
+  // Henry actually felt that George's recital performance deserved 2 out of 5 hearts.
+  condition(henry_hearts({person: 'henry'}) == 2)
+
+  // "Your recital performance was okay," Henry said to George.
+  observe(speaker_said({person: 'henry', hearts: 2}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Henry said, how likely do you think it is that Henry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Henry said, how likely do you think it is that Henry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Henry said, how likely do you think it is that Henry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: henry_goal({person: 'henry', goal: 'honest'}),
+    query2: henry_goal({person: 'henry', goal: 'nice'}),
+    query3: henry_goal({person: 'henry', goal: 'mean'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

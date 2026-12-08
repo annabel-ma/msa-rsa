@@ -1,0 +1,91 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     -------------------------^
+203| }
+
+    at /tmp/tmpg6e06vor.wppl:7
+
+6| var max = function(f, ar){ 
+7|     return maxWith(f, ar)[1]
+   -----------^
+8| }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances, ordered from worst to best.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Diana actually felt that Ann's monologue deserved 4 out of 5 hearts.
+    // True feeling of Diana about Ann's monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+    var diana_hearts = mem(function(who) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior distribution over Diana's communicative goal.
+    // Most people default toward being nice when asked for feedback.
+    var diana_goal_prior = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.3, 0.5, 0.2]})
+    })
+
+    // Distribution over what Diana could say to Ann, given her true feeling and goal.
+    // Uses literal_meaning to determine how well each word matches her true feeling,
+    // then adjusts based on her communicative goal.
+    var diana_said_to_ann = function() {
+        var hearts = diana_hearts('ann')
+        var goal = diana_goal_prior()
+
+        // How well each word describes her true feeling (0 to 1 scale).
+        var lm_scores = map(function(u) {
+            return literal_meaning({word: u, hearts: hearts})
+        }, utterances)
+
+        // Goal-dependent adjustment to the log-probability of each word.
+        // Honest: no shift — speak truthfully.
+        // Nice: boost positive words (indices 3, 4) to soften criticism.
+        // Mean: boost negative words (indices 0, 1) to deliberately hurt.
+        var adjustments = goal == 'honest' ? [0, 0, 0, 0, 0] :
+                          goal == 'nice'  ? [-2, -1, 0, 2, 3] :
+                                            [3, 2, 0, -1, -2]
+
+        // Convert adjusted scores to probabilities via softmax.
+        var log_probs = mapIndexed(function(i, s) {
+            return Math.max(s, 0.001) + adjustments[i]
+        }, lm_scores)
+
+        var max_lp = max(log_probs)
+        var probs = map(function(lp) {
+            return Math.exp(lp - max_lp)
+        }, log_probs)
+        var total = sum(probs)
+        var normalized = map(function(p) { return p / total }, probs)
+
+        return categorical({vs: utterances, ps: normalized})
+    }
+
+    // CONDITIONS
+    // Diana actually felt that Ann's monologue deserved 4 out of 5 hearts.
+    condition(diana_hearts('ann') == 4)
+    // "Your monologue was okay," Diana said to Ann.
+    observe(diana_said_to_ann(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: diana_goal_prior() == 'honest',
+        query2: diana_goal_prior() == 'nice',
+        query3: diana_goal_prior() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

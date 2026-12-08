@@ -1,0 +1,114 @@
+# score: 4.0
+<START_SCRATCHPAD>
+In this scenario, Tom gave a presentation and asked Bill for feedback. We need to model how Bill's internal feeling translates into an utterance given his communicative goals.
+
+Bill has an intrinsic feeling about the presentation, represented on a scale from 1 heart (terrible) to 5 hearts (amazing). This feeling is drawn from some prior distribution over these five levels.
+
+Bill also has varying degrees of three communicative goals: honesty (wanting to accurately convey his true feeling), niceness (wanting to make Tom feel good), and meanness (wanting to make Tom feel bad). These goals are not fixed; they vary by person and situation. In this case, we are told Bill wanted to be honest, which means his honesty goal dominates his decision-making.
+
+When choosing what to say, Bill considers both his actual feeling and his active goals. The mapping from feelings to words uses the `literal_meaning` function, which tells us how well each word ("terrible", "bad", "okay", "good", "amazing") describes a given heart level. However, the final choice is influenced by the goals: if honesty dominates, Bill picks the word that best matches his true feeling. If niceness dominated, he would pick a more positive word. If meanness dominated, he would pick a more negative word.
+
+The probability of saying each word depends on how well it matches the speaker's goal-adjusted evaluation of the feeling. A pragmatic speaker model captures this: the speaker chooses among possible utterances with probabilities proportional to how well each utterance serves their active goals.
+
+Tom, as the listener, does not observe Bill's goals directly. He only hears the utterance. To infer Bill's true feeling, Tom must reason backwards: given what Bill said and what Bill's goals likely were (in this case, honesty), what feeling is most consistent?
+
+Key causal structure:
+- Bill's felt hearts (1-5) is drawn from a prior.
+- Bill's goals (honesty weight, niceness weight, meanness weight) are drawn from a prior.
+- Bill's utterance is chosen based on his felt hearts and his goals, using a pragmatic model where the probability of each word depends on how well it scores under each goal.
+- We condition on Bill wanting to be honest (high honesty weight) and on him saying "terrible".
+- We query Bill's felt hearts.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- felt_hearts_prior
+- goals_prior
+- literal_meaning
+- said
+  - depends on: felt_hearts_prior, goals_prior, literal_meaning
+- felt_hearts
+  - depends on: felt_hearts_prior
+- wanted_to_be_honest
+  - depends on: goals_prior
+</END_CONCEPT_TRACE>
+
+```webppl
+// Prior over Bill's feeling: uniform over 1-5 hearts
+var felt_hearts_prior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+};
+
+// Prior over goals: draw weights for honesty, niceness, meanness
+// Each goal weight is drawn from a Dirichlet-like distribution
+var goals_prior = function() {
+  var raw = [flip(0.5) ? uniformDraw([0.5, 1, 2]) : 0.1,
+             flip(0.5) ? uniformDraw([0.5, 1, 2]) : 0.1,
+             flip(0.5) ? uniformDraw([0.5, 1, 2]) : 0.1];
+  // raw[0] = honesty weight, raw[1] = niceness weight, raw[2] = meanness weight
+  return {honesty: raw[0], niceness: raw[1], meanness: raw[2]};
+};
+
+// Helper: get the set of possible utterances and their labels
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// The said function: given Bill's felt hearts and goals, compute distribution over utterances
+var said = function(args) {
+  var hearts = mem(felt_hearts_prior);
+  var goals = mem(goals_prior);
+
+  // For each possible utterance, compute a utility score
+  // Utility combines how well the word matches the true feeling (honesty),
+  // how positive/negative the word is (niceness/meanness)
+  var utteranceScores = map(function(u) {
+    // How literally accurate is this word for the current feeling?
+    var lm = literal_meaning({word: u, hearts: hearts});
+
+    // Niceness score: how positive is the word? (amazing=1, terrible=0)
+    var positivity = indexOf(u, utterances) / (utterances.length - 1);
+
+    // Meanness score: how negative is the word?
+    var negativity = 1 - positivity;
+
+    // Combined utility
+    var totalWeight = goals.honesty + goals.niceness + goals.meanness;
+    var utility = (goals.honesty * lm + goals.niceness * positivity + goals.meanness * negativity) / totalWeight;
+
+    return utility;
+  }, utterances);
+
+  // Convert utilities to probabilities via softmax
+  var maxScore = max(function(x){return x}, utteranceScores);
+  var expScores = map(function(s) { return Math.exp(s * 5 - maxScore * 5); }, utteranceScores);
+  var sumExp = sum(expScores);
+  var probs = map(function(s) { return s / sumExp; }, expScores);
+
+  return categorical(probs, utterances);
+};
+
+// Check if Bill wanted to be honest (honesty is the dominant goal)
+var wanted_to_be_honest = function(person) {
+  var goals = mem(goals_prior);
+  return goals.honesty >= goals.niceness && goals.honesty >= goals.meanness;
+};
+
+// Query: Bill's felt hearts
+var felt_hearts = function(args) {
+  return mem(felt_hearts_prior);
+};
+
+var model = function() {
+  // CONDITIONS
+  // Bill wanted to be honest.
+  condition(wanted_to_be_honest('bill'));
+
+  // "Your presentation was terrible," Bill said to Tom.
+  observe(said({speaker: 'bill', listener: 'tom'}), 'terrible');
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt?
+  return felt_hearts({person: 'bill'});
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,80 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading '2')
+    at /tmp/tmp5ny_mgcp.wppl:38
+
+37| var literal_meaning = function({word, hearts}) {
+38|   return __literal_meaning_table[word][hearts - 1];
+    ---------^
+39| };
+*/
+<START_WEBPPL_MODEL>
+// Helper: maps a word to the heart-level it literally describes (1-5 scale)
+var word_to_hearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Tom's actual feeling about the cake on a 1-5 hearts scale.
+// Drawn from a prior; depends on nothing else in this model.
+var actual_feeling_hearts = function({person}) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Tom wanted to be mean (a dispositional state).
+var wanted_to_be_mean = function(person) {
+  // Prior tendency toward meanness
+  return flip(0.5)
+}
+
+// Tom chooses an utterance based on his actual feeling and whether he wants to be mean.
+// If not mean, he tends to say the word that matches his true feeling.
+// If mean, he tends to understate — choosing a word less favorable than warranted.
+var speaker_said = function({speaker, words}) {
+  var hearts = actual_feeling_hearts({person: speaker})
+  var is_mean = wanted_to_be_mean(speaker)
+
+  return Infer({method: 'enumerate', model: function() {
+    var said_word = uniformDraw(words)
+    var said_hearts = word_to_hearts[said_word]
+
+    if (!is_mean) {
+      // Honest speaker: prefer the word that best matches their true feeling.
+      // Use literal_meaning to score how well the word describes the feeling.
+      factor(literal_meaning({word: said_word, hearts: hearts}))
+    } else {
+      // Mean speaker: prefers to understate — picks a word whose heart level
+      // is at or below the true feeling, with a bonus for saying something worse.
+      // The idea is that a mean person won't give full credit.
+      var understatement = hearts - said_hearts
+      // Reward saying something lower than the truth; penalize overstating.
+      factor(understatement >= 0 ? 1.0 : -2.0)
+      // Still somewhat correlated with truth but shifted downward
+      factor(literal_meaning({word: said_word, hearts: Math.max(hearts - 1, 1)}) * 0.5)
+    }
+    return said_word
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Tom wanted to be mean.
+  condition(wanted_to_be_mean('tom'))
+  // "Your cake was good," Tom said to Bill.
+  observe(speaker_said({speaker: 'tom', words: 'good'}), 'good')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Tom actually felt about Bill's cake?
+  return {
+    query1: actual_feeling_hearts({person: 'tom'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

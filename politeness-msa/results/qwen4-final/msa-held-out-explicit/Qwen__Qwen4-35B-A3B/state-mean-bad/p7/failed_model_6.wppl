@@ -1,0 +1,117 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 131: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4565,
+  lineNumber: 131,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker model with honesty/niceness/meanness goals
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Jasmine's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+  var jasmine_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights: how much Jasmine cares about each communicative goal.
+  // Each weight is drawn independently from a Beta distribution on [0, 1].
+  var honesty_weight = mem(function() {
+    return beta(2, 2)
+  })
+
+  var niceness_weight = mem(function() {
+    return beta(2, 2)
+  })
+
+  var meanness_weight = mem(function() {
+    return beta(2, 2)
+  })
+
+  // Helper: compute the utility of saying a given word, given true hearts and goal weights.
+  // Utility combines three goals: honesty (word matches true feeling),
+  // niceness (word makes Victoria feel good), and meanness (word makes Victoria feel bad).
+  var word_utility = function(word, hearts, hw, nw, mw) {
+    // How honest is this word? literal_meaning maps a word + hearts to [0,1]
+    var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+    // How nice is this word? Higher-rated words make Victoria feel better.
+    var niceness_score = literal_meaning({word: word, hearts: 5})
+
+    // How mean is this word? Lower-rated words make Victoria feel worse.
+    var meanness_score = 1 - literal_meaning({word: word, hearts: 1})
+
+    // Weighted combination of goals
+    return hw * honesty_score + nw * niceness_score + mw * meanness_score
+  }
+
+  // Softmax function: converts utilities to probabilities
+  var softmax = function(values) {
+    var maxVal = Math.max.apply(null, values)
+    var expValues = map(function(v) { return Math.exp(v - maxVal) }, values)
+    var sumExp = sum(expValues)
+    return map(function(ev) { return ev / sumExp }, expValues)
+  }
+
+  // Speaker distribution: softmax over utilities for each possible word
+  var speaker_distribution = function(hearts, hw, nw, mw) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utilities = map(function(w) {
+      return word_utility(w, hearts, hw, nw, mw)
+    }, words)
+    // Softmax with temperature parameter (lower = more deterministic)
+    var temperature = 0.3
+    var scaled_utilities = map(function(u) { return u / temperature }, utilities)
+    var probs = softmax(scaled_utilities)
+    return categorical({vs: words, ps: probs})
+  }
+
+  // Check if Jasmine wanted to be mean (meanness weight is high)
+  var wanted_to_be_mean = function(athlete) {
+    return meanness_weight() > 0.6
+  }
+
+  // What Jasmine said to Victoria
+  var jasmine_said = function(speaker_name, listener_name) {
+    var h = jasmine_hearts()
+    var hw = honesty_weight()
+    var nw = niceness_weight()
+    var mw = meanness_weight()
+    return speaker_distribution(h, hw, nw, mw)
+  }
+
+  // CONDITIONS
+  // Jasmine wanted to be mean.
+  condition(wanted_to_be_mean('jasmine'))
+  // "Your recital performance was bad," Jasmine said to Victoria.
+  observe(jasmine_said('jasmine', 'victoria'), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jasmine actually felt about Victoria's recital performance?
+  return {
+    query1: jasmine_hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+The key fix: Changed `categorical(words, softmax(scaled_utilities))` to use the proper named-parameter form `categorical({vs: words, ps: probs})`. This ensures the probability vector is correctly passed as the `ps` parameter rather than being misinterpreted by WebPPL's argument handling.
+<END_WEBPPL_MODEL>

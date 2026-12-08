@@ -1,0 +1,115 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpx89wz0gu.wppl:120
+
+119|   // "Your review was okay," Chris said to Sean.
+120|   observe(chris_said(), "okay")
+     --^
+121|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Chris's actual feeling about the review, on a scale of 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights: each person has different amounts of honesty, niceness, and meanness driving them.
+  // These are drawn from a Dirichlet-like prior over three non-negative weights that sum to 1.
+  // We use a symmetric Dirichlet with concentration 1 (uniform over the simplex), approximated
+  // by drawing three independent gamma(1,1) variables and normalizing.
+  var goal_weights = mem(function() {
+    var raw_honesty = gamma(1, 1)
+    var raw_niceness = gamma(1, 1)
+    var raw_meanness = gamma(1, 1)
+    var total = raw_honesty + raw_niceness + raw_meanness
+    return {
+      honesty: raw_honesty / total,
+      niceness: raw_niceness / total,
+      meanness: raw_meanness / total
+    }
+  })
+
+  // The set of possible utterances Chris could say.
+  var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+  // Given Chris's true feeling (hearts) and their goal weights, compute the probability distribution
+  // over utterances. Each goal contributes a component:
+  //   - Honesty: proportional to literal_meaning(word, hearts) — say what you truly feel.
+  //   - Niceness: proportional to literal_meaning(word, 5) — exaggerate positivity to be nice.
+  //   - Meanness: proportional to literal_meaning(word, 1) — exaggerate negativity to be mean.
+  // The final distribution is a weighted mixture of these three components.
+  var utterance_distribution = function() {
+    var h = hearts()
+    var gw = goal_weights()
+
+    // Compute the likelihood of each word under each goal's ideal.
+    var honest_probs = map(function(w) {
+      return Math.max(literal_meaning({word: w, hearts: h}), 0.001)
+    }, utterances)
+
+    var nice_probs = map(function(w) {
+      return Math.max(literal_meaning({word: w, hearts: 5}), 0.001)
+    }, utterances)
+
+    var mean_probs = map(function(w) {
+      return Math.max(literal_meaning({word: w, hearts: 1}), 0.001)
+    }, utterances)
+
+    // Normalize each component to a proper distribution.
+    var normalize = function(probs) {
+      var s = sum(probs)
+      return map(function(p) { return p / s }, probs)
+    }
+
+    var norm_honest = normalize(honest_probs)
+    var norm_nice = normalize(nice_probs)
+    var norm_mean = normalize(mean_probs)
+
+    // Mixture weighted by goal weights.
+    var mixture_probs = mapIndexed(function(i, _) {
+      return gw.honesty * norm_honest[i] + gw.niceness * norm_nice[i] + gw.meanness * norm_mean[i]
+    }, utterances)
+
+    // Return as a categorical distribution using named args (ps first, vs second).
+    return categorical({vs: utterances, ps: mixture_probs})
+  }
+
+  // chris_said returns the distribution over what Chris would say given the current state.
+  var chris_said = function() {
+    return utterance_distribution()
+  }
+
+  // CONDITIONS
+  // Chris actually felt that Sean's review deserved 3 out of 5 hearts.
+  condition(hearts() === 3)
+
+  // "Your review was okay," Chris said to Sean.
+  observe(chris_said(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var gw = goal_weights()
+  return {
+    query1: gw.honesty,
+    query2: gw.niceness,
+    query3: gw.meanness
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

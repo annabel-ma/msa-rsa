@@ -1,0 +1,69 @@
+<START_WEBPPL_MODEL>
+// Heather's actual feeling about the painting: 1 heart (worst) to 5 hearts (best).
+var heathers_hearts = mem(function(heather) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Heather's communicative goal when responding.
+var heathers_goal = mem(function(heather) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// The hearts level Heather intends to communicate, which may differ from her true feeling depending on her goal.
+var communicated_hearts = function(heather) {
+  var true_hearts = heathers_hearts(heather)
+  var goal = heathers_goal(heather)
+  // If honest, she communicates her true feeling.
+  // If nice, she inflates upward by a random amount (0 to 5 - true_hearts).
+  // If mean, she deflates downward by a random amount (0 to true_hearts - 1).
+  return goal === 'honest' ? true_hearts :
+         goal === 'nice' ? Math.min(5, true_hearts + uniformDraw(_.range(5 - true_hearts + 1))) :
+         /* mean */ Math.max(1, true_hearts - 1 - uniformDraw(_.range(true_hearts - 1 + 1)))
+}
+
+// The distribution over utterances given the communicated hearts level, using literal_meaning for soft mapping.
+var utterance_distribution = function(heather) {
+  var comm_hearts = communicated_hearts(heather)
+  var labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var probs = map(function(label) {
+    return literal_meaning({word: label, hearts: comm_hearts})
+  }, labels)
+  // Normalize probabilities
+  var total = sum(probs)
+  var normalized_probs = map(function(p) { return p / total }, probs)
+  return categorical({vs: labels, ps: normalized_probs})
+}
+
+// What Heather actually said to Grace.
+var speaker_said = function(heather, grace) {
+  return Infer({method: 'enumerate', model: function() {
+    return utterance_distribution(heather)
+  }})
+}
+
+var model = function() {
+  // Draw Heather's internal state and goal
+  var hearts = heathers_hearts('heather')
+  var goal = heathers_goal('heather')
+
+  // CONDITIONS
+  // Heather actually felt that Grace's painting deserved 4 out of 5 hearts.
+  condition(heathers_hearts('heather') == 4)
+  // "Your painting was terrible," Heather said to Grace.
+  observe(speaker_said('heather', 'grace'), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: heathers_goal('heather') == "honest",
+    query2: heathers_goal('heather') == "nice",
+    query3: heathers_goal('heather') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

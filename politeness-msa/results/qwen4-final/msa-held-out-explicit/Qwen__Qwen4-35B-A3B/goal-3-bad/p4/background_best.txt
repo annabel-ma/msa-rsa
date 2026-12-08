@@ -1,0 +1,112 @@
+<START_SCRATCHPAD>
+In this scenario, Emma created a painting and asked Wendy for feedback. We need to model how Wendy's internal goals interact with her actual feelings to produce her utterance, and then reason backwards from the utterance to infer which goals were most salient.
+
+**Causal Structure:**
+
+1. **Actual Feeling (Hearts):** The process begins with an objective assessment of the work. In this specific instance, it is given that Wendy felt the painting deserved 3 hearts out of 5. This represents the "ground truth" quality of the object.
+
+2. **Speaker Goals:** Before speaking, Wendy activates different social or psychological goals: being honest, being nice, or being mean. These are not mutually exclusive; she can have varying degrees of each goal active simultaneously. We model these as continuous weights between 0 and 1 representing the intensity of each goal in this situation.
+
+3. **Word Utility Calculation:** For each possible word Wendy could say ("terrible", "bad", "okay", "good", "amazing"), she calculates a utility score based on how well that word aligns with each of her active goals. 
+    - The alignment with the 'honest' goal depends on the literal meaning of the word relative to the actual hearts (using `literal_meaning`).
+    - The alignment with the 'nice' goal depends on how positive the word is (e.g., "amazing" has high niceness, "terrible" has low).
+    - The alignment with the 'mean' goal depends on how negative the word is (inverse of niceness).
+    
+4. **Utterance Selection:** Wendy selects the word that maximizes the weighted sum of these utilities. The probability of choosing a specific word is determined by a softmax function over these total utilities, scaled by a temperature parameter (representing consistency/noise).
+
+5. **Inference (Queries):** Finally, we observe the word "bad". We must infer the posterior distribution of the goal weights (`goal_weight`) conditioned on this observation. Since the actual hearts are fixed at 3, the shift toward "bad" (which is lower than the neutral 3-heart baseline) implies information about the relative strength of the 'mean' or 'not-nice' goals versus the 'honest' or 'nice' goals.
+
+**Concept Dependencies:**
+- `actual_hearts` is the root condition.
+- `goal_weights` are latent variables drawn from a prior.
+- `word_utility` depends on `actual_hearts`, `goal_weights`, and the semantic properties of words.
+- `wendy_said` (the utterance) depends on `word_utility`.
+- `goal_weight` (query) is the marginal distribution of the latent goals given the utterance.
+
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- actual_hearts
+- goal_weights
+- word_niceness
+- word_utility
+- wendy_said
+- goal_weight
+<END_CONCEPT_TRACE>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// Helper functions for the model
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Mapping words to their inherent "niceness" (0 = very mean, 1 = very nice)
+// Used to calculate utility for 'nice' and 'mean' goals
+var word_niceness = function(word) {
+    var map = {
+        'terrible': 0.0,
+        'bad': 0.25,
+        'okay': 0.5,
+        'good': 0.75,
+        'amazing': 1.0
+    }
+    return map[word]
+}
+
+// Calculate the total utility of saying a specific word given the hearts and goals
+var word_utility = function(word, hearts, goals) {
+    // 1. Honesty component: How literally true is the word?
+    // literal_meaning returns 0-1 based on how well the word fits the hearts level
+    var honesty_score = literal_meaning({word: word, hearts: hearts})
+    
+    // 2. Niceness component: How nice is the word?
+    var niceness_score = word_niceness(word)
+    
+    // 3. Meanness component: How mean is the word? (Inverse of niceness)
+    var meanness_score = 1 - niceness_score
+    
+    // Total utility is the weighted sum of these scores
+    // goals is an object with keys 'honest', 'nice', 'mean' containing values 0-1
+    return (goals.honest * honesty_score) + 
+           (goals.nice * niceness_score) + 
+           (goals.mean * meanness_score)
+}
+
+// The distribution over what Wendy says
+var wendy_said = function() {
+    var hearts = actual_hearts('wendy')
+    var goals = goal_weights()
+    
+    // Calculate utilities for all possible words
+    var utilities = map(function(w) {
+        return word_utility(w, hearts, goals)
+    }, words)
+    
+    // Softmax selection: higher utility = higher probability
+    // Temperature controls randomness (lower temp = more deterministic)
+    var temperature = 0.5 
+    
+    // Convert utilities to log-probabilities for numerical stability if needed,
+    // but here we use exp directly assuming utilities are reasonable scales.
+    // We scale utilities slightly to ensure distinct probabilities
+    var scaled_utilities = map(function(u) { return u / temperature }, utilities)
+    
+    return categorical(scaled_utilities, words)
+}
+
+// CONDITIONS
+// Wendy actually felt that Emma's painting deserved 3 out of 5 hearts.
+condition(actual_hearts('wendy') == 3)
+
+// "Your painting was bad," Wendy said to Emma.
+observe(wendy_said(), "bad")
+
+// QUERIES
+// Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest?
+goal_weight({goal: 'honest'})
+
+// Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice?
+goal_weight({goal: 'nice'})
+
+// Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean?
+goal_weight({goal: 'mean'})
+<END_LANGUAGE_TO_WEBPPL_CODE>
+<END_SCRATCHPAD>

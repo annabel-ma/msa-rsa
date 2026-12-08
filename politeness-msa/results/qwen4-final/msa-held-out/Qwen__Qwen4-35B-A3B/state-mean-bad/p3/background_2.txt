@@ -1,0 +1,105 @@
+# score: 3.0
+<START_SCRATCHPAD>
+Henry composed a song and has no prior knowledge of how people feel about it. George has just heard the song and forms a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is drawn from some distribution over the five heart levels.
+
+George also has a dispositional tendency toward meanness or kindness. In this scenario, George wanted to be mean — meaning he has a disposition to understate his positive feelings or exaggerate negative ones when speaking to others.
+
+When George speaks, he chooses a word from the set {terrible, bad, okay, good, amazing} to describe the song. His choice depends on both his true feeling (in hearts) and his communicative intent. A pragmatic speaker model captures this: George's utterance distribution is influenced by how well each word literally matches his true feeling (via literal_meaning), but also modulated by his desire to be mean. When George wants to be mean, he shifts his utterance distribution downward — favoring more negative words than his true feeling would warrant. He doesn't always lie outright; rather, he shades his language negatively.
+
+Henry hears what George says. Since we observe that George said "bad," we can reason backward: given that George wanted to be mean, saying "bad" could correspond to a range of true feelings. If George truly felt the song was terrible (1 heart), saying "bad" might actually be an overstatement (being mean in a different way), so that's less likely. If George truly felt it was okay (3 hearts), saying "bad" represents moderate meanness. If George truly felt it was good (4 hearts), saying "bad" is quite mean. The listener (us) reasons about George's internal state by considering how a mean person would shade their language relative to their true belief.
+
+The key causal chain is: Henry composes song → George hears song → George forms true feeling (hearts) → George's meanness disposition shapes his utterance choice → George says something → We observe the utterance and infer the true feeling.
+
+- heartsPrior
+- wantedToBeMean
+- sayAboutSong
+  - depends on: heartsPrior, wantedToBeMean
+- hearts
+  - depends on: heartsPrior, sayAboutSong
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- wantedToBeMean
+- sayAboutSong
+  - depends on: heartsPrior, wantedToBeMean
+- hearts
+  - depends on: heartsPrior, sayAboutSong
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// Helper: prior distribution over hearts (1-5)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Whether George wanted to be mean
+var wantedToBeMean = function(person) {
+  return true; // conditioned externally
+};
+
+// Distribution over what George would say given his true hearts and meanness
+var sayAboutSong = function(args) {
+  var person = args.person;
+  var h = args.hearts;
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  // Compute literal meaning scores for each word
+  var literalScores = map(function(w) {
+    return literal_meaning({word: w, hearts: h});
+  }, words);
+  
+  // Convert to log-probabilities with some noise
+  var baseLogProbs = map(function(s) {
+    return Math.log(s + 0.01);
+  }, literalScores);
+  
+  // Normalize to get base probabilities
+  var maxLP = max(function(x){return x}, baseLogProbs);
+  var exps = map(function(lp) { return Math.exp(lp - maxLP); }, baseLogProbs);
+  var sumExps = sum(exps);
+  var baseProbs = map(function(e) { return e / sumExps; }, exps);
+  
+  // If George wants to be mean, shift probabilities toward more negative words
+  // Mean speakers downweight positive words and upweight negative words
+  var isMean = wantedToBeMean(person);
+  
+  // Define a "meanness shift": multiply probability by a factor depending on word valence
+  // Words are ordered from most negative (index 0) to most positive (index 4)
+  var meanShiftFactors = [1.5, 1.5, 1.0, 0.5, 0.3]; // boost negative, suppress positive
+  
+  var adjustedProbs = mapIndexed(function(i, p) {
+    return isMean ? p * meanShiftFactors[i] : p;
+  }, baseProbs);
+  
+  // Re-normalize
+  var totalAdj = sum(adjustedProbs);
+  var finalProbs = map(function(p) { return p / totalAdj; }, adjustedProbs);
+  
+  return categorical(finalProbs, words);
+};
+
+var model = function() {
+  // George's true feeling about the song
+  var hearts = mem(heartsPrior());
+  
+  // George's utterance
+  var utterance = sample(sayAboutSong({person: 'george', hearts: hearts}));
+  
+  // CONDITIONS
+  // George wanted to be mean.
+  condition(wantedToBeMean('george'));
+  
+  // "Your song was bad," George said to Henry.
+  observe(sayAboutSong({person: 'george', hearts: hearts}), "bad");
+  
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt?
+  return {hearts: hearts};
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,140 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Inspired by Frank & Goodman (2012) RSA model and Pledger's pragmatic speaker framework.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Sentiment/valence of each word on a scale from -2 (very negative) to +2 (very positive).
+// This captures the inherent emotional direction of each word, independent of any particular feeling.
+var word_valence = {
+  'terrible': -2,
+  'bad': -1,
+  'okay': 0,
+  'good': 1,
+  'amazing': 2
+}
+
+// The speaker score for saying a given word, given Jake's true feeling (hearts) and his three social goal weights.
+// Score combines:
+//   1. Honesty: how literally accurate the word is for the true feeling (via literal_meaning).
+//   2. Niceness: pushing toward positive-sentiment words (high valence).
+//   3. Meanness: pushing toward negative-sentiment words (low valence).
+var speaker_score = function({word, hearts, honesty_weight, niceness_weight, meanness_weight}) {
+  // How well this word literally describes the feeling (0 to 1).
+  var accuracy = literal_meaning({word: word, hearts: hearts})
+
+  // Valence of the word (-2 to +2), normalized to roughly 0-1 range for combination.
+  var valence = word_valence[word]
+
+  // Niceness component: higher when the word has positive valence.
+  // We map valence from [-2, 2] to [0, 1] so it can be weighted alongside accuracy.
+  var niceness_component = (valence + 2) / 4
+
+  // Meanness component: higher when the word has negative valence.
+  var meanness_component = (2 - valence) / 4
+
+  // Weighted combination of all three goals.
+  return honesty_weight * accuracy +
+         niceness_weight * niceness_component +
+         meanness_weight * meanness_component
+}
+
+// Pragmatic speaker: given Jake's true feeling and social goal weights, returns a distribution over utterances.
+// Jake samples a word with probability proportional to exp(alpha * score).
+var alpha = 5  // softmax temperature; higher means more deterministic selection
+
+var speaker = mem(function({hearts, honesty_weight, niceness_weight, meanness_weight}) {
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words)
+    var score = speaker_score({word: word, hearts: hearts,
+                               honesty_weight: honesty_weight,
+                               niceness_weight: niceness_weight,
+                               meanness_weight: meanness_weight})
+    factor(alpha * score)
+    return word
+  }})
+})
+
+var model = function() {
+  // Jake's actual feeling about the painting: 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function() {
+    return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+  })
+
+  // Jake's social goal weights: how much he prioritizes being honest, nice, or mean.
+  // Drawn independently from a Beta distribution centered around moderate values.
+  var honesty_weight = mem(function() {
+    return beta(2, 3)  // mean ~0.4, spread across [0, 1]
+  })
+  var niceness_weight = mem(function() {
+    return beta(2, 3)
+  })
+  var meanness_weight = mem(function() {
+    return beta(2, 3)
+  })
+
+  // CONDITIONS
+  // Jake actually felt that Kevin's painting deserved 3 out of 5 hearts.
+  condition(hearts() === 3)
+  // "Your painting was terrible," Jake said to Kevin.
+  observe(speaker({hearts: hearts(),
+                   honesty_weight: honesty_weight(),
+                   niceness_weight: niceness_weight(),
+                   meanness_weight: meanness_weight()}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honesty_weight(),
+    query2: niceness_weight(),
+    query3: meanness_weight()
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

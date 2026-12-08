@@ -1,0 +1,112 @@
+# score: 6.0
+<START_SCRATCHPAD>
+The set of states is the set of possible goals James might have had when responding to Kyle's question about his song. The goals are: honest (truthfully reporting what they think), nice (sparing Kyle's feelings by saying something positive regardless of true belief), and mean (deliberately saying something negative regardless of true belief). Each goal has a prior probability reflecting how commonly people adopt that goal in this kind of situation.
+
+James's actual feeling about the song is represented as a number of hearts from 1 to 5, where 5 means the best. This felt value is independent of James's communicative goal — it represents James's private assessment before deciding what to say.
+
+Given the felt hearts and the goal, James produces an utterance from the set {terrible, bad, okay, good, amazing}. The mapping from hearts to utterances depends on the goal:
+
+- If James's goal is honest, James uses literal_meaning to map the hearts value to the most appropriate word. For example, 5 hearts maps strongly to "amazing" and weakly to other words; 2 hearts maps strongly to "bad" or "terrible." The mapping is probabilistic but centered on the literal meaning.
+
+- If James's goal is nice, James wants to say something positive. So James biases toward positive words ("good" or "amazing") regardless of the true hearts value. The higher the hearts, the more natural this feels; the lower the hearts, the more effortful/unnatural the white lie.
+
+- If James's goal is mean, James wants to say something negative. So James biases toward negative words ("terrible" or "bad") regardless of the true hearts value. The lower the hearts, the more natural this feels; the higher the hearts, the more effortful/unnatural the cruelty.
+
+The utterance distribution for each goal is a weighted combination of the literal-meaning-based distribution and a goal-specific bias toward positive or negative words.
+
+In this scenario, we observe that James actually felt 5 hearts (the song was excellent) and James said "bad." We need to infer which goal is most likely given these observations. Saying "bad" about a song you felt deserved 5 hearts is very inconsistent with honesty (an honest person would say "amazing"), somewhat consistent with being mean (a mean person would say something negative even if it's great), and very inconsistent with being nice (a nice person would say something positive).
+
+Key dependencies:
+- james_felt_hearts is drawn independently (uniform over 1-5 or some prior)
+- james_goal is drawn from a prior over {honest, nice, mean}
+- The utterance depends on both james_felt_hearts and james_goal
+- We condition on felt hearts = 5 and observe the utterance = "bad"
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- goalPrior
+
+- feltHeartsPrior
+
+- utteranceDistribution
+  - depends on: literal_meaning, feltHeartsPrior, goalPrior
+
+- james_said
+  - depends on: utteranceDistribution
+
+- james_felt_hearts
+  - depends on: feltHeartsPrior
+
+- james_goal
+  - depends on: goalPrior
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+// Helper: get the set of possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Prior over goals
+var goalPrior = function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+};
+
+// Prior over felt hearts (uniform over 1-5)
+var feltHeartsPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+};
+
+// Given hearts and goal, compute distribution over utterances
+var utteranceDistribution = function(hearts, goal) {
+    // Base: literal meaning gives probabilities for each utterance
+    var literalProbs = map(function(u) {
+        return literal_meaning({word: u, hearts: hearts}) + 0.01
+    }, utterances);
+    // Normalize
+    var literalSum = sum(literalProbs);
+    var literalNorm = map(function(p) { return p / literalSum }, literalProbs);
+
+    if (goal === 'honest') {
+        // Mostly follow literal meaning, with small noise
+        return categorical(map(function(p) { return 0.85 * p + 0.15 / 5 }, literalNorm));
+    } else if (goal === 'nice') {
+        // Bias toward positive words: good, amazing
+        // Indices: terrible=0, bad=1, okay=2, good=3, amazing=4
+        var niceBias = [0.0, 0.05, 0.15, 0.4, 0.4];
+        return categorical(mapIndexed(function(i, p) {
+            return 0.3 * p + 0.7 * niceBias[i]
+        }, literalNorm));
+    } else {
+        // Mean: bias toward negative words: terrible, bad
+        // Indices: terrible=0, bad=1, okay=2, good=3, amazing=4
+        var meanBias = [0.4, 0.4, 0.15, 0.0, 0.05];
+        return categorical(mapIndexed(function(i, p) {
+            return 0.3 * p + 0.7 * meanBias[i]
+        }, literalNorm));
+    }
+};
+
+var model = function() {
+    var hearts = mem(feltHeartsPrior);
+    var goal = mem(goalPrior);
+    var dist = utteranceDistribution(hearts, goal);
+    var utterance = sample(dist);
+    
+    // Conditions
+    condition(hearts == 5);
+    observe(dist, 'bad');
+    
+    return {
+        hearts: hearts,
+        goal: goal
+    }
+};
+
+// Query 1: How likely do you think it is that James's goal was to be honest?
+Infer({method: 'rejection', samples: 5000, model: model});
+
+// Query 2: How likely do you think it is that James's goal was to be nice?
+// Query 3: How likely do you think it is that James's goal was to be mean?
+```
+<END_SCRATCHPAD>

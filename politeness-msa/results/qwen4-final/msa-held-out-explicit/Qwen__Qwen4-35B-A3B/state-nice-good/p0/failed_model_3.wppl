@@ -1,0 +1,118 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 130: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4744,
+  lineNumber: 130,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: word positivity on a 0-1 scale (how favorable the word is for Molly's feelings)
+var word_positivity = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var positivities = [0, 0.25, 0.5, 0.75, 1]
+    var index = _.findIndex(words, function(w) { return w === word })
+    return positivities[index]
+}
+
+// Utility of saying a given word, combining honesty, niceness, and meanness goals
+var utterance_utility = function({word, hearts, weights}) {
+    var honesty_weight = weights.honesty
+    var niceness_weight = weights.niceness
+    var meanness_weight = weights.meanness
+
+    // Honesty component: how well the word literally matches the true feeling
+    var honesty_component = literal_meaning({word: word, hearts: hearts})
+
+    // Niceness component: how positive the word is for Molly's feelings
+    var niceness_component = word_positivity(word)
+
+    // Meanness component: how negative the word is for Molly's feelings
+    var meanness_component = 1 - word_positivity(word)
+
+    return honesty_weight * honesty_component +
+           niceness_weight * niceness_component +
+           meanness_weight * meanness_component
+}
+
+// Speaker choice: select an utterance via softmax over utilities with noise
+var speaker_choice = function({hearts, weights, temperature}) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utilities = map(function(w) {
+        return utterance_utility({word: w, hearts: hearts, weights: weights})
+    }, words)
+    // Softmax selection with temperature controlling randomness
+    var max_util = max(function(u) { return u }, utilities)
+    var exp_utilities = map(function(u) { return Math.exp((u - max_util) / temperature) }, utilities)
+    var sum_exp = sum(exp_utilities)
+    var probs = map(function(e) { return e / sum_exp }, exp_utilities)
+    return categorical({vs: words, ps: probs})
+}
+
+// Whether a person wanted to be nice (niceness weight high relative to others)
+var wanted_to_be_nice = function(weights) {
+    var result = weights.niceness > weights.honesty && weights.niceness > weights.meanness
+    // Return a point mass distribution at the boolean result
+    return function() { return result }
+}
+
+var model = function() {
+    // Kara's true feeling about the painting: uniform prior over 1-5 hearts
+    var felt_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights vary from person to person and situation to situation
+    var goal_weights = mem(function(person) {
+        return {
+            honesty: beta(2, 2),
+            niceness: beta(2, 2),
+            meanness: beta(2, 2)
+        }
+    })
+
+    // Whether a person said a particular word to a listener
+    var said = function({speaker, listener, word}) {
+        var hearts = felt_hearts(speaker)
+        var weights = goal_weights(speaker)
+        var temperature = 0.3  // noise in word choice
+        return speaker_choice({hearts: hearts, weights: weights, temperature: temperature})
+    }
+
+    // CONDITIONS
+    // Kara wanted to be nice.
+    condition(wanted_to_be_nice(goal_weights('kara'))())
+
+    // "Your painting was good," Kara said to Molly.
+    observe(said({speaker: 'kara', listener: 'molly', word: 'good'}), 'good')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's painting?
+    return {
+        query1: felt_hearts('kara')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+The key fixes:
+1. Replaced `distFactor(result ? 1 : 0)` with a function that returns the boolean directly, then used `condition()` to enforce it
+2. Fixed the `word_positivity` function to use `_.findIndex` instead of the incorrect `_.find` syntax
+<END_WEBPPL_MODEL>

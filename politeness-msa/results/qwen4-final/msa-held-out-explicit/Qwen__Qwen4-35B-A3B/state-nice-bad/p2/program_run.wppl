@@ -1,0 +1,137 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model: Kyle's communicative choice about James's review
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Kyle's actual feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over the five levels before any communication.
+    var actual_feeling_hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kyle's honesty goal: how much he wants his words to match his true feeling.
+    // Drawn from a discretized distribution over [0, 1] in steps of 0.1, centered around moderate honesty.
+    var honesty_goal = mem(function(person) {
+      return uniformDraw([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])
+    })
+
+    // Kyle's niceness goal: how much he wants to make the person feel good.
+    // Drawn similarly, centered around moderate niceness.
+    var niceness_goal = mem(function(person) {
+      return uniformDraw([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])
+    })
+
+    // Kyle's meanness goal: how much he wants to make the person feel bad.
+    // Drawn similarly, centered around low meanness.
+    var meanness_goal = mem(function(person) {
+      return uniformDraw([0.0, 0.1, 0.2, 0.3, 0.4, 0.5])
+    })
+
+    // The set of possible utterances and their corresponding "ideal" heart levels.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_heart_levels = [1, 2, 3, 4, 5]
+
+    // Kyle chooses a word given his actual feeling and his goals.
+    // Utility for each word combines:
+    //   - Honesty: how well the word matches his true feeling (via literal_meaning)
+    //   - Niceness: how much the word flatters relative to his true feeling (higher hearts = nicer)
+    //   - Meanness: how much the word insults relative to his true feeling (lower hearts = meaner)
+    var kyle_said_about_review = function(person, listener) {
+      return Infer({method: 'enumerate', model: function() {
+        var feeling = actual_feeling_hearts(person)
+        var honesty = honesty_goal(person)
+        var niceness = niceness_goal(person)
+        var meanness = meanness_goal(person)
+
+        // For each candidate utterance, compute utility and use factor
+        mapIndexed(function(i, utt) {
+          var utt_hearts = utterance_heart_levels[i]
+
+          // Honesty component: how well this word describes the true feeling (0 to 1)
+          var honesty_score = literal_meaning({word: utt, hearts: feeling})
+
+          // Niceness component: how much saying this word would make the person feel better
+          // than the review may have deserved. Higher utterance hearts relative to true feeling = nicer.
+          var niceness_score = Math.max(0, (utt_hearts - feeling) / 4)
+
+          // Meanness component: how much saying this word would make the person feel worse.
+          // Lower utterance hearts relative to true feeling = meaner.
+          var meanness_score = Math.max(0, (feeling - utt_hearts) / 4)
+
+          // Combined utility: weighted sum of the three goals plus a base rate
+          var utility = honesty * honesty_score + niceness * niceness_score + meanness * meanness_score
+
+          // Softmax-style factor with temperature parameter
+          factor(utility * 5)
+
+          return utt
+        }, utterances)
+
+        return uniformDraw(utterances)
+      }})
+    }
+
+    // Whether Kyle wanted to be nice: his niceness goal is high (above 0.6).
+    var wanted_to_be_nice = function(person) {
+      return niceness_goal(person) > 0.6
+    }
+
+    // CONDITIONS
+    // Kyle wanted to be nice.
+    condition(wanted_to_be_nice('kyle'))
+    // "Your review was bad," Kyle said to James.
+    observe(kyle_said_about_review('kyle', 'james'), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kyle actually felt about James's review?
+    return {
+      query1: actual_feeling_hearts('kyle')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

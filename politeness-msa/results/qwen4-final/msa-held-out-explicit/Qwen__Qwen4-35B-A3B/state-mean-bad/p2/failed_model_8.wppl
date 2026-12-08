@@ -1,0 +1,96 @@
+/* ERROR:
+dist { params: { a: 0, b: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Helper: the five possible utterances and their positivity levels (0 = most negative, 4 = most positive)
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_positivity = {'terrible': 0, 'bad': 1, 'okay': 2, 'good': 3, 'amazing': 4}
+
+// The model
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Jasmine's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Drawn uniformly since we have no prior information about how she felt.
+    var true_feeling_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Honesty weight: how much Jasmine wants to accurately convey her true feeling.
+    // Drawn from a general distribution for this situation.
+    var honesty_weight = mem(function(person) {
+        return uniform(0, 1)
+    })
+
+    // Niceness weight: how much Jasmine wants to make Victoria feel good.
+    // Drawn from a general distribution for this situation.
+    var niceness_weight = mem(function(person) {
+        return uniform(0, 1)
+    })
+
+    // Meanness weight: how much Jasmine wants to make Victoria feel bad.
+    // Drawn from a general distribution for this situation.
+    var meanness_weight = mem(function(person) {
+        return uniform(0, 1)
+    })
+
+    // Utility of an utterance given the speaker's true feeling and goal weights.
+    // Combines three goals:
+    //   - Honesty: literal meaning match with true feeling (higher when word matches feeling)
+    //   - Niceness: prefer more positive utterances regardless of true feeling
+    //   - Meanness: prefer more negative utterances regardless of true feeling
+    var utterance_utility = function({hearts, honesty, niceness, meanness, utterance}) {
+        var lm = literal_meaning({word: utterance, hearts: hearts})
+        var positivity = utterance_positivity[utterance] / 4.0 // normalize to [0, 1]
+        var negativity = 1.0 - positivity // normalized inverse positivity
+
+        return honesty * lm + niceness * positivity + meanness * negativity
+    }
+
+    // Check if Jasmine wanted to be mean (meanness weight is high).
+    var wanted_to_be_mean = function(person) {
+        return meanness_weight(person) > 0.6
+    }
+
+    // Build the said_by_jasmine distribution using Infer over utterances.
+    // We enumerate over discrete choices but use score/factor for continuous utilities.
+    var said_by_jasmine = Infer({method: 'enumerate', model: function() {
+        var hearts = true_feeling_hearts('jasmine')
+        var honesty = honesty_weight('jasmine')
+        var niceness = niceness_weight('jasmine')
+        var meanness = meanness_weight('jasmine')
+
+        var temperature = 0.5 // lower = more deterministic; higher = more random
+
+        // Enumerate over each possible utterance and score it
+        var chosen_utterance = uniformDraw(utterances)
+        var util = utterance_utility({
+            hearts: hearts,
+            honesty: honesty,
+            niceness: niceness,
+            meanness: meanness,
+            utterance: chosen_utterance
+        })
+        factor(util / temperature)
+        return chosen_utterance
+    }})
+
+    // CONDITIONS
+    // Jasmine wanted to be mean.
+    condition(wanted_to_be_mean('jasmine'))
+
+    // "Your poem was bad," Jasmine said to Victoria.
+    observe(said_by_jasmine, "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Jasmine actually felt about Victoria's poem?
+    return {
+        query1: true_feeling_hearts('jasmine')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

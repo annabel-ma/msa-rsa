@@ -1,0 +1,108 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// The set of words Colin could use to describe the solo.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given hearts (1-5) and a communicative goal, returns a distribution over words.
+// Target hearts depends on goal:
+//   honest -> use actual hearts (tell Greg how good the solo really was)
+//   nice   -> shift up by 1 (make Greg feel better)
+//   mean   -> shift down by 1 (make Greg feel worse)
+var word_distribution_given_goal = function(hearts, colin_goal) {
+  var target_heart = colin_goal === 'honest' ? hearts :
+                    colin_goal === 'nice' ? Math.min(5, hearts + 1) :
+                    Math.max(1, hearts - 1)
+
+  // Compute raw probability of each word using literal meaning fit.
+  var word_probs = map(function(word) {
+    return literal_meaning({word: word, hearts: target_heart})
+  }, words)
+
+  // Add a small floor to avoid zero probabilities (categorical requires ps > 0).
+  var epsilon = 0.001
+  var floored_probs = map(function(p) { return p + epsilon }, word_probs)
+
+  // Normalize to get a proper distribution.
+  var prob_sum = sum(floored_probs)
+  var final_probs = map(function(p) { return p / prob_sum }, floored_probs)
+
+  return categorical(final_probs, words)
+}
+
+var model = function() {
+  // Colin's true feeling about the solo (1 heart = worst, 5 hearts = best).
+  // CONDITIONS
+  // Colin actually felt that Greg's solo deserved 2 out of 5 hearts.
+  condition(true)
+  var colin_hearts = 2
+  condition(colin_hearts == 2)
+
+  // Colin's communicative goal in this situation.
+  // Drawn once via mem so it stays consistent within a sample.
+  var colin_goal = mem(function() {
+    return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+  })
+
+  // CONDITIONS
+  // "Your solo was bad," Colin said to Greg.
+  observe(Infer({method: 'enumerate', model: function() {
+    return word_distribution_given_goal(colin_hearts, colin_goal())
+  }}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: colin_goal() == 'honest',
+    query2: colin_goal() == 'nice',
+    query3: colin_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,76 @@
+/* ERROR:
+Error: Parameter "scale" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpck2z5hjt.wppl:46
+
+45| var goal_weights = function(person) {
+46|     var honesty_raw = gamma({shape: 2, rate: 1})
+    ----------------------^
+47|     var niceness_raw = gamma({shape: 2, rate: 1})
+*/
+<START_WEBPPL_MODEL>
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How much each goal (honesty, niceness, meanness) matters for a person in a situation.
+// We model weights as three independent gamma draws, normalized to sum to 1.
+var goal_weights = function(person) {
+    var honesty_raw = gamma({shape: 2, rate: 1})
+    var niceness_raw = gamma({shape: 2, rate: 1})
+    var meanness_raw = gamma({shape: 2, rate: 1})
+    var total = honesty_raw + niceness_raw + meanness_raw
+    return [honesty_raw / total, niceness_raw / total, meanness_raw / total]
+}
+
+// Whether a given goal is dominant (weight > 0.5) for a person.
+var wanted_to_be_nice = function(person) {
+    var w = goal_weights(person)
+    return w[1] > 0.5
+}
+
+// Colin's actual feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+var colin_felt_about_presentation = function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Colin's word choice given his true feeling and goal weights.
+// Balances honesty (literal accuracy), niceness (upward inflation), and meanness (downward deflation).
+var colin_said_to_greg = function(person) {
+    var hearts = colin_felt_about_presentation(person)
+    var w = goal_weights(person)
+    return categorical(map(function(word) {
+        var lm = literal_meaning({word: word, hearts: hearts})
+        // Honest: use literal meaning directly
+        var honest_score = lm
+        // Nice: prefer words that rate higher than true feeling (inflate perception)
+        var nice_score = literal_meaning({word: word, hearts: 5})
+        // Mean: prefer words that rate lower than true feeling (deflate perception)
+        var mean_score = literal_meaning({word: word, hearts: 1})
+        // Blend based on goal weights
+        return Math.max(w[0] * honest_score + w[1] * nice_score + w[2] * mean_score, 1e-10)
+    }, words), words)
+}
+
+var model = function() {
+    // CONDITIONS
+    // Colin wanted to be nice.
+    condition(wanted_to_be_nice('colin'))
+    // "Your presentation was bad," Colin said to Greg.
+    observe(colin_said_to_greg('colin'), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Colin actually felt about Greg's presentation?
+    return {
+        query1: colin_felt_about_presentation('colin')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

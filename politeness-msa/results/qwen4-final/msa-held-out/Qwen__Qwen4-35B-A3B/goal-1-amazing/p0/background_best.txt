@@ -1,0 +1,108 @@
+<START_SCRATCHPAD>
+Jake has an internal feeling about Kevin's review, represented as a number of hearts from 1 (worst) to 5 (best). This is Jake's private assessment before any social consideration.
+
+Jake then chooses what to say to Kevin. Before speaking, Jake has a goal that influences his choice of words. The possible goals are: honest (say what he truly believes), nice (be kind and generous with praise regardless of true feelings), or mean (deliberately mislead or be unkind). Each goal is equally likely a priori.
+
+Given Jake's goal and his actual hearts rating, Jake selects a word from the set {terrible, bad, okay, good, amazing}. The mapping from hearts to words uses the literal_meaning function to determine how well each word matches the true feeling. However, the goal modulates this mapping:
+- If Jake's goal is "honest," he picks the word whose literal meaning best matches his actual hearts (with some noise/uncertainty).
+- If Jake's goal is "nice," he tends to pick positive words (good or amazing) regardless of his true feeling, because he wants to spare Kevin's feelings.
+- If Jake's goal is "mean," he might deliberately say something misleading — but in this context, saying "amazing" when the review was terrible could be a form of sarcasm or manipulation. More plausibly, "mean" here means Jake wants to hurt Kevin's feelings by being falsely overly positive in a way that seems insincere, or by withholding honesty. We model "mean" as picking a word that is intentionally mismatched in a harmful direction.
+
+Kevin hears Jake's utterance and must infer what Jake actually thought, reasoning backwards through Jake's goal and speech model.
+
+The key inference: Given that Jake said "amazing" but we later learn his true hearts were 1, we can reason about which goal is most consistent with this behavior. Saying "amazing" when you feel 1 heart is inconsistent with honesty, more consistent with being nice (white lie to protect feelings), and possibly consistent with being mean (manipulation).
+
+Concepts:
+- jakes_hearts: Jake's private feeling about the review (1-5 hearts)
+- jakes_goal: Jake's communicative goal (honest, nice, mean)
+- jakes_speech: What Jake says given his hearts and goal
+- literalListener / pragmatic reasoning for Kevin's inference
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- jakes_hearts
+- jakes_goal
+- literal_meaning
+- jakes_speech
+  - depends on: jakes_hearts, jakes_goal, literal_meaning
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+// FUNCTIONS
+
+var jakes_hearts = function() {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+var jakes_goal = function() {
+  return mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  })();
+};
+
+var jakes_speech = function(args) {
+  var hearts = jakes_hearts();
+  var goal = jakes_goal();
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  // Compute how well each word matches the true feeling
+  var matchScores = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts});
+  }, words);
+  
+  if (goal === 'honest') {
+    // Pick word proportional to how well it matches true feeling
+    var logProbs = map(function(score) { return score * 5; }, matchScores);
+    return categorical(softmax(logProbs), words);
+  } else if (goal === 'nice') {
+    // Lean toward positive words regardless of true feeling
+    var logProbs = mapIndexed(function(i, score) {
+      var baseScore = score * 3;
+      var bonus = i >= 3 ? 3 : 0; // bonus for 'good' and 'amazing'
+      return baseScore + bonus;
+    }, matchScores);
+    return categorical(softmax(logProbs), words);
+  } else {
+    // Mean: deliberately say something that doesn't reflect truth,
+    // perhaps overly positive to manipulate or set up disappointment
+    var logProbs = mapIndexed(function(i, score) {
+      var baseScore = score * 1;
+      var bonus = i >= 3 ? 2.5 : 0; // strong pull toward positive words
+      return baseScore + bonus;
+    }, matchScores);
+    return categorical(softmax(logProbs), words);
+  }
+};
+
+// MODEL
+var model = function() {
+  var hearts = jakes_hearts();
+  var goal = jakes_goal();
+  
+  // Condition: Jake actually felt 1 out of 5 hearts
+  condition(hearts === 1);
+  
+  // Observe: Jake said "amazing"
+  observe(jakes_speech({speaker: 'jake', listener: 'kevin'}), 'amazing');
+  
+  return {
+    goal: goal
+  };
+};
+
+var samples = Infer({method: 'enumerate', model: model});
+
+// Query 1: How likely is Jake's goal to be honest?
+samples.score({'goal': 'honest'});
+
+// Query 2: How likely is Jake's goal to be nice?
+// samples.score({'goal': 'nice'});
+
+// Query 3: How likely is Jake's goal to be mean?
+// samples.score({'goal': 'mean'});
+```
+<END_SCRATCHPAD>

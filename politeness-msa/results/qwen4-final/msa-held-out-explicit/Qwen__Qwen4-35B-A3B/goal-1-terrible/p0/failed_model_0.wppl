@@ -1,0 +1,185 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp6e76iyu3.wppl:191
+
+190|     // "Your dance was terrible," Ann said to Diana.
+191|     observe(speaker(hearts()), "terrible")
+     ----^
+192|
+*/
+<START_WEBPPL_MODEL>
+// Model of Ann's communicative goals when saying "terrible" about a 1-heart dance
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The words available to describe the performance, ordered from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Ann's actual feeling about the dance: 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over the five levels; we condition on it being 1.
+    var hearts = mem(function() {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Ann's goal weights for honesty, niceness, and meanness.
+    // Each weight is drawn independently from a Beta distribution, reflecting
+    // that these vary by person and situation. Higher weight = stronger drive.
+    var goal_weights = mem(function() {
+        return {
+            honest: beta(1, 1),   // Uniform prior over [0,1]
+            nice:   beta(1, 1),
+            mean:   beta(1, 1)
+        }
+    })
+
+    // How well each word literally describes the true feeling, using the
+    // pre-calibrated literal_meaning function. Returns values in [0,1].
+    var literalMeaningScores = function(h) {
+        return map(function(w) {
+            return literal_meaning({word: w, hearts: h})
+        }, words)
+    }
+
+    // An honest speaker picks the word whose literal meaning best matches
+    // their true feeling. We use a softmax over the literal-meaning scores
+    // scaled by a sharpness parameter so that the most accurate word is
+    // strongly preferred but other words have some probability.
+    var honestUtteranceDistribution = function(h) {
+        var scores = literalMeaningScores(h)
+        var sharpness = 8
+        var logProbs = map(function(s) { return sharpness * s }, scores)
+        return categoricalFromLogWeights(logProbs, words)
+    }
+
+    // A nice speaker wants Diana to feel good, so they prefer positive-sounding
+    // words. They still respect reality somewhat (softened by the literal meaning
+    // inverted), but lean toward more positive words overall.
+    var niceUtteranceDistribution = function(h) {
+        // Inverted literal meaning: how much the word would make someone feel good
+        // regardless of truth. Words at the positive end score high.
+        var positivityScores = mapIndexed(function(i, w) {
+            return i / (words.length - 1)  // terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1
+        }, words)
+        // Blend with a weak pull toward the literal meaning so it's not absurd
+        var lmScores = literalMeaningScores(h)
+        var blendWeight = 0.2  // small pull toward truth even when being nice
+        var combined = mapIndexed(function(i, w) {
+            return (1 - blendWeight) * positivityScores[i] + blendWeight * lmScores[i]
+        }, words)
+        var sharpness = 6
+        var logProbs = map(function(s) { return sharpness * s }, combined)
+        return categoricalFromLogWeights(logProbs, words)
+    }
+
+    // A mean speaker wants Diana to feel bad, so they prefer negative-sounding
+    // words. They also have a weak pull toward truth.
+    var meanUtteranceDistribution = function(h) {
+        // Negated positivity: how much the word would make someone feel bad
+        var negativityScores = mapIndexed(function(i, w) {
+            return 1 - i / (words.length - 1)  // terrible=1, bad=0.75, okay=0.5, good=0.25, amazing=0
+        }, words)
+        var lmScores = literalMeaningScores(h)
+        var blendWeight = 0.2
+        var combined = mapIndexed(function(i, w) {
+            return (1 - blendWeight) * negativityScores[i] + blendWeight * lmScores[i]
+        }, words)
+        var sharpness = 6
+        var logProbs = map(function(s) { return sharpness * s }, combined)
+        return categoricalFromLogWeights(logProbs, words)
+    }
+
+    // Helper: draw from a categorical given unnormalized log-weights.
+    var categoricalFromLogWeights = function(logWeights, values) {
+        var maxLW = max(function(x) { return x }, logWeights)
+        var weights = map(function(lw) { return Math.exp(lw - maxLW) }, logWeights)
+        var total = sum(weights)
+        var ps = map(function(w) { return w / total }, weights)
+        return categorical({ps: ps, vs: values})
+    }
+
+    // The speaker (Ann) chooses an utterance by mixing the three goal-driven
+    // distributions according to her goal weights. The result is a distribution
+    // over words.
+    var speaker = function(h) {
+        var gw = goal_weights()
+        var totalWeight = gw.honest + gw.nice + gw.mean
+        var pHonest = gw.honest / totalWeight
+        var pNice   = gw.nice   / totalWeight
+        var pMean   = gw.mean   / totalWeight
+
+        // Draw which goal dominates this utterance choice
+        var chosenGoal = categorical({
+            ps: [pHonest, pNice, pMean],
+            vs: ['honest', 'nice', 'mean']
+        })
+
+        // Pick the utterance from the corresponding distribution
+        var uttDist = chosenGoal === 'honest' ? honestUtteranceDistribution(h) :
+                      chosenGoal === 'nice'   ? niceUtteranceDistribution(h)   :
+                                                meanUtteranceDistribution(h)
+        return uttDist
+    }
+
+    // Compute the posterior probability that each goal was responsible for
+    // the observed utterance, given the known hearts value.
+    // We re-run inference conditioning on what was said and compute the
+    // marginal probability of each goal.
+    var probability_of_goal = function(goalName) {
+        var posteriorGoals = Infer({
+            method: 'SMC',
+            particles: 3000,
+            model: function() {
+                var gw = goal_weights()
+                var totalWeight = gw.honest + gw.nice + gw.mean
+                var pHonest = gw.honest / totalWeight
+                var pNice   = gw.nice   / totalWeight
+                var pMean   = gw.mean   / totalWeight
+
+                var chosenGoal = categorical({
+                    ps: [pHonest, pNice, pMean],
+                    vs: ['honest', 'nice', 'mean']
+                })
+
+                var h = hearts()
+                var uttDist = chosenGoal === 'honest' ? honestUtteranceDistribution(h) :
+                              chosenGoal === 'nice'   ? niceUtteranceDistribution(h)   :
+                                                        meanUtteranceDistribution(h)
+
+                observe(uttDist, 'terrible')
+
+                return chosenGoal
+            }
+        })
+        return posteriorGoals.score(goalName)
+    }
+
+    // CONDITIONS
+    // Ann actually felt that Diana's dance deserved 1 out of 5 hearts.
+    condition(hearts() === 1)
+    // "Your dance was terrible," Ann said to Diana.
+    observe(speaker(hearts()), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

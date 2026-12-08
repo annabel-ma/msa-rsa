@@ -1,0 +1,82 @@
+# score: 9.0
+<START_SCRATCHPAD>
+Larry had a piano recital. Matt attended the recital and formed a genuine feeling about Larry's performance, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is independent of whether Matt wants to be mean or nice — it is simply how Matt internally evaluated the performance.
+
+Matt has a dispositional tendency toward meanness or niceness. Being "mean" means Matt wants to understate his true positive opinion (or overstate a negative one), while being "nice" means Matt wants to overstate or soften his true opinion. This disposition is drawn before we observe what Matt says.
+
+Given Matt's true feeling (in hearts) and his disposition (mean or nice), Matt chooses a word to communicate: terrible, bad, okay, good, or amazing. A mean speaker will pick a word that maps to a lower rating than their true feeling (e.g., if they felt 4 hearts/good, they might say "okay" or "bad"). A nice speaker will pick a word that maps to a higher or equal rating. The mapping between words and hearts is captured by literal_meaning: terrible ≈ 0.1, bad ≈ 0.3, okay ≈ 0.5, good ≈ 0.7, amazing ≈ 0.9. The probability of saying a particular word depends on how well that word matches Matt's true feeling, adjusted by the direction of bias implied by his disposition.
+
+We then observe that Matt said "good." We want to infer Matt's true feeling given this observation and his meanness. Since Matt is mean, hearing "good" suggests his true feeling was likely higher than "good" (because he would have said something even worse if he truly felt negatively), but there is uncertainty because the word choice is noisy.
+
+The causal chain is:
+1. True feeling (hearts 1–5) is drawn from a prior.
+2. Disposition (mean/nice) is drawn independently.
+3. Given true feeling and disposition, Matt selects a word via a pragmatic process that biases toward understatement (if mean) or exaggeration (if nice) relative to the literal meaning of his true feeling.
+4. We condition on disposition = mean and observe the utterance = "good."
+5. We query the posterior distribution over true feeling in hearts.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- matt_felt_hearts
+- wanted_to_be_mean
+- word_from_hearts
+  - depends on: matt_felt_hearts, wanted_to_be_mean
+- matt_said
+  - depends on: word_from_hearts
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+// Helper: map from heart value to word probabilities, adjusted for meanness/niceness
+var word_from_hearts = function(hearts, mean) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Convert hearts (1-5) to a position on the 0-1 scale for literal_meaning
+    var heart_fraction = (hearts - 1) / 4  // maps 1->0, 2->0.25, 3->0.5, 4->0.75, 5->1.0
+    
+    // Compute how well each word matches the true feeling
+    var match_scores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+    }, words)
+    
+    // If mean, shift perception downward (prefer lower-rated words); if nice, shift upward
+    // We do this by adjusting the effective hearts used for word selection
+    var effective_hearts = mean ? Math.max(1, hearts - uniformDraw([1, 2])) : Math.min(5, hearts + uniformDraw([1, 2]))
+    
+    // Probability of each word based on effective hearts
+    var effective_match = map(function(w) {
+        return literal_meaning({word: w, hearts: effective_hearts})
+    }, words)
+    
+    // Normalize to get probabilities
+    var total = sum(effective_match)
+    var probs = map(function(x) { return x / total }, effective_match)
+    
+    return categorical(probs, words)
+}
+
+var model = function() {
+    // Matt's true feeling about the recital (1 to 5 hearts)
+    var hearts = mem(function() {
+        return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5])
+    })
+    
+    // Matt's disposition
+    var mean = mem(function() {
+        return flip(0.5)
+    })
+    
+    // What Matt says given his feeling and disposition
+    var utterance_dist = word_from_hearts(hearts, mean)
+    observe(utterance_dist, 'good')
+    
+    // CONDITIONS
+    condition(mean == true)
+    
+    // QUERIES
+    return {matt_felt_hearts: hearts}
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

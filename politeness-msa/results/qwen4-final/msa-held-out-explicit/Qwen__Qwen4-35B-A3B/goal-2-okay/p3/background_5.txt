@@ -1,0 +1,170 @@
+# score: 3.0
+<START_SCRATCHPAD>
+In this scenario, a designer (Hailey) asks a reviewer (Mika) for feedback on their app. The core of the model revolves around Mika's internal evaluation of the app and how that evaluation translates into an utterance based on social goals.
+
+First, we must establish Mika's actual feeling about the app. This is represented as a "hearts" value, ranging from 1 (terrible) to 5 (amazing). In this specific instance, we know Mika felt the app deserved exactly 2 hearts.
+
+Next, we model Mika's communicative intent. When giving feedback, a person balances different goals. We can categorize these goals into three primary types: 'honest' (reporting true feelings), 'nice' (exaggerating or softening criticism to make the recipient feel good), and 'mean' (downplaying quality to make the recipient feel bad). The importance of each goal varies by person and situation; thus, we model Mika's priority for each goal as a random variable drawn from a distribution (e.g., a Dirichlet distribution or simply independent weights).
+
+Finally, we model the utterance generation. Mika chooses a word ('terrible', 'bad', 'okay', 'good', 'amazing') to maximize the utility defined by her active goals.
+- If 'honest' is dominant, she picks the word that best matches her 2-heart feeling using the `literal_meaning` function.
+- If 'nice' is dominant, she picks a word that implies the work was better than it actually was (high literal meaning score relative to reality, or simply positive words).
+- If 'mean' is dominant, she picks a word that implies the work was worse than it actually was.
+
+The listener (Hailey) hears the word "okay". To answer the queries, we infer which goal configuration would most likely lead Mika to say "okay" given that she only felt 2 hearts. Since 2 hearts is quite low (closer to bad/terrible), saying "okay" suggests either a strong 'nice' motivation or perhaps a weak 'honest' motivation if 'bad' wasn't the optimal honest choice.
+
+<START_CONCEPT_TRACE>
+- mika_hearts
+- goal_weights
+- mika_goal
+- mika_said
+  - depends on: mika_hearts, goal_weights
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper to normalize a list of numbers into probabilities
+var softmax = function(scores) {
+    var maxScore = max(function(x) {return x}, scores);
+    var exps = map(function(s) {return Math.exp(s - maxScore)}, scores);
+    var total = sum(exps);
+    var probs = map(function(e) {return e / total}, exps);
+    return probs;
+}
+
+// Model the speaker's choice of word based on hearts and goals
+var speakerModel = function(hearts, honestyWeight, nicenessWeight, meannessWeight) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    
+    // Calculate utilities for each word based on the three goals
+    // Utility is weighted sum of goal satisfactions
+    
+    var logProbs = map(function(word) {
+        // How well does this word match the truth? (Honesty)
+        var honestUtility = literal_meaning({word: word, hearts: hearts});
+        
+        // How nice is this word? (Niceness)
+        // Nice means making them feel good. High rating words are nice.
+        // We map words to a 'valence' score: terrible=-2, bad=-1, okay=0, good=1, amazing=2
+        var valenceMap = {'terrible': -2, 'bad': -1, 'okay': 0, 'good': 1, 'amazing': 2};
+        var niceUtility = (valenceMap[word] + 2) / 4; // Normalize to 0..1
+        
+        // How mean is this word? (Meanness)
+        // Mean means making them feel bad. Low rating words are mean.
+        var meanUtility = 1 - niceUtility;
+        
+        // Combine utilities. Add small noise/randomness via Gumbel trick implicitly 
+        // by treating these as log-probabilities in a softmax-like selection.
+        // Here we just compute the score for the categorical distribution.
+        return honestyWeight * honestUtility + 
+               nicenessWeight * niceUtility + 
+               meannessWeight * meanUtility;
+               
+    }, words);
+    
+    // Convert scores to probabilities (Softmax with temperature 1.0)
+    // We treat the linear combination of utilities as log-probability directly
+    // Or use softmax. Let's use softmax for robustness.
+    var probs = softmax(logProbs);
+    
+    return categorical(probs, words);
+};
+
+var model = function() {
+    // 1. Mika's actual feeling
+    // Condition: Mika actually felt that Hailey's app deserved 2 out of 5 hearts.
+    var mikaHearts = mem(function() {
+       return 2; 
+    });
+    condition(mikaHearts() == 2);
+    
+    // 2. Mika's Goals
+    // We model the weights for Honest, Nice, and Mean.
+    // Using a Dirichlet distribution ensures they sum to 1 and represent relative priorities.
+    // Alpha = [1, 1, 1] represents a uniform prior over goal combinations initially.
+    var goalWeights = mem(function() {
+        return dirichlet([1, 1, 1]);
+    });
+    
+    var honestyW = goalWeights()[0];
+    var nicenessW = goalWeights()[1];
+    var meannessW = goalWeights()[2];
+    
+    // Determine the dominant goal for the query output
+    // We compare the raw weights to see which is highest
+    var mikaGoal = mem(function() {
+        var goals = ['honest', 'nice', 'mean'];
+        var weights = [honestyW, nicenessW, meannessW];
+        return argMax(function(i) {return i}, mapIndexed(function(idx, w) {return w}, weights));
+        // Wait, argMax takes f(ar_element). 
+        // Correct usage for index of max weight:
+        // But simpler: just return the label associated with max weight.
+    });
+    
+    // Fix mikaGoal definition to be robust
+    var getDominantGoal = function(weights) {
+        var goals = ['honest', 'nice', 'mean'];
+        var maxW = max(function(w) {return w}, weights);
+        // Find first index where weight equals max (ties broken by order)
+        var idx = 0;
+        // Recursive search since no loops
+        var findIdx = function(i) {
+            return weights[i] === maxW ? i : findIdx(i + 1);
+        };
+        return goals[findIdx(0)];
+    };
+    
+    var dominantGoal = mem(function() {
+        return getDominantGoal([honestyW, nicenessW, meannessW]);
+    });
+
+    // 3. Utterance Generation
+    // Mika says something based on hearts and goals
+    var utterance = mem(function() {
+        return sample(speakerModel(mikaHearts(), honestyW, nicenessW, meannessW));
+    });
+    
+    // Condition: "Your app was okay," Mika said to Hailey.
+    observe(utterance, 'okay');
+    
+    return {
+        goal: dominantGoal
+    };
+};
+
+// Inference
+var samples = Infer({method: 'rejection', samples: 1000, model: model});
+
+// Query 1: Likelihood of Honest goal
+var probHonest = mean(map(function(s) {return s.goal === 'honest' ? 1 : 0}, samples));
+print("Likelihood Honest:", probHonest);
+
+// Query 2: Likelihood of Nice goal
+var probNice = mean(map(function(s) {return s.goal === 'nice' ? 1 : 0}, samples));
+print("Likelihood Nice:", probNice);
+
+// Query 3: Likelihood of Mean goal
+var probMean = mean(map(function(s) {return s.goal === 'mean' ? 1 : 0}, samples));
+print("Likelihood Mean:", probMean);
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,142 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3431
+	            throw error;
+	            ^
+Error: Line 50: Illegal return statement
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.tolerateError (original-msa-replication/node_modules/esprima/dist/esprima.js:3426:27)
+    at Parser.tolerateError (original-msa-replication/node_modules/esprima/dist/esprima.js:509:28)
+    at Parser.parseReturnStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2329:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2539:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24)
+    at parse (original-msa-replication/node_modules/webppl/src/main.js:57:21) {
+  index: 1458,
+  lineNumber: 50,
+  description: 'Illegal return statement'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// CONDITIONS
+// Henry wanted to be nice.
+condition(wanted_to_be_nice('henry'))
+
+// "Your cookie was amazing," Henry said to George.
+observe(speaker_utterance({speaker: 'henry', baker: 'george'}), "amazing")
+
+// QUERIES
+// Query 1: On a scale from 1 to 5 hearts, how do you think Henry actually felt about George's cookie?
+return {query1: actual_feeling('henry')}
+
+</START_WEBPPL_MODEL>
+
+Here is the full model:
+
+```webppl
+// Henry's actual feeling about the cookie on a 1-5 heart scale (1=terrible, 5=amazing).
+// Uniform prior since George has no idea what people think of his baking.
+var actual_feeling = cache(function(speaker) {
+  return uniformDraw([1, 2, 3, 4, 5]) // hearts, 1=worst to 5=best
+})
+
+// Each goal dimension drawn independently from [0, 1].
+var niceness_goal = cache(function(speaker) {
+  return uniform(0, 1) // strength of desire to make the person feel good
+})
+
+var honesty_goal = cache(function(speaker) {
+  return uniform(0, 1) // strength of desire to accurately convey the truth
+})
+
+var meanness_goal = cache(function(speaker) {
+  return uniform(0, 1) // strength of desire to make the person feel bad
+})
+
+// Henry wanted to be nice: niceness is the dominant goal.
+var wanted_to_be_nice = function(speaker) {
+  var n = niceness_goal(speaker)
+  var h = honesty_goal(speaker)
+  var m = meanness_goal(speaker)
+  return n > h && n > m
+}
+
+// The set of possible utterances Henry could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given Henry's true feeling and his goals, compute the probability of each utterance.
+// Literal meaning gives the base fit of each word for each heart level.
+// Niceness shifts perception upward (toward better words), meanness shifts it downward.
+// Honesty anchors toward the literal best match.
+var utterance_distribution = function({speaker, baker}) {
+  var feeling = actual_feeling(speaker) // 1-5 hearts
+  var n = niceness_goal(speaker)        // 0-1
+  var h = honesty_goal(speaker)         // 0-1
+  var m = meanness_goal(speaker)        // 0-1
+
+  // Perceived quality after social biases are applied (continuous, roughly 1-5 range).
+  var perceived_quality = feeling + 1.5 * n - 1.5 * m
+
+  // Log-probability of each utterance combining literal fit and honesty anchoring.
+  var log_probs = map(function(utt) {
+    var literal_fit = literal_meaning({word: utt, hearts: perceived_quality})
+    var honest_fit = literal_meaning({word: utt, hearts: feeling})
+    return Math.log(literal_fit + 0.01) + h * Math.log(honest_fit + 0.01)
+  }, utterances)
+
+  // Convert to probabilities via softmax.
+  var max_log = max(function(x) { return x }, log_probs)
+  var weights = map(function(lp) { return Math.exp(lp - max_log) }, log_probs)
+  var total = sum(weights)
+  var probs = map(function(w) { return w / total }, weights)
+
+  return categorical({vs: utterances, ps: probs})
+}
+
+// What Henry actually said to George.
+var speaker_utterance = function({speaker, baker}) {
+  return utterance_distribution({speaker: speaker, baker: baker})
+}
+
+var model = function() {
+  // Draw all latent variables (memoized so they stay consistent within a sample).
+  actual_feeling('henry')
+  niceness_goal('henry')
+  honesty_goal('henry')
+  meanness_goal('henry')
+
+  // CONDITIONS
+  // Henry wanted to be nice.
+  condition(wanted_to_be_nice('henry'))
+
+  // "Your cookie was amazing," Henry said to George.
+  observe(speaker_utterance({speaker: 'henry', baker: 'george'}), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Henry actually felt about George's cookie?
+  return {
+    query1: actual_feeling('henry')
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+```
+
+**Key modeling decisions:**
+
+1. **Actual feeling**: Uniform over {1,...,5} hearts since George has no prior knowledge about his baking quality.
+
+2. **Goals**: Three independent `uniform(0,1)` draws for niceness, honesty, and meanness. The condition `wanted_to_be_nice` requires niceness to be the strictly largest goal.
+
+3. **Utterance selection**: A two-force model:
+   - **Literal fit** uses `literal_meaning` on a *perceived* quality shifted by niceness (+1.5 per unit) and meanness (−1.5 per unit). This captures how social goals distort what word feels appropriate.
+   - **Honesty anchor** adds `honesty × log(literal_fit_at_true_feeling)`, pulling the choice toward the word that literally matches the true feeling.
+   - Softmax converts combined log-scores to a probability distribution.
+
+4. **Inference logic**: Because niceness inflates perceived quality, saying "amazing" is more likely even when the true feeling is moderate (e.g., 3 hearts). The posterior over true feeling should therefore shift somewhat below 5, reflecting that a nice speaker may have exaggerated.
+<END_WEBPPL_MODEL>

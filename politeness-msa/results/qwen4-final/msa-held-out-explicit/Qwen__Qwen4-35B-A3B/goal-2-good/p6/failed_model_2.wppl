@@ -1,0 +1,105 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpdl16w3h5.wppl:92
+
+91|   var probs = map(function(e) { return (e / total) * (1 - epsilon) + epsilon / utterances.length; }, expScores);
+92|   return categorical(probs, utterances);
+    ---------^
+93| };
+*/
+<START_WEBPPL_MODEL>
+// Source: RSA-style pragmatic speaker model for feedback communication
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Map each utterance to its natural heart level (1-5 scale)
+var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+
+// Draw goal weights from a symmetric Dirichlet distribution (concentration = 1)
+var draw_goal_weights = function() {
+  var h = Gamma({a: 1, b: 1});
+  var n = Gamma({a: 1, b: 1});
+  var m = Gamma({a: 1, b: 1});
+  var total = h + n + m;
+  return {honesty: h / total, niceness: n / total, meanness: m / total};
+};
+
+// Determine the dominant goal label from continuous weights
+var dominant_goal = function(goal_weights) {
+  var goals = ['honest', 'nice', 'mean'];
+  var weights = [goal_weights.honesty, goal_weights.niceness, goal_weights.meanness];
+  return argMax(function(i) { return weights[i]; }, [0, 1, 2]) === 0 ? 'honest' :
+         argMax(function(i) { return weights[i]; }, [0, 1, 2]) === 1 ? 'nice' : 'mean';
+};
+
+// Score each utterance given hearts and goal weights
+var score_utterance = function(utterance, hearts, goal_weights) {
+  // How literally accurate is this word for the true feeling? (0 to 1)
+  var accuracy = literal_meaning({word: utterance, hearts: hearts});
+
+  // How much upgrading (niceness) or downgrading (meanness) does this word do?
+  var diff = utterance_hearts[utterance] - hearts;
+  var niceness_score = Math.max(0, diff) / 4;   // upgrading toward better is nice
+  var meanness_score = Math.max(0, -diff) / 4;   // downgrading toward worse is mean
+
+  // Combined utility: weighted blend of honesty, niceness, and meanness
+  var utility = goal_weights.honesty * accuracy
+              + goal_weights.niceness * niceness_score
+              + goal_weights.meanness * meanness_score;
+  return utility;
+};
+
+// Distribution over what Justine could say, given her feeling and goal weights
+var justine_said_dist = function(hearts, goal_weights) {
+  var scores = map(function(u) { return score_utterance(u, hearts, goal_weights); }, utterances);
+  var maxScore = max(function(u) { return score_utterance(u, hearts, goal_weights); }, utterances);
+  // Softmax with temperature parameter to control rationality/noise
+  var expScores = map(function(s) { return Math.exp((s - maxScore) * 5); }, scores);
+  var total = sum(expScores);
+  // Add a small uniform floor to avoid zero/NaN probabilities
+  var epsilon = 0.01;
+  var probs = map(function(e) { return (e / total) * (1 - epsilon) + epsilon / utterances.length; }, expScores);
+  return categorical(probs, utterances);
+};
+
+var model = function() {
+  // Justine's true feeling about the review (1-5 hearts)
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Justine's communicative goal weights (honesty, niceness, meanness)
+  var goal_weights = mem(draw_goal_weights);
+
+  // The dominant goal is whichever weight is highest
+  var goal = dominant_goal(goal_weights);
+
+  // CONDITIONS
+  // Justine actually felt that Kelly's review deserved 2 out of 5 hearts.
+  condition(hearts() == 2)
+
+  // "Your review was good," Justine said to Kelly.
+  observe(justine_said_dist(hearts(), goal_weights), "good")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

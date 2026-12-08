@@ -1,0 +1,107 @@
+<START_WEBPPL_MODEL>
+
+// Helper: map a word to its "heart level" (1-5) for computing positivity/negativity
+var wordHeartLevel = function(word) {
+  var levels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  return _.indexOf(levels, word) + 1
+}
+
+// Compute the utility of saying each word given hearts and goal weights
+var wordUtilities = function({hearts, honesty_weight, niceness_weight, meanness_weight}) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  return map(function(word) {
+    // How literally accurate is this word for the true feeling? (honesty component)
+    var literal_match = literal_meaning({word: word, hearts: hearts})
+
+    // How much more positive than the true feeling is this word? (niceness component)
+    var word_level = wordHeartLevel(word)
+    var positivity_shift = Math.max(0, word_level - hearts) / 4
+
+    // How much more negative than the true feeling is this word? (meanness component)
+    var negativity_shift = Math.max(0, hearts - word_level) / 4
+
+    // Combined utility: weighted sum of goal-driven components
+    return honesty_weight * literal_match +
+           niceness_weight * positivity_shift +
+           meanness_weight * negativity_shift
+  }, words)
+}
+
+var model = function() {
+  // Lucy actually felt that Sarah's painting deserved 1 out of 5 hearts.
+  var lucys_hearts = mem(function(person) {
+    return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+  })
+  condition(lucys_hearts('lucy') == 1)
+
+  // Goal weights drawn from priors; each weight is between 0 and 1
+  var lucys_goal_weights = mem(function(person) {
+    var honesty_weight = uniformDraw([0.0, 0.25, 0.5, 0.75, 1.0])
+    var niceness_weight = uniformDraw([0.0, 0.25, 0.5, 0.75, 1.0])
+    var meanness_weight = uniformDraw([0.0, 0.25, 0.5, 0.75, 1.0])
+    return {
+      honesty: honesty_weight,
+      niceness: niceness_weight,
+      meanness: meanness_weight
+    }
+  })
+
+  // Determine the dominant goal based on which weight is highest
+  var lucys_goal = function(person) {
+    var weights = lucys_goal_weights(person)
+
+    // Find which goal has the highest weight using explicit comparisons
+    var max_weight = Math.max(weights.honesty, weights.niceness, weights.meanness)
+
+    if (weights.honesty === max_weight) return 'honest'
+    if (weights.niceness === max_weight) return 'nice'
+    return 'mean'
+  }
+
+  // "Your painting was terrible," Lucy said to Sarah.
+  var lucys_speech = function({hearts}) {
+    var person = hearts  // 'lucy' is passed as the hearts parameter per the translation
+    var actual_hearts = lucys_hearts(person)
+    var weights = lucys_goal_weights(person)
+    var utilities = wordUtilities({
+      hearts: actual_hearts,
+      honesty_weight: weights.honesty,
+      niceness_weight: weights.niceness,
+      meanness_weight: weights.meanness
+    })
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Softmax over utilities with temperature parameter
+    var temperature = 0.5
+    var scaled_utilities = map(function(u) { return u / temperature }, utilities)
+    var max_util = max(function(u) { return u }, scaled_utilities)
+    var shifted = map(function(u) { return Math.exp(u - max_util) }, scaled_utilities)
+    var total = sum(shifted)
+    var probs = map(function(s) { return s / total }, shifted)
+
+    // Return a proper distribution using Infer so observe() can call .score()
+    return Infer({method: 'enumerate', model: function() {
+      var word = categorical({vs: words, ps: probs})
+      return word
+    }})
+  }
+
+  observe(lucys_speech({hearts: 'lucy'}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: lucys_goal('lucy') == 'honest',
+    query2: lucys_goal('lucy') == 'nice',
+    query3: lucys_goal('lucy') == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

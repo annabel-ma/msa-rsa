@@ -1,0 +1,178 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 111: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3780,
+  lineNumber: 111,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The quality of Lucy's song, drawn from a uniform distribution over heart levels (1-5).
+  var song_quality = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })()
+
+  // Sarah's personal sensitivity/taste as a listener, which can shift her perception up or down (-1, 0, or +1 heart).
+  var sarah_sensitivity = mem(function() {
+    return uniformDraw([-1, 0, 1])
+  })()
+
+  // Sarah's actual feeling about the song, in hearts (1-5), combining song quality and her sensitivity.
+  var hearts = mem(function(person) {
+    if (person === 'sarah') {
+      return Math.max(1, Math.min(5, song_quality + sarah_sensitivity))
+    } else {
+      return undefined
+    }
+  })
+
+  // Whether Sarah wants to be honest in her report. Most people have a tendency toward honesty.
+  var honest = mem(function(person) {
+    if (person === 'sarah') {
+      return flip(0.7)
+    }
+    return undefined
+  })
+
+  // What Sarah said to Lucy, based on her true feeling and honesty disposition.
+  // An honest speaker uses literal_meaning to pick the label that best matches her feeling, with noise.
+  // A dishonest speaker may shift their report away from the truth.
+  var said = function(speaker_name, listener_name) {
+    var labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var true_hearts = hearts(speaker_name)
+    var is_honest = honest(speaker_name)
+
+    // If honest, use true hearts; if dishonest, shift the reported hearts randomly.
+    var effective_hearts = is_honest ? true_hearts : Math.max(1, Math.min(5, true_hearts + uniformDraw([-2, -1, 0, 1, 2])))
+
+    // Compute match probabilities for each label at the relevant heart level
+    var probs = map(function(label) {
+      return literal_meaning({word: label, hearts: effective_hearts})
+    }, labels)
+
+    // Normalize probabilities so they sum to 1
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+
+    // Return a distribution using categorical
+    return categorical({ps: normalized_probs, vs: labels})
+  }
+
+  // CONDITIONS
+  // Sarah wanted to be honest.
+  condition(honest('sarah'))
+
+  // "Your song was okay," Sarah said to Lucy.
+  observe(said('sarah', 'lucy'), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's song?
+  return {
+    query1: hearts('sarah')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — the core problem is still there. `honest` uses `mem(function(person){ ... flip(0.7) ... })` but `said` calls `honest(speaker_name)` which triggers the `flip` inside `said`'s execution context, not inside the top-level model. Actually, since `honest` is wrapped in `mem`, the `flip(0.7)` will be memoized within the model's inference — that should work. Let me reconsider...
+
+Actually, the real issue might be simpler: `said` is called inside `observe`, and `said` itself calls `uniformDraw` (in the dishonest branch) and `categorical`. Since `honest` is now `mem`'d, when `condition(honest('sarah'))` runs first, it fixes the value. Then `said` calls `honest` again and gets the same memoized value. If honest is true, no `uniformDraw` is called in `said`. The `categorical` call should return a proper distribution.
+
+Let me re-examine: could `normalized_probs` contain zeros or NaN? If `literal_meaning` returns 0 for some labels, and all are 0... unlikely but possible. Also, `categorical` in WebPPL requires named args `{ps: ..., vs: ...}` — let me verify that's correct. Yes, it should be.
+
+Actually, I think the original code's problem was that `honest` was NOT wrapped in `mem`, so calling `honest('sarah')` in `said` would trigger a NEW `flip(0.7)` each time, potentially giving different results than the one used in `condition`. But more importantly, without `mem`, the `flip` inside `said` would execute outside the inference context properly... 
+
+Let me just make sure everything is clean and consistent:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The quality of Lucy's song, drawn from a uniform distribution over heart levels (1-5).
+  var song_quality = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })()
+
+  // Sarah's personal sensitivity/taste as a listener, which can shift her perception up or down (-1, 0, or +1 heart).
+  var sarah_sensitivity = mem(function() {
+    return uniformDraw([-1, 0, 1])
+  })()
+
+  // Sarah's actual feeling about the song, in hearts (1-5), combining song quality and her sensitivity.
+  var hearts = mem(function(person) {
+    if (person === 'sarah') {
+      return Math.max(1, Math.min(5, song_quality + sarah_sensitivity))
+    } else {
+      return undefined
+    }
+  })
+
+  // Whether Sarah wants to be honest in her report. Most people have a tendency toward honesty.
+  var honest = mem(function(person) {
+    if (person === 'sarah') {
+      return flip(0.7)
+    }
+    return undefined
+  })
+
+  // What Sarah said to Lucy, based on her true feeling and honesty disposition.
+  // An honest speaker uses literal_meaning to pick the label that best matches her feeling, with noise.
+  // A dishonest speaker may shift their report away from the truth.
+  var said = function(speaker_name, listener_name) {
+    var labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var true_hearts = hearts(speaker_name)
+    var is_honest = honest(speaker_name)
+
+    // If honest, use true hearts; if dishonest, shift the reported hearts randomly.
+    var effective_hearts = is_honest ? true_hearts : Math.max(1, Math.min(5, true_hearts + uniformDraw([-2, -1, 0, 1, 2])))
+
+    // Compute match probabilities for each label at the relevant heart level
+    var probs = map(function(label) {
+      return literal_meaning({word: label, hearts: effective_hearts})
+    }, labels)
+
+    // Normalize probabilities so they sum to 1
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+
+    // Return a distribution using categorical
+    return categorical({ps: normalized_probs, vs: labels})
+  }
+
+  // CONDITIONS
+  // Sarah wanted to be honest.
+  condition(honest('sarah'))
+
+  // "Your song was okay," Sarah said to Lucy.
+  observe(said('sarah', 'lucy'), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's song?
+  return {
+    query1: hearts('sarah')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

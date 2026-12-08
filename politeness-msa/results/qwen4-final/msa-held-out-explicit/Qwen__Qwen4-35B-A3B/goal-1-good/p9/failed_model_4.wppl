@@ -1,0 +1,117 @@
+/* ERROR:
+TypeError: _result8.score is not a function
+    at /tmp/tmp8yys85nl.wppl:131
+
+130|     // "Your recital performance was good," Zack said to Steven.
+131|     factor(categorical({vs: utterances, ps: zacks_speech_probs()}).score("good"))
+     -------------------------------------------------------------------^
+132|
+*/
+<START_WEBPPL_MODEL>
+// Model: Zack's speech about Steven's recital, with competing goals (honest, nice, mean)
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Zack's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var zacks_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The possible words Zack could use, each mapping to a heart level via literal_meaning.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Heart levels corresponding to each utterance word.
+    var utterance_heart_levels = [1, 2, 3, 4, 5]
+
+    // Zack's dominant goal: which goal most strongly drives his word choice.
+    var zacks_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // How strongly each goal influences speech, drawn per person/situation.
+    // Higher weight means that goal more strongly drives word choice.
+    var honesty_weight = mem(function() {
+        return Math.exp(gaussian(0, 1))
+    })
+    var niceness_weight = mem(function() {
+        return Math.exp(gaussian(0, 1))
+    })
+    var meanness_weight = mem(function() {
+        return Math.exp(gaussian(0, 1))
+    })
+
+    // Compute the utility of saying a given word under each goal, given true hearts.
+    // - Honest goal: utility is how well the word matches the true feeling.
+    // - Nice goal: utility is how much nicer the word makes things feel vs. the truth.
+    // - Mean goal: utility is how much worse the word makes things feel vs. the truth.
+    var honest_utility = function(utterance, hearts) {
+        return literal_meaning({word: utterance, hearts: hearts})
+    }
+
+    var nice_utility = function(utterance, hearts) {
+        // A nice speaker inflates their assessment: utility increases with how positive
+        // the word is relative to the true feeling.
+        return Math.max(literal_meaning({word: utterance, hearts: 5}) - literal_meaning({word: utterance, hearts: hearts}), 0)
+    }
+
+    var mean_utility = function(utterance, hearts) {
+        // A mean speaker deflates their assessment: utility increases with how negative
+        // the word is relative to the true feeling.
+        return Math.max(literal_meaning({word: utterance, hearts: 1}) - literal_meaning({word: utterance, hearts: hearts}), 0)
+    }
+
+    // Boost factor for the dominant goal's weight.
+    var goal_bonus = 3.0
+
+    // Zack's speech: choose an utterance via softmax over weighted utilities.
+    // Returns a list of probabilities over the utterances.
+    var zacks_speech_probs = mem(function() {
+        var hw = honesty_weight()
+        var nw = niceness_weight()
+        var mw = meanness_weight()
+        var g = zacks_goal()
+        var h = zacks_hearts()
+
+        // Boost the weight of the dominant goal
+        var effective_hw = g == 'honest' ? hw * goal_bonus : hw
+        var effective_nw = g == 'nice' ? nw * goal_bonus : nw
+        var effective_mw = g == 'mean' ? mw * goal_bonus : mw
+
+        // Compute combined utility for each utterance
+        var utilities = mapIndexed(function(i, u) {
+            return effective_hw * honest_utility(u, h) +
+                   effective_nw * nice_utility(u, h) +
+                   effective_mw * mean_utility(u, h)
+        }, utterances)
+
+        // Softmax over utilities to get probability of each utterance
+        var max_util = max(function(x){return x}, utilities)
+        var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+        var sum_exp = sum(exp_utilities)
+        var probs = map(function(e) { return e / sum_exp }, exp_utilities)
+
+        return probs
+    })
+
+    // CONDITIONS
+    // Zack actually felt that Steven's recital performance deserved 1 out of 5 hearts.
+    condition(zacks_hearts() == 1)
+    // "Your recital performance was good," Zack said to Steven.
+    factor(categorical({vs: utterances, ps: zacks_speech_probs()}).score("good"))
+
+    // QUERIES
+    // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: zacks_goal() == "honest",
+        query2: zacks_goal() == "nice",
+        query3: zacks_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

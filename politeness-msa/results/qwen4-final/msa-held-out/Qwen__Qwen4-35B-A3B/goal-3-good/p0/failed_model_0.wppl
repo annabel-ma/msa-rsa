@@ -1,0 +1,82 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpg5oqlsvk.wppl:89
+
+88|     // "Your review was good," Zack said to Steven.
+89|     observe(zacks_speech(), "good")
+    ----^
+90|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Zack's actual feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+    var zacks_hearts = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Zack's goal when responding: honest (report true opinion), nice (shade upward), or mean (shade downward).
+    var zacks_goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // The set of words Zack could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given a goal and actual hearts, compute the target hearts level that shapes word choice.
+    // Honest: target is the actual hearts. Nice: shift upward by 1 (capped at 5). Mean: shift downward by 1 (floored at 1).
+    var target_hearts = function({goal, hearts}) {
+      return goal == "honest" ? hearts :
+             goal == "nice" ? Math.min(hearts + 1, 5) :
+                              Math.max(hearts - 1, 1)
+    }
+
+    // Compute unnormalized probabilities for each word given the target hearts level.
+    // literal_meaning returns how well a word describes a feeling level (0 to 1).
+    var wordProbabilities = function({goal, hearts}) {
+      var target = target_hearts({goal: goal, hearts: hearts})
+      var rawProbs = map(function(word) {
+        return literal_meaning({word: word, hearts: target})
+      }, words)
+      // Normalize into a probability distribution.
+      var total = sum(rawProbs)
+      return map(function(p) { return p / total }, rawProbs)
+    }
+
+    // Zack's speech: which word he says, determined by his goal and actual hearts.
+    var zacks_speech = mem(function() {
+      var goal = zacks_goal()
+      var hearts = zacks_hearts()
+      var probs = wordProbabilities({goal: goal, hearts: hearts})
+      return categorical({vs: words, ps: probs})
+    })
+
+    // CONDITIONS
+    // Zack actually felt that Steven's review deserved 3 out of 5 hearts.
+    condition(zacks_hearts() == 3)
+    // "Your review was good," Zack said to Steven.
+    observe(zacks_speech(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: zacks_goal() == "honest",
+      query2: zacks_goal() == "nice",
+      query3: zacks_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

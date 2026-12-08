@@ -1,0 +1,88 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpyoxv3af5.wppl:95
+
+94|     // "Your painting was amazing," Ann said to Diana.
+95|     observe(wordFromGoalAndHearts(ann_goal(), ann_hearts('dianas_painting')), "amazing");
+    ----^
+96|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map each word to its prototype heart rating (1-5)
+var wordPrototypeHearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var prototypes = [1, 2, 3, 4, 5];
+    return prototypes[words.indexOf(word)];
+};
+
+// Given a goal and true hearts, compute distribution over what word Ann would say.
+// Uses literal_meaning to get how well each word matches the true feeling,
+// then reweights based on the speaker's communicative goal.
+var wordFromGoalAndHearts = function(goal, hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+    // How well each word literally describes the true feeling (0 to 1)
+    var matchScores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts});
+    }, words);
+
+    // Depending on goal, adjust weights toward certain valences.
+    var bonusForIndex = function(i) {
+        return goal === 'honest' ? 0 :
+               goal === 'nice'  ? (i >= 3 ? 0.3 : -0.15) :
+                                  (i <= 1 ? 0.3 : -0.15);
+    };
+
+    var adjustedScores = mapIndexed(function(i, s) {
+        return Math.max(0.01, s + bonusForIndex(i));
+    }, matchScores);
+
+    // Normalize to probabilities using categorical with named args
+    var total = sum(adjustedScores);
+    var probs = map(function(s) { return s / total; }, adjustedScores);
+
+    return categorical({vs: words, ps: probs});
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Ann's true feeling about Diana's painting, on a scale of 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over 1-5 since we have no information yet.
+    var ann_hearts = mem(function(painting) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]});
+    });
+
+    // Ann's communicative goal when responding to Diana's question.
+    // Each goal is equally likely a priori.
+    var ann_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]});
+    });
+
+    // CONDITIONS
+    // Ann actually felt that Diana's painting deserved 5 out of 5 hearts.
+    condition(ann_hearts('dianas_painting') == 5);
+    // "Your painting was amazing," Ann said to Diana.
+    observe(wordFromGoalAndHearts(ann_goal(), ann_hearts('dianas_painting')), "amazing");
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: ann_goal() == "honest",
+        query2: ann_goal() == "nice",
+        query3: ann_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

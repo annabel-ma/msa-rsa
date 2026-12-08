@@ -1,0 +1,148 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Kelly wrote a poem and has no idea how people think about it. Kelly asks Justine, who just read the poem, for feedback.
+
+Justine's true feeling about the poem is represented as a number of hearts from 1 (worst) to 5 (best). In this case, Justine actually felt the poem deserved 1 heart.
+
+Justine has a communicative goal that influences what she says. Her possible goals are: honest (report her true opinion accurately), nice (say something kind regardless of her true feelings), or mean (say something unkind regardless of her true feelings). These goals have prior probabilities based on general social tendencies — most people default toward being nice or honest in casual conversation, with mean being less common as a default goal.
+
+Given Justine's goal and her true feeling, she produces an utterance. The utterance options are: terrible, bad, okay, good, or amazing. The mapping from goal and feeling to utterance works as follows:
+- If her goal is honest, she reports her true feeling using the corresponding word (1 heart = terrible, 2 = bad, 3 = okay, 4 = good, 5 = amazing).
+- If her goal is nice, she tends to say something positive or at least not negative, regardless of her true feeling. She might upgrade her assessment somewhat.
+- If her goal is mean, she tends to say something negative regardless of her true feeling. She might downgrade her assessment.
+
+The literal meaning of each word maps to a heart level: terrible ≈ 1 heart, bad ≈ 2 hearts, okay ≈ 3 hearts, good ≈ 4 hearts, amazing ≈ 5 hearts. This can be modeled using the literal_meaning function which gives how well a word describes a feeling at a given heart level.
+
+Justine's speech production depends on her goal and her true feeling. Under honesty, the probability of saying a word increases when that word's heart rating matches her true feeling. Under niceness, the probability shifts toward more positive words. Under meanness, the probability shifts toward more negative words.
+
+Kelly observes what Justine said ("okay") but does not know Justine's true feeling or goal directly. We want to infer which goal is most likely given the observation.
+
+The key reasoning: Justine felt the poem was terrible (1 heart) but said "okay" (which corresponds to ~3 hearts). This discrepancy suggests she was not being fully honest. The question is whether she was trying to be nice (softening her criticism) or mean (saying something different from what she thought, though "okay" doesn't seem mean). A pragmatic listener reasons about which goal would make someone with a terrible opinion say "okay."
+
+Concepts and dependencies:
+- hearts_justine_felt: Justine's true feeling about the poem (1-5 hearts)
+- justine_goal: Justine's communicative goal (honest, nice, mean) with a prior distribution
+- justine_said_to_kelly: the distribution over utterances given goal and feeling, producing one of {terrible, bad, okay, good, amazing}
+  - depends on: hearts_justine_felt, justine_goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts_justine_felt
+
+- justine_goal
+
+- justine_said_to_kelly
+  - depends on: hearts_justine_felt, justine_goal
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL model:
+
+```javascript
+// Helper: map heart levels to words
+var heartToWord = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return words[hearts - 1];
+};
+
+// Helper: map words to heart levels
+var wordToHeart = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return words.indexOf(word) + 1;
+};
+
+// Justine's true feeling about the poem (1-5 hearts)
+var hearts_justine_felt = function() {
+    return mem('hearts');
+};
+
+// Justine's communicative goal
+var justine_goal = function() {
+    return mem('goal');
+};
+
+// Distribution over what Justine could say, given her goal and true feeling
+var justine_said_to_kelly = function() {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var goal = justine_goal();
+    var true_hearts = hearts_justine_felt();
+    
+    // For each candidate word, compute a probability weight
+    // based on how well it fits the goal and true feeling
+    var weights = map(function(word) {
+        var said_hearts = wordToHeart(word);
+        
+        if (goal === 'honest') {
+            // Honest speaker: high probability when word matches true feeling
+            // Use literal_meaning to get how well the word describes the feeling
+            var lm = literal_meaning({word: word, hearts: true_hearts});
+            return Math.pow(lm + 0.01, 3); // sharp peak at true feeling
+        } else if (goal === 'nice') {
+            // Nice speaker: prefers positive/neutral words, upgrades from truth
+            // Probability higher for words that are same or above true feeling
+            var diff = said_hearts - true_hearts;
+            if (diff >= 0) {
+                // Saying something equal or better than truth
+                return 1.0 + diff * 0.5; // slight preference for moderate upgrades
+            } else {
+                // Saying something worse than truth (less likely for nice)
+                return 0.1 * Math.exp(diff);
+            }
+        } else { // mean
+            // Mean speaker: prefers negative words, downgrades from truth
+            var diff = true_hearts - said_hearts;
+            if (diff >= 0) {
+                return 1.0 + diff * 0.5;
+            } else {
+                return 0.1 * Math.exp(-diff);
+            }
+        }
+    }, words);
+    
+    // Normalize weights into a distribution
+    var total = sum(weights);
+    var probs = map(function(w) { return w / total; }, weights);
+    
+    return categorical(probs, words);
+};
+
+var model = function() {
+    // Prior on Justine's goal
+    var goal = categorical([0.4, 0.45, 0.15], ['honest', 'nice', 'mean']);
+    mem('goal', goal);
+    
+    // True feeling (conditioned below)
+    var hearts = uniformDraw([1, 2, 3, 4, 5]);
+    mem('hearts', hearts);
+    
+    // What Justine said
+    var said = justine_said_to_kelly();
+    
+    // CONDITIONS
+    // Justine actually felt that Kelly's poem deserved 1 out of 5 hearts.
+    condition(hearts_justine_felt() == 1);
+    
+    // "Your poem was okay," Justine said to Kelly.
+    observe(justine_said_to_kelly(), 'okay');
+    
+    return {
+        goal: justine_goal()
+    };
+};
+
+// QUERIES
+// Query 1: How likely do you think it is that Justine's goal was to be honest?
+Infer({method: 'rejection', samples: 5000, model: model}, {
+    q: function(sample) { return sample.goal === 'honest'; }
+});
+
+// Query 2: How likely do you think it is that Justine's goal was to be nice?
+Infer({method: 'rejection', samples: 5000, model: model}, {
+    q: function(sample) { return sample.goal === 'nice'; }
+});
+
+// Query 3: How likely do you think it is that Justine's goal was to be mean?
+Infer({method: 'rejection', samples: 5000, model: model}, {
+    q: function(sample) { return sample.goal === 'mean'; }
+});
+```
+<END_SCRATCHPAD>

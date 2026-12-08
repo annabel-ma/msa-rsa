@@ -1,0 +1,120 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding, RSA framework with speaker meaning and distortion.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible words Zack could use to describe the dance.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Zack's actual feeling about Steven's dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Uniform prior since we have no information about the dance quality beforehand.
+    var actual_feeling_hearts = mem(function({person}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether this person wants to be mean in their communication.
+    // This is a separate disposition that influences how they express their true feelings.
+    var wanted_to_be_mean_fn = mem(function({person}) {
+      return flip(0.3)
+    })
+
+    // Given a true feeling (hearts) and whether the speaker wants to be mean,
+    // compute the distribution over what word they would say.
+    // A literal speaker maps their feeling directly via literal_meaning.
+    // A mean speaker distorts downward: they are more likely to pick a worse word than warranted.
+    var said_what = function({person, listener}) {
+      return Infer({method: 'enumerate', model: function() {
+        var hearts = actual_feeling_hearts({person: person})
+        var is_mean = wanted_to_be_mean_fn({person: person})
+
+        // Compute the probability of each word based on how well it matches the true feeling.
+        // literal_meaning returns how well a word describes a feeling between 0 and 1.
+        var base_probs = map(function(word) {
+          return literal_meaning({word: word, hearts: hearts})
+        }, words)
+
+        if (!is_mean) {
+          // Honest speaker: normalize the base probabilities and sample.
+          var total = sum(base_probs)
+          var normalized = map(function(p) { return p / total }, base_probs)
+          return categorical({vs: words, ps: normalized})
+        } else {
+          // Mean speaker: shift the distribution downward by applying a penalty
+          // that makes better words less likely and worse words more likely.
+          var mean_base_probs = mapIndexed(function(i, word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+            // The word's "natural" heart level corresponds to its index + 1.
+            var word_heart_level = i + 1
+            // If the word represents a better feeling than the truth, reduce its probability.
+            // If it represents a worse feeling, increase its probability.
+            var distortion = Math.exp(-0.5 * (word_heart_level - hearts))
+            // Lower word_heart_level relative to hearts => distortion > 1 => boosted
+            // Higher word_heart_level relative to hearts => distortion < 1 => reduced
+            return lm * distortion
+          }, words)
+          var total_mean = sum(mean_base_probs)
+          var normalized_mean = map(function(p) { return p / total_mean }, mean_base_probs)
+          return categorical({vs: words, ps: normalized_mean})
+        }
+      }})
+    }
+
+    // CONDITIONS
+    // Zack wanted to be mean.
+    condition(wanted_to_be_mean_fn({person: 'zack'}))
+    // "Your dance was bad," Zack said to Steven.
+    observe(said_what({person: 'zack', listener: 'steven'}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Zack actually felt about Steven's dance?
+    return {
+      query1: actual_feeling_hearts({person: 'zack'})
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

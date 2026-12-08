@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading '2')
+    at /tmp/tmp9wk_1dxf.wppl:38
+
+37| var literal_meaning = function({word, hearts}) {
+38|   return __literal_meaning_table[word][hearts - 1];
+    ---------^
+39| };
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker/listener model with multiple communicative goals.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over actual feeling: 1 heart (worst) to 5 hearts (best), centered around 3
+var actual_feeling_prior = function() {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+}
+
+// Goal weights drawn per person/situation; honesty weight is high when wanted_to_be_honest
+var goal_weights = cache(function(wanted_honest) {
+  var honesty_weight = wanted_honest ? gaussian(3, 0.5) : gaussian(1, 0.5)
+  var niceness_weight = gaussian(1, 0.5)
+  var meanness_weight = gaussian(0, 0.5)
+  return {
+    honesty: Math.max(honesty_weight, 0),
+    niceness: Math.max(niceness_weight, 0),
+    meanness: Math.max(meanness_weight, 0)
+  }
+})
+
+// Whether this person prioritized honesty above other goals
+var wanted_to_be_honest = function(person) {
+  var weights = goal_weights(true)
+  return weights.honesty > weights.niceness && weights.honesty > weights.meanness
+}
+
+// Utility of saying a given word given an actual feeling and goal weights
+// Honesty: how well the word matches the true feeling (via literal_meaning)
+// Niceness: how much the word would make Steven feel good (inverted literal_meaning)
+// Meanness: how much the word would make Steven feel bad (literal_meaning inverted as hurtfulness)
+var utterance_utility = function(word, feeling, weights) {
+  var honesty_score = literal_meaning({word: word, hearts: feeling})
+  var niceness_score = 1 - literal_meaning({word: word, hearts: feeling})
+  var meanness_score = literal_meaning({word: word, hearts: feeling})
+  return weights.honesty * honesty_score +
+         weights.niceness * niceness_score -
+         weights.meanness * meanness_score
+}
+
+// Pragmatic speaker: chooses word via softmax over utilities given feeling and goals
+var said = function({speaker, words}) {
+  var feeling = actual_feeling_prior()
+  var weights = goal_weights(wanted_to_be_honest(speaker))
+  var utilities = map(function(w) {
+    return utterance_utility(w, feeling, weights)
+  }, words)
+  var max_util = max(function(x) {return x}, utilities)
+  var softmax_probs = map(function(u) {
+    return Math.exp(u - max_util)
+  }, utilities)
+  var total = sum(softmax_probs)
+  return categorical({vs: words, ps: map(function(p) {return p / total}, softmax_probs)})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Zack wanted to be honest.
+  condition(wanted_to_be_honest('zack'))
+  // "Your monologue was amazing," Zack said to Steven.
+  observe(said({speaker: 'zack', words: 'amazing'}), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Zack actually felt about Steven's monologue?
+  var feeling = actual_feeling_prior()
+  var weights = goal_weights(wanted_to_be_honest('zack'))
+  factor(Math.log(said({speaker: 'zack', words: 'amazing'}).score('amazing')))
+
+  return {
+    query1: feeling
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,96 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp12x74i41.wppl:107
+
+106|   // "Your solo was good," Sarah said to Lucy.
+107|   observe(sarah_utterance_model(sarah_hearts(), sarah_honesty()), "good")
+     --^
+108|
+*/
+<START_WEBPPL_MODEL>
+// Helper: honesty is a continuous trait in [0,1] for a given person.
+var honesty = cache(function(person) {
+  return uniform(0, 1)
+})
+
+// Helper: Sarah's prior feeling about the solo on a 1-5 heart scale.
+// We use a uniform prior over {1,2,3,4,5} since we have no information about how well Lucy actually played.
+var sarah_hearts_prior = cache(function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Helper: Given Sarah's true feeling (in hearts) and her honesty level,
+// she chooses an utterance from {terrible, bad, okay, good, amazing}.
+// The probability of choosing each word depends on how well that word literally describes her feeling,
+// modulated by her honesty. More honest speakers stick closer to the literal match;
+// less honest speakers may deviate toward socially agreeable words.
+var sarah_utterance_model = cache(function(hearts, honesty_level) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // Compute how well each word matches the felt intensity using literal_meaning.
+  var match_probs = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words)
+  
+  // A dishonest speaker might shift probabilities toward more positive words.
+  // We model this by blending the literal match with a bias toward positive words,
+  // weighted by (1 - honesty).
+  var social_bias = map(function(word) {
+    // Positive words get a boost when the speaker is being less than fully honest.
+    if (word === 'terrible') return 0.0
+    if (word === 'bad') return 0.05
+    if (word === 'okay') return 0.1
+    if (word === 'good') return 0.15
+    if (word === 'amazing') return 0.2
+    return 0.0
+  }, words)
+  
+  // Blend: honest component uses literal match, dishonest component uses social bias.
+  var blended = mapIndexed(function(i, p) {
+    return honesty_level * p + (1 - honesty_level) * social_bias[i]
+  }, match_probs)
+  
+  // Normalize to get a proper distribution.
+  var total = sum(blended)
+  var normalized = map(function(p) { return Math.max(p / total, 0.001) }, blended)
+  var norm_total = sum(normalized)
+  var final_probs = map(function(p) { return p / norm_total }, normalized)
+  
+  return categorical({vs: words, ps: final_probs})
+})
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Sarah's true feeling about the solo on a 1-5 heart scale (1=worst, 5=best).
+  var sarah_hearts = mem(sarah_hearts_prior)
+
+  // Sarah's honesty level, a continuous value in [0,1].
+  var sarah_honesty = mem(function() {
+    return honesty('sarah')
+  })
+
+  // CONDITIONS
+  // Sarah wanted to be honest.
+  condition(sarah_honesty() >= 0.8)
+  
+  // "Your solo was good," Sarah said to Lucy.
+  observe(sarah_utterance_model(sarah_hearts(), sarah_honesty()), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's solo?
+  return {
+    query1: sarah_hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

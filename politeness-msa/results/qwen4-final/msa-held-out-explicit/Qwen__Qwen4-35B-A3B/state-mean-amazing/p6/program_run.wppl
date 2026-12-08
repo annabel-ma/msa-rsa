@@ -1,0 +1,108 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // Kelly's true feeling about Justine's presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+    var kellys_hearts = mem(function(speaker) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for honesty, niceness, and meanness. These vary per person and situation.
+    var goal_weights = mem(function(speaker) {
+      var honesty = gaussian(0.5, 0.2)
+      var niceness = gaussian(0.5, 0.2)
+      var meanness = gaussian(0.2, 0.15)
+      return {honesty: Math.max(honesty, 0), niceness: Math.max(niceness, 0), meanness: Math.max(meanness, 0)}
+    })
+
+    // Whether Kelly wanted to be mean (meanness is notably elevated relative to other goals).
+    var wanted_to_be_mean = function(speaker) {
+      var w = goal_weights(speaker)
+      return w.meanness > w.honesty && w.meanness > w.niceness
+    }
+
+    // The available words Kelly could use to describe the presentation.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Utility of saying each word given Kelly's true feeling and goal weights.
+    // Honesty: how well the word matches the true feeling.
+    // Niceness: how positive the word is (makes listener feel good).
+    // Meanness: how negative the word is (makes listener feel bad).
+    var utterance_utility = function({speaker, word}) {
+      var hearts = kellys_hearts(speaker)
+      var w = goal_weights(speaker)
+      var honesty_score = literal_meaning({word: word, hearts: hearts})
+      var niceness_score = literal_meaning({word: word, hearts: 5})
+      var meanness_score = literal_meaning({word: word, hearts: 1})
+      return w.honesty * honesty_score + w.niceness * niceness_score + w.meanness * meanness_score
+    }
+
+    // Kelly chooses a word based on utilities with softmax-style stochasticity (beta controls rationality).
+    var said_to_justine = function({speaker, words}) {
+      var betas = [1, 5, 10]
+      var beta = categorical({ps: [0.2, 0.3, 0.5], vs: betas})
+      return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(words)
+        factor(beta * utterance_utility({speaker: speaker, word: word}))
+        return word
+      }})
+    }
+
+    // CONDITIONS
+    // Kelly wanted to be mean.
+    condition(wanted_to_be_mean('kelly'))
+
+    // "Your presentation was amazing," Kelly said to Justine.
+    observe(said_to_justine({speaker: 'kelly', words: words}), 'amazing')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt about Justine's presentation?
+    return {
+      query1: kellys_hearts('kelly')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

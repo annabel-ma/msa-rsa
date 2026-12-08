@@ -1,0 +1,152 @@
+# score: 9.0
+<START_SCRATCHPAD>
+Emma baked cookies and asked Wendy, who tasted one, how it tasted. The world model involves Wendy's private assessment of the cookie quality, her personal goals regarding how to communicate that assessment, and the resulting utterance she chooses to make.
+
+First, we define the actual quality of the cookie as Wendy perceives it. This is a discrete variable representing "hearts," ranging from 1 (worst) to 5 (best). In this specific scenario, we condition on this value being 4.
+
+Next, we model Wendy's communicative goals. These are represented as three independent weights: `honest_weight`, `nice_weight`, and `mean_weight`. These represent the internal drive to tell the truth, to be polite/encouraging, or to be unkind, respectively. We assume these weights follow a standard normal distribution prior, as individual differences vary.
+
+Then, we determine what Wendy says based on these goals and her true feeling. The set of possible utterances is fixed: "terrible", "bad", "okay", "good", "amazing". To choose an utterance, Wendy calculates the utility of each option. The utility is a weighted sum of three components:
+1.  **Honesty**: How well the word matches the true hearts rating. We use the provided helper `literal_meaning` for this, which maps a word and a heart count to a score between 0 and 1.
+2.  **Niceness**: How much the word makes Emma feel good. We model this using a mapping where positive words (e.g., "amazing") have high niceness scores and negative words have low ones.
+3.  Meanness: How much the word makes Emma feel bad. This is roughly the inverse of niceness.
+
+Wendy selects the word that maximizes the total utility: `(honest_weight * honesty_score) + (nice_weight * niceness_score) + (mean_weight * meanness_score)`.
+
+Finally, we observe the outcome. We condition on Wendy saying "amazing". The queries ask us to infer the posterior distribution of Wendy's goal weights given this observation and her known true feeling of 4 hearts.
+
+<START_CONCEPT_TRACE>
+- wendys_hearts
+- wendy_honest_weight
+- wendy_nice_weight
+- wendy_mean_weight
+- literalMeanings
+- nicenessScores
+- meannessScores
+- what_wendy_said
+  - depends on: wendy_honest_weight, wendy_nice_weight, wendy_mean_weight, wendys_hearts, literalMeanings, nicenessScores, meannessScores
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+// Helper to map words to their 'niceness' score (how good they make the listener feel)
+// Scale 0 to 1.
+var nicenessScores = function(word) {
+    var scores = {
+        'terrible': 0.0,
+        'bad': 0.25,
+        'okay': 0.5,
+        'good': 0.75,
+        'amazing': 1.0
+    }
+    return scores[word]
+}
+
+// Helper to map words to their 'meanness' score (how bad they make the listener feel)
+// Scale 0 to 1.
+var meannessScores = function(word) {
+    // Assuming meanness is inversely related to niceness for simplicity in this general model
+    return 1 - nicenessScores(word)
+}
+
+// Helper to get the list of available words
+var literalMeanings = function() {
+    return ['terrible', 'bad', 'okay', 'good', 'amazing']
+}
+
+// Function to determine what Wendy says based on her goals and true feelings
+var what_wendy_said = function(args) {
+    var honest_weight = args.honest_weight
+    var nice_weight = args.nice_weight
+    var mean_weight = args.mean_weight
+    var hearts = args.hearts
+    
+    var words = literalMeanings()
+    
+    // Calculate utility for each word
+    var utilities = map(function(w) {
+        // Honesty component: how well the word describes the true feeling (0 to 1)
+        var honesty_score = literal_meaning({word: w, hearts: hearts})
+        
+        // Niceness component: how nice the word is (0 to 1)
+        var nice_score = nicenessScores(w)
+        
+        // Meanness component: how mean the word is (0 to 1)
+        var mean_score = meannessScores(w)
+        
+        // Total utility is the weighted sum
+        return (honest_weight * honesty_score) + 
+               (nice_weight * nice_score) + 
+               (mean_weight * mean_score)
+    }, words)
+    
+    // Wendy deterministically chooses the word with the highest utility
+    return argMax(function(x) { return x }, utilities)
+}
+
+var model = function() {
+    // Wendy actually felt that Emma's cookie deserved 4 out of 5 hearts.
+    var hearts = mem(function() { return 4 })
+    
+    // Goals weights drawn from a standard normal distribution
+    var honest_weight = mem(function() { return sample(Gaussian(0, 1)) })
+    var nice_weight = mem(function() { return sample(Gaussian(0, 1)) })
+    var mean_weight = mem(function() { return sample(Gaussian(0, 1)) })
+    
+    // "Your cookie was amazing," Wendy said to Emma.
+    observe(what_wendy_said({
+        honest_weight: honest_weight(), 
+        nice_weight: nice_weight(), 
+        mean_weight: mean_weight(), 
+        hearts: hearts()
+    }), "amazing")
+    
+    return {
+        // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest?
+        wendy_honest_weight: honest_weight,
+        
+        // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice?
+        wendy_nice_weight: nice_weight,
+        
+        // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean?
+        wendy_mean_weight: mean_weight
+    }
+}
+
+Infer({method: "importance"}, model)
+```
+<END_SCRATCHPAD>

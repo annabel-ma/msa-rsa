@@ -1,0 +1,76 @@
+<START_WEBPPL_MODEL>
+// Prior over how many hearts someone feels about something (1-5 scale)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over a speaker's communicative goal
+var goalPrior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given a goal and true feeling, compute the "effective hearts" that reflect the speaker's communicative intent
+var effectiveHearts = function(hearts, goal) {
+  if (goal === 'honest') {
+    return hearts
+  } else if (goal === 'nice') {
+    // A nice speaker inflates the reported rating upward (white lie)
+    return Math.min(hearts + 3, 5)
+  } else {
+    // A mean speaker deflates the reported rating downward
+    return Math.max(hearts - 3, 1)
+  }
+}
+
+// Returns the distribution over what the person said given their hearts and goal
+var speaker_said = function(params) {
+  var hearts = params.hearts
+  var goal = params.goal
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var eff = effectiveHearts(hearts, goal)
+  // Map each word to its literal meaning score for the effective hearts level
+  var scores = map(function(word) {
+    return Math.max(literal_meaning({word: word, hearts: eff}), 0.01)
+  }, words)
+  // Normalize to get a proper distribution
+  var total = sum(scores)
+  var probs = map(function(s) { return s / total }, scores)
+  // Return a proper distribution by wrapping in Infer
+  return Infer({method: 'enumerate', model: function() {
+    return categorical({vs: words, ps: probs})
+  }})
+}
+
+var model = function() {
+  // Bill's true feeling about the cookie (1-5 hearts)
+  var bill_hearts = mem(function(person) {
+    return heartsPrior()
+  })
+
+  // Bill's communicative goal
+  var bill_goal = mem(function() {
+    return goalPrior()
+  })
+
+  // CONDITIONS
+  // Bill actually felt that Tom's cookie deserved 1 out of 5 hearts.
+  condition(bill_hearts('bill') == 1)
+  // "Your cookie was good," Bill said to Tom.
+  observe(speaker_said({hearts: bill_hearts('bill'), goal: bill_goal()}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Bill said, how likely do you think it is that Bill's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Bill said, how likely do you think it is that Bill's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Bill said, how likely do you think it is that Bill's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: bill_goal() == "honest",
+    query2: bill_goal() == "nice",
+    query3: bill_goal() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

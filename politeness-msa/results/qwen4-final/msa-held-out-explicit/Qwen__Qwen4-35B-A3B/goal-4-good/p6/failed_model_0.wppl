@@ -1,0 +1,112 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpb59k9der.wppl:118
+
+117|   // "Your dance was good," Robert said to Oliver.
+118|   observe(mem(function() { return robert_said('robert', 'oliver') }), "good")
+     --^
+119|
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman, RSA model of politeness (2012), adapted with literal_meaning helper.
+
+var model = function() {
+
+  // Robert's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+  var robert_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Robert's goal weights for being honest, nice, or mean.
+  // These are drawn independently and represent how much each social goal matters to him.
+  var robert_goal_weights = mem(function(person) {
+    return {
+      honest: Math.exp(gaussian(0, 1)),   // log-normal weight for honesty
+      nice:   Math.exp(gaussian(0, 1)),   // log-normal weight for niceness
+      mean:   Math.exp(gaussian(0, 1))    // log-normal weight for meanness
+    }
+  })
+
+  // The dominant goal is whichever weight is highest.
+  var robert_goal = mem(function(person) {
+    var weights = robert_goal_weights(person)
+    return argMax(function(goal) { return weights[goal] }, ['honest', 'nice', 'mean'])
+  })
+
+  // Possible utterances Robert could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Hearts values that each utterance best represents (the "ideal" hearts for each word).
+  var utterance_ideal_hearts = {
+    terrible: 1,
+    bad: 2,
+    okay: 3,
+    good: 4,
+    amazing: 5
+  }
+
+  // Utility of saying a given utterance, given Robert's true hearts and goal weights.
+  // Combines three components weighted by the goal strengths:
+  //   - Honesty utility: how well the word literally matches his true feeling.
+  //   - Nice utility: how much the word overstates quality (makes performer feel better).
+  //   - Mean utility: how much the word understates quality (makes performer feel worse).
+  var robert_utterance_utility = function({person, utterance}) {
+    var hearts = robert_hearts(person)
+    var weights = robert_goal_weights(person)
+
+    // How well this word describes his actual feeling (0 to 1).
+    var honesty_fit = literal_meaning({word: utterance, hearts: hearts})
+
+    // Niceness: how much the word flatters beyond the truth.
+    // If the word implies higher hearts than reality, it's nice.
+    var ideal = utterance_ideal_hearts[utterance]
+    var niceness_value = Math.max(0, (ideal - hearts) / 4) + 0.25 * honesty_fit
+
+    // Meanness: how much the word hurts beyond the truth.
+    // If the word implies lower hearts than reality, it's mean.
+    var meanness_value = Math.max(0, (hearts - ideal) / 4) + 0.25 * honesty_fit
+
+    // Combined utility: weighted sum of goal-driven utilities.
+    return weights.honest * honesty_fit +
+           weights.nice * niceness_value +
+           weights.mean * meanness_value
+  }
+
+  // Pragmatic speaker: Robert chooses an utterance proportional to its utility.
+  var robert_said = mem(function(speaker, listener) {
+    return Infer({method: 'enumerate', model: function() {
+      var utt = uniformDraw(utterances)
+      factor(robert_utterance_utility({person: speaker, utterance: utt}))
+      return utt
+    }})
+  })
+
+  // CONDITIONS
+  // Robert actually felt that Oliver's dance deserved 4 out of 5 hearts.
+  condition(mem(function() { return robert_hearts('robert') })() == 4)
+  // "Your dance was good," Robert said to Oliver.
+  observe(mem(function() { return robert_said('robert', 'oliver') }), "good")
+
+  // QUERIES
+  // Query 1: Based on what Robert said, how likely do you think it is that Robert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Robert said, how likely do you think it is that Robert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Robert said, how likely do you think it is that Robert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: mem(function() { return robert_goal('robert') })() == "honest",
+    query2: mem(function() { return robert_goal('robert') })() == "nice",
+    query3: mem(function() { return robert_goal('robert') })() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

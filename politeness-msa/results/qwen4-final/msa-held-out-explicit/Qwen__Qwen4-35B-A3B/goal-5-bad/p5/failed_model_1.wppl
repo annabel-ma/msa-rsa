@@ -1,0 +1,86 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpu9mrde99.wppl:93
+
+92|     // "Your movie was bad," Sean said to Chris.
+93|     observe(sean_says_to_chris(), "bad")
+    ----^
+94|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Sean's internal feeling about Chris's movie (1-5 hearts scale)
+    var sean_hearts = mem(function(person) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.25, 0.3, 0.2]})
+    })
+
+    // Sean's communicative goal: honest, nice, or mean
+    // People generally prefer being nice or honest over being mean
+    var sean_goal = mem(function(person) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.45, 0.15]})
+    })
+
+    // Available words Sean could use to describe the movie
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Sean picks a word based on his goal and true feeling, with some noise
+    var sean_says_to_chris = function() {
+      var goal = sean_goal('sean')
+      var hearts = sean_hearts('chris')
+
+      // Compute utility for each word under the given goal
+      var utilities = mapIndexed(function(i, w) {
+        var meaning_score = literal_meaning({word: w, hearts: hearts})
+        var implied_hearts = i + 1
+        if (goal == 'honest') {
+          // Maximize match between word and true feeling
+          return 5 * meaning_score
+        } else if (goal == 'nice') {
+          // Prefer words implying higher hearts than truth; also value positivity
+          var boost = Math.max(0, implied_hearts - hearts) / 4
+          return 2 * meaning_score + 3 * boost
+        } else {
+          // Mean: prefer words implying lower hearts than truth
+          var penalty = Math.max(0, hearts - implied_hearts) / 4
+          return 2 * meaning_score + 3 * penalty
+        }
+      }, words)
+
+      // Softmax choice with temperature to allow some randomness
+      var max_util = max(function(x) {return x}, utilities)
+      var log_probs = map(function(u) {return u - max_util}, utilities)
+      var probs = map(function(lp) {return Math.exp(lp)}, log_probs)
+      var total = sum(probs)
+      var normalized = map(function(p) {return p / total}, probs)
+
+      return categorical({vs: words, ps: normalized})
+    }
+
+    // CONDITIONS
+    // Sean actually felt that Chris's movie deserved 5 out of 5 hearts.
+    condition(sean_hearts('chris') == 5)
+    // "Your movie was bad," Sean said to Chris.
+    observe(sean_says_to_chris(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: sean_goal('sean') == 'honest',
+      query2: sean_goal('sean') == 'nice',
+      query3: sean_goal('sean') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

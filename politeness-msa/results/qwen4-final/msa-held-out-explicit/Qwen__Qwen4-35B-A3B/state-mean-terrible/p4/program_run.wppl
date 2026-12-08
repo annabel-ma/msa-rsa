@@ -1,0 +1,124 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank, M.C. (2016). "Rational speech acts: modeling pragmatic language understanding."
+// Adapted for the hearts/word-choice framework with multiple communicative goals.
+
+var model = function() {
+    // Prior over Jake's genuine feeling about the recital performance (1-5 hearts)
+    var jakes_hearts_prior = mem(function(person) {
+        return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Whether a person wanted to be mean in this interaction
+    var wanted_to_be_mean = mem(function(person) {
+        return flip(0.15)
+    })
+
+    // Compute the utterance probability distribution given a person's hearts and meanness
+    var compute_utterance_probs = function(hearts, is_mean) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        if (!is_mean) {
+            // Honest speaker: probability proportional to how well each word matches true feeling
+            var probs = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: hearts}), 3) + 0.01
+            }, words)
+            var total = sum(probs)
+            return map(function(p) { return p / total }, probs)
+        } else {
+            // Mean speaker: combines some honesty with deliberate meanness
+            var base_weights = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: hearts}), 2) + 0.01
+            }, words)
+
+            // Meanness bias: strongly favors negative words regardless of true feeling
+            var mean_bias = map(function(word) {
+                return literal_meaning({word: word, hearts: 1})
+            }, words)
+
+            // Combine: mostly driven by meanness with slight influence of true feeling
+            var combined = mapIndexed(function(i, bw) {
+                return 0.3 * bw + 0.7 * mean_bias[i]
+            }, base_weights)
+
+            var total_combined = sum(combined)
+            return map(function(c) { return c / total_combined }, combined)
+        }
+    }
+
+    // What Jake said to Kevin about the recital - returns a distribution over words
+    var jake_said_to_kevin = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = jakes_hearts_prior('jake')
+            var is_mean = wanted_to_be_mean('jake')
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var probs = compute_utterance_probs(hearts, is_mean)
+            var word_index = categorical({ps: probs, vs: _.range(words.length)})
+            factor(Math.log(probs[word_index]))
+            return words[word_index]
+        }})
+    }
+
+    // Query: Jake's actual feeling (hearts, 1=worst to 5=best)
+    var jakes_hearts = function() {
+        return jakes_hearts_prior('jake')
+    }
+
+    // CONDITIONS
+    // Jake wanted to be mean.
+    condition(wanted_to_be_mean('jake'))
+    // "Your recital performance was terrible," Jake said to Kevin.
+    observe(jake_said_to_kevin(), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's recital performance?
+    return {
+        query1: jakes_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,97 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp1me3weok.wppl:93
+
+92| 
+93|   return categorical({vs: words, ps: probs})
+    ---------^
+94| }
+*/
+<START_WEBPPL_MODEL>
+// The five possible utterances and their typical heart ratings (1-5 scale)
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var word_hearts = [1, 2, 3, 4, 5]
+
+// Prior over how many hearts the monologue deserved (1 to 5, uniform)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Draw goal weights for honesty, niceness, and meanness from a Dirichlet-like prior.
+// Each person varies in which goals matter; we use a symmetric Dirichlet(1,1,1)
+// which is equivalent to sampling uniformly from the simplex via three exponentials.
+var goalWeights = function() {
+  var g1 = Exponential({a: 1})  // honesty weight
+  var g2 = Exponential({a: 1})  // niceness weight
+  var g3 = Exponential({a: 1})  // meanness weight
+  var total = g1 + g2 + g3
+  return {honest: g1 / total, nice: g2 / total, mean: g3 / total}
+}
+
+// Given true hearts and goal weights, compute the probability distribution over utterances.
+// Uses literal_meaning to get how well each word describes the true feeling,
+// then combines with goal-driven biases toward more positive or negative words.
+var utteranceDistribution = function(hearts, weights) {
+  // For each word, compute a raw score based on the three goals
+  var scores = map(function(w) {
+    var w_heart = word_hearts[_.indexOf(words, w)]
+
+    // How well this word literally describes the true feeling (0 to 1)
+    var accuracy = literal_meaning({word: w, hearts: hearts})
+
+    // Positivity shift: how much more positive is this word than the true feeling? (-1 to 1)
+    var positivity = (w_heart - hearts) / 4
+
+    // Combined score: weighted sum of goal-driven utilities
+    // Honesty pulls toward accurate words; niceness pulls toward positive words; meanness pulls toward negative words
+    var score = weights.honest * accuracy + weights.nice * Math.max(positivity, 0) + weights.mean * Math.max(-positivity, 0)
+    return score
+  }, words)
+
+  // Convert scores to probabilities via softmax with temperature
+  var max_score = _.max(scores)
+  var exp_scores = map(function(s) { return Math.exp((s - max_score) * 5) }, scores)
+  var total_exp = sum(exp_scores)
+  var probs_raw = map(function(e) { return e / total_exp }, exp_scores)
+
+  // Add a small floor to guarantee all probabilities are strictly positive
+  var floor_val = 0.001
+  var probs_with_floor = map(function(p) { return p + floor_val }, probs_raw)
+  var total_probs = sum(probs_with_floor)
+  var probs = map(function(p) { return p / total_probs }, probs_with_floor)
+
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Heather actually felt that Grace's monologue deserved 4 out of 5 hearts.
+  var hearts = heartsPrior()
+  condition(hearts === 4)
+
+  // "Your monologue was good," Heather said to Grace.
+  var weights = goalWeights()
+  observe(utteranceDistribution(hearts, weights), "good")
+
+  // QUERIES
+  // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: weights.honest,
+    query2: weights.nice,
+    query3: weights.mean
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

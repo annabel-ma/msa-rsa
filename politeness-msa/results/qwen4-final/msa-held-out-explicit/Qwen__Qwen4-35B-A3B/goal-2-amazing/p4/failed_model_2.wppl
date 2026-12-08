@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpi7vl_nax.wppl:91
+
+90|     // "Your review was amazing," Emma said to Wendy.
+91|     observe(speaker_said('emma', 'wendy'), "amazing")
+    ----^
+92|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Emma actually felt that Wendy's review deserved some number of hearts (1=worst to 5=best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // A person's dominant communicative goal varies by person and situation.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    var goal = mem(function(person) {
+        return goalPrior()
+    })
+
+    // Given hearts and goal, Emma chooses an utterance.
+    // literal_meaning returns how well each word describes a given hearts level (0 to 1).
+    // Honest speakers pick words matching their true feeling (high weight on literal meaning).
+    // Nice speakers distort upward toward more positive words.
+    // Mean speakers distort downward toward more negative words.
+    var utteranceDistribution = function(h, g) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var lm = map(function(w) { return literal_meaning({word: w, hearts: h}) }, words)
+        var rawWeights = mapIndexed(function(i, lmi) {
+            if (g == 'honest') {
+                return Math.exp(5 * lmi)
+            } else if (g == 'nice') {
+                return Math.exp(5 * lmi + 2 * i / 4)
+            } else {
+                return Math.exp(5 * lmi - 2 * i / 4)
+            }
+        }, lm)
+        var total = sum(rawWeights)
+        var ps = map(function(w) { return w / total }, rawWeights)
+        return categorical({vs: words, ps: ps})
+    }
+
+    // What Emma said to Wendy depends on her hearts and goal.
+    // Returns a distribution over utterances.
+    var speaker_said = function(speaker_person, listener_person) {
+        var h = hearts(speaker_person)
+        var g = goal(speaker_person)
+        return utteranceDistribution(h, g)
+    }
+
+    // CONDITIONS
+    // Emma actually felt that Wendy's review deserved 2 out of 5 hearts.
+    condition(hearts('emma') == 2)
+    // "Your review was amazing," Emma said to Wendy.
+    observe(speaker_said('emma', 'wendy'), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'honest'; }}),
+        query2: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'nice'; }}),
+        query3: Infer({method: 'enumerate', model: function() { var g = goal('emma'); return g == 'mean'; }})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

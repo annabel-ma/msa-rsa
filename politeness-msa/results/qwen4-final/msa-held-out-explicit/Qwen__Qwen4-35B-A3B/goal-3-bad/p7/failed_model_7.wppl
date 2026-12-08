@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: t is not a function
+    at original-msa-replication/node_modules/webppl/src/util.js:44
+
+43|       while (t) {
+44|         t = t()
+    ------------^
+45|       }
+
+    at /tmp/tmpz2fx_iru.wppl:72
+
+71|       var floor = 0.02
+72|       var raw_scores = map(function(word) {
+    -----------------------^
+73|         var s = literal_meaning({word: word, hearts: effective_hearts}) + floor
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Jasmine's actual feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+    var jasmine_hearts = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The set of possible utterances and their corresponding heart levels.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Jasmine's social goal for this interaction: honest, nice, or mean.
+    // These are mutually exclusive goals drawn from a uniform prior.
+    var goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Compute the probability of each utterance given the hearts and goal.
+    // We use literal_meaning to get how well each word describes the true feeling,
+    // then apply goal-based bias by shifting the effective hearts level.
+    var utterance_distribution = function(hearts, g) {
+      // Honest: use the true hearts level directly.
+      // Nice: pretend the hearts are higher (shift up by 1.5), making positive words more likely.
+      // Mean: pretend the hearts are lower (shift down by 1.5), making negative words more likely.
+      var effective_hearts = g == 'nice' ? Math.min(hearts + 1.5, 5) :
+                             g == 'mean' ? Math.max(hearts - 1.5, 1) :
+                                           hearts
+
+      // Re-score each word against the effective hearts level.
+      // Add a small floor probability so no word has zero chance.
+      var floor = 0.02
+      var raw_scores = map(function(word) {
+        var s = literal_meaning({word: word, hearts: effective_hearts}) + floor
+        return isNaN(s) || s < 0 ? 0.001 : s
+      }, utterances)
+      var total = sum(raw_scores)
+
+      // Normalize to get a probability distribution.
+      return map(function(s) { return s / total }, raw_scores)
+    }
+
+    // The utterance Jasmine actually said, drawn from the distribution above.
+    var jasmine_said = mem(function() {
+      var h = jasmine_hearts()
+      var g = goal()
+      var probs = utterance_distribution(h, g)
+      return categorical({vs: utterances, ps: probs})
+    })
+
+    // CONDITIONS
+    // Jasmine actually felt that Victoria's movie deserved 3 out of 5 hearts.
+    condition(jasmine_hearts() == 3)
+    // "Your movie was bad," Jasmine said to Victoria.
+    observe(jasmine_said(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: goal() == "honest",
+      query2: goal() == "nice",
+      query3: goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

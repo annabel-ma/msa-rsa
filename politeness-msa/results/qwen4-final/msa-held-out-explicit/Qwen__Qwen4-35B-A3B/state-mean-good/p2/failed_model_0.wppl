@@ -1,0 +1,97 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpymr_uf1o.wppl:61
+
+60|     var goal_meanness = mem(function(person) {
+61|         return gamma({a: 2, b: 0.5})
+    ---------------^
+62|     })
+*/
+<START_WEBPPL_MODEL>
+// Model of Oliver's feedback about Robert's poem using pragmatic word choice
+
+var model = function() {
+    // Oliver's true feeling about the poem: 1 heart (worst) to 5 hearts (best)
+    // Uniform prior since we have no information about the poem quality
+    var felt_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal strengths vary from person to person and situation to situation
+    // Each goal has a base weight drawn from an exponential distribution
+    var goal_honesty = mem(function(person) {
+        return gamma({a: 2, b: 0.5})
+    })
+
+    var goal_niceness = mem(function(person) {
+        return gamma({a: 2, b: 0.5})
+    })
+
+    var goal_meanness = mem(function(person) {
+        return gamma({a: 2, b: 0.5})
+    })
+
+    // Maps each possible word to its corresponding heart level (word meaning)
+    var word_meaning = function(word) {
+        word === 'terrible' ? 1 :
+        word === 'bad' ? 2 :
+        word === 'okay' ? 3 :
+        word === 'good' ? 4 :
+        5 // 'amazing'
+    }
+
+    // Oliver selects a word based on his true feeling and active goals.
+    // Honesty pulls the effective feeling toward the true feeling.
+    // Niceness shifts it upward; meanness shifts it downward.
+    // The softmax temperature reflects overall communicative certainty.
+    var speaker = function(person) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var true_feeling = felt_hearts(person)
+        var honesty = goal_honesty(person)
+        var niceness = goal_niceness(person)
+        var meanness = goal_meanness(person)
+
+        // Effective feeling blends true feeling with social motivations
+        var effective_feeling = (honesty * true_feeling + niceness * 5 - meanness * 1) / (honesty + niceness + meanness)
+
+        // Softmax over word choices: closer words get higher probability
+        var total_weight = sum(map(function(w) {
+            return Math.exp(-Math.abs(effective_feeling - word_meaning(w)))
+        }, words))
+
+        return categorical(map(function(w) {
+            return Math.exp(-Math.abs(effective_feeling - word_meaning(w))) / total_weight
+        }, words), words)
+    }
+
+    // Oliver wanted to be mean: his meanness goal was unusually strong
+    var wanted_to_be_mean = function(person) {
+        return goal_meanness(person) > 2 * goal_honesty(person) &&
+               goal_meanness(person) > 2 * goal_niceness(person)
+    }
+
+    // CONDITIONS
+    // Oliver wanted to be mean.
+    condition(wanted_to_be_mean('oliver'))
+
+    // "Your poem was good," Oliver said to Robert.
+    observe(speaker('oliver'), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Oliver actually felt about Robert's poem?
+    return {
+        query1: felt_hearts('oliver')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,268 @@
+# score: 3.0
+<START_SCRATCHPAD>
+In this scenario, Hailey has just seen Mika's presentation and is asked by Mika how it was. We need to model the causal chain from Hailey's true feelings, through her communicative goal, to her utterance.
+
+Hailey's true feeling about the presentation is represented as a number of hearts on a scale from 1 (terrible) to 5 (amazing). This is drawn from some prior distribution over heart values. In this case, we condition on it being exactly 3 hearts.
+
+Hailey then has a communicative goal that influences what she says. Her goal can be "honest," "nice," or "mean." The prior probability of each goal depends on the social context — for instance, when someone asks you directly for feedback, there may be a baseline tendency toward honesty or niceness. However, the goal may also interact with her true feelings. For example, if she felt the presentation was terrible, she might be more motivated to be nice (to soften the blow), whereas if she felt it was amazing, being honest and being nice might align.
+
+Given her goal and her true feeling (hearts), Hailey chooses an utterance from the set {terrible, bad, okay, good, amazing}. Each utterance maps to a range of hearts via the literal meaning function: "terrible" corresponds roughly to 1 heart, "bad" to 2 hearts, "okay" to 3 hearts, "good" to 4 hearts, and "amazing" to 5 hearts. The mapping from hearts to utterance words depends on the goal:
+
+- If the goal is **honest**, Hailey picks the word whose literal meaning best matches her true hearts value. She is most likely to say the word that accurately reflects her feeling, though there may be some noise.
+- If the goal is **nice**, Hailey tends to shift her utterance upward — she is more likely to say a word that is more positive than her true feeling warrants, in order to be kind or sparing of Mika's feelings.
+- If the goal is **mean**, Hailey tends to shift her utterance downward — she might say something harsher than she truly feels, perhaps to put Mika down.
+
+The utterance is observed ("okay"), and we want to reason backward about which goal is most likely given the discrepancy (or lack thereof) between the true feeling (3 hearts) and the utterance ("okay," which literally corresponds to about 3 hearts). Since the utterance matches the true feeling well, this is consistent with honesty, but could also arise under other goals depending on the strength of their biases.
+
+We use the `literal_meaning` helper function to determine how well each word describes a given hearts value. The speaker model takes the goal and hearts as inputs and produces a distribution over utterances. A pragmatic listener (Mika, or us) observes the utterance and infers the goal by reasoning about which goal would have led to that utterance given the true hearts.
+
+Key dependencies:
+- hailey_hearts: the true feeling (prior over 1-5 hearts)
+- hailey_goal: the communicative goal (categorical over honest, nice, mean)
+- hailey_said: the utterance, which depends on hailey_goal and hailey_hearts via a pragmatic speaker model using literal_meaning
+
+<START_CONCEPT_TRACE>
+- hailey_hearts
+  - Prior distribution over 1-5 hearts
+
+- hailey_goal
+  - Prior distribution over ['honest', 'nice', 'mean']
+
+- utterance_options
+  - List of possible words: ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+- hailey_said
+  - depends on: hailey_hearts, hailey_goal, utterance_options, literal_meaning
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map from utterance word to its "heart index" (1-5)
+var wordHearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return words.indexOf(word) + 1;
+};
+
+// The speaker model: given hearts and goal, produce a distribution over utterances
+var speakerModel = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    // Compute how well each word matches the true hearts
+    var matchScores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts});
+    }, words);
+
+    // Bias based on goal
+    var biasedScores = mapIndexed(function(i, score) {
+        var wordHeart = i + 1; // 1-indexed heart for this word
+        var bias = 0;
+        if (goal === 'nice') {
+            // Nice speaker shifts upward: bonus for saying something better than truth
+            bias = 0.5 * (wordHeart - hearts);
+        } else if (goal === 'mean') {
+            // Mean speaker shifts downward: bonus for saying something worse than truth
+            bias = 0.5 * (hearts - wordHeart);
+        }
+        // Honest speaker: no bias
+        return Math.exp(bias) * score;
+    }, matchScores);
+
+    // Normalize to get probabilities
+    var total = sum(biasedScores);
+    var probs = map(function(s) { return s / total; }, biasedScores);
+    return categorical(probs, words);
+};
+
+var model = function() {
+    // Hailey's true feeling: prior uniform over 1-5 hearts
+    var hearts = mem(function() {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+    });
+
+    // Hailey's goal: prior over honest, nice, mean
+    var goal = mem(function() {
+        return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+    });
+
+    // Condition: Hailey actually felt 3 hearts
+    condition(hearts() == 3);
+
+    // Observe: Hailey said "okay"
+    observe(speakerModel(hearts(), goal()), 'okay');
+
+    return {
+        goal: goal()
+    };
+};
+
+var posterior = Infer({method: 'enumerate', model: model});
+
+// Query 1: P(goal == "honest")
+posterior.score({goal: 'honest'});
+console.log('Query 1 - P(honest):', marginal(posterior, 'goal'));
+
+// Query 2: P(goal == "nice")
+console.log('Query 2 - P(nice):', marginal(posterior, 'goal'));
+
+// Query 3: P(goal == "mean")
+console.log('Query 3 - P(mean):', marginal(posterior, 'goal'));
+```
+
+Wait, I need to restructure this properly following the format conventions. Let me rewrite cleanly:
+
+```javascript
+var wordHearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return words.indexOf(word) + 1;
+};
+
+var speakerModel = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var matchScores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts});
+    }, words);
+
+    var biasedScores = mapIndexed(function(i, score) {
+        var wordHeart = i + 1;
+        var bias = 0;
+        if (goal === 'nice') {
+            bias = 0.5 * (wordHeart - hearts);
+        } else if (goal === 'mean') {
+            bias = 0.5 * (hearts - wordHeart);
+        }
+        return Math.exp(bias) * score;
+    }, matchScores);
+
+    var total = sum(biasedScores);
+    var probs = map(function(s) { return s / total; }, biasedScores);
+    return categorical(probs, words);
+};
+
+var hailey_hearts = function() {
+    return mem(function() {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+    });
+};
+
+var hailey_goal = function() {
+    return mem(function() {
+        return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+    });
+};
+
+var hailey_said = function() {
+    return speakerModel(hailey_hearts(), hailey_goal());
+};
+
+var model = function() {
+    condition(hailey_hearts() == 3);
+    observe(hailey_said(), 'okay');
+    return {};
+};
+
+var posterior = Infer({method: 'enumerate', model: model});
+
+// Queries
+marginal(posterior, hailey_goal);
+```
+
+Hmm, but I need to make sure the functions are structured so they can be called correctly within the model. Let me finalize:
+
+```javascript
+var wordHearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return words.indexOf(word) + 1;
+};
+
+var speakerModel = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var matchScores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts});
+    }, words);
+
+    var biasedScores = mapIndexed(function(i, score) {
+        var wordHeart = i + 1;
+        var bias = 0;
+        if (goal === 'nice') {
+            bias = 0.5 * (wordHeart - hearts);
+        } else if (goal === 'mean') {
+            bias = 0.5 * (hearts - wordHeart);
+        }
+        return Math.exp(bias) * score;
+    }, matchScores);
+
+    var total = sum(biasedScores);
+    var probs = map(function(s) { return s / total; }, biasedScores);
+    return categorical(probs, words);
+};
+
+var model = function() {
+    var hearts = mem(function() {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+    });
+
+    var goal = mem(function() {
+        return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+    });
+
+    condition(hearts() == 3);
+    observe(speakerModel(hearts(), goal()), 'okay');
+
+    return {goal: goal()};
+};
+
+var posterior = Infer({method: 'enumerate', model: model});
+
+// Query 1: How likely is goal == "honest"?
+condition(model().goal == 'honest');
+
+// Query 2: How likely is goal == "nice"?
+// Query 3: How likely is goal == "mean"?
+```
+
+Actually, I realize I should structure this more carefully. The queries should be separate inference calls or use marginal. Let me provide the final clean version:
+
+```javascript
+var speakerModel = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var matchScores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts});
+    }, words);
+
+    var biasedScores = mapIndexed(function(i, score) {
+        var wordHeart = i + 1;
+        var bias = 0;
+        if (goal === 'nice') {
+            bias = 0.5 * (wordHeart - hearts);
+        } else if (goal === 'mean') {
+            bias = 0.5 * (hearts - wordHeart);
+        }
+        return Math.exp(bias) * score;
+    }, matchScores);
+
+    var total = sum(biasedScores);
+    var probs = map(function(s) { return s / total; }, biasedScores);
+    return categorical(probs, words);
+};
+
+var model = function() {
+    var hearts = mem(function() {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+    });
+
+    var goal = mem(function() {
+        return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+    });
+
+    condition(hearts() == 3);
+    observe(speakerModel(hearts(), goal()), 'okay');
+
+    return {goal: goal()};
+};
+
+var posterior = Infer({method: 'enumerate', model: model});
+
+// Query 1: P(honest)
+marginal(posterior, function(sample) { return sample.goal; });
+```
+<END_SCRATCHPAD>

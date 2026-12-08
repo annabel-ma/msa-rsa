@@ -1,0 +1,76 @@
+/* ERROR:
+ReferenceError: exp is not defined
+    at /tmp/tmpfb0di3c1.wppl:94
+
+93|     // "Your cake was terrible," Ann said to Diana.
+94|     observe(what_ann_said({speaker: 'ann', listener: 'diana'}), "terrible")
+    ------------^
+95|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Ann's true feeling about Diana's cake, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Drawn from a uniform prior since we have no information about how she actually felt.
+    var anns_feeling = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Social communication goals: each person has varying degrees of honesty, niceness, and meanness.
+    // These are drawn independently per person per situation.
+    var goal_weights = mem(function({person}) {
+        var honesty = Math.exp(gaussian(0, 1))
+        var niceness = Math.exp(gaussian(0, 1))
+        var meanness = Math.exp(gaussian(0, 1))
+        return {honesty: honesty, niceness: niceness, meanness: meanness}
+    })
+
+    // Whether a person wanted to be mean: operationalized as their meanness goal being
+    // substantially larger than both their other goals.
+    var wanted_to_be_mean = function(person) {
+        var weights = goal_weights({person: person})
+        return weights.meanness > weights.honesty &&
+               weights.meanness > weights.niceness &&
+               weights.meanness > 2 * Math.max(weights.honesty, weights.niceness)
+    }
+
+    // What a speaker said to a listener, given their true feeling and goal weights.
+    // The speaker balances honesty (match word to true feeling), niceness (shift toward positive words),
+    // and meanness (shift toward negative words) when choosing among {terrible, bad, okay, good, amazing}.
+    var what_ann_said = function({speaker, listener}) {
+        var feeling = anns_feeling({person: speaker})
+        var weights = goal_weights({person: speaker})
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var word_hearts = [1, 2, 3, 4, 5]
+        var total_weight = weights.honesty + weights.niceness + weights.meanness
+        var log_probs = map(function(word) {
+            var honest_score = literal_meaning({word: word, hearts: feeling})
+            var nice_score = literal_meaning({word: word, hearts: 5})
+            var mean_score = literal_meaning({word: word, hearts: 1})
+            var combined = (weights.honesty * honest_score +
+                           weights.niceness * nice_score +
+                           weights.meanness * mean_score) / total_weight
+            return Math.log(Math.max(combined, 0.001))
+        }, words)
+        return categorical({vs: words, ps: exp(normalize(log_probs))})
+    }
+
+    // CONDITIONS
+    // Ann wanted to be mean.
+    condition(wanted_to_be_mean('ann'))
+
+    // "Your cake was terrible," Ann said to Diana.
+    observe(what_ann_said({speaker: 'ann', listener: 'diana'}), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's cake?
+    return {
+        query1: anns_feeling({person: 'ann'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

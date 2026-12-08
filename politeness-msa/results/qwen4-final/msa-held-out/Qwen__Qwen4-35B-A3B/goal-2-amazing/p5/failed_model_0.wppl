@@ -1,0 +1,86 @@
+/* ERROR:
+ReferenceError: rebecca_hearts is not defined
+    at /tmp/tmpcfln_kor.wppl:97
+
+96|     // Rebecca actually felt that Cheryl's app deserved 2 out of 5 hearts.
+97|     condition(rebecca_hearts == 2)
+    --------------^
+98|
+*/
+<START_WEBPPL_MODEL>
+// Model: Rebecca's utterance about Cheryl's app, with pragmatic goals (honest / nice / mean)
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Rebecca could use, ordered from most negative to most positive.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Rebecca's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We assume that before seeing anything, any rating is roughly equally likely.
+    var rebecca_hearts_prior = function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Rebecca's communicative goal when speaking to Cheryl.
+    // Prior over goals is roughly equal across honest, nice, and mean.
+    var rebecca_goal_prior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    // How well each word in our set describes a given number of hearts, measured empirically (0 to 1).
+    // literal_meaning returns how well a word describes a feeling between 0 and 1.
+    var wordFit = function(hearts, utt) {
+      return literal_meaning({word: utt, hearts: hearts})
+    }
+
+    // Given Rebecca's true hearts and her goal, she picks an utterance.
+    // - honest:   picks the word whose literal meaning best matches her true hearts, with noise.
+    // - nice:     inflates her perceived hearts toward 5 before choosing, so she says something more positive.
+    // - mean:     deflates her perceived hearts toward 1 before choosing, so she says something more negative.
+    // The temperature parameter controls how noisy (less deterministic) the mapping is.
+    var rebecca_utterance = function(hearts, goal) {
+      var temperature = 0.5 // lower = more deterministic mapping from feeling to word
+
+      // The effective hearts Rebecca "communicates" depends on her goal.
+      var effective_hearts = goal === 'nice' ? hearts + (5 - hearts) * 0.7 :
+                             goal === 'mean' ? hearts - (hearts - 1) * 0.7 :
+                             hearts
+
+      // Compute log-probability of each utterance based on how well it fits the effective hearts.
+      var log_probs = map(function(utt) {
+        var fit = Math.max(wordFit(effective_hearts, utt), 0.01) // floor to avoid log(0)
+        return Math.log(fit) / temperature
+      }, utterances)
+
+      // Normalize to get probabilities.
+      var max_log = max(function(x){return x}, log_probs)
+      var probs = map(function(lp) { return Math.exp(lp - max_log) }, log_probs)
+      var sum_probs = sum(probs)
+      var normalized_probs = map(function(p) { return p / sum_probs }, probs)
+
+      return categorical({vs: utterances, ps: normalized_probs})
+    }
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's app deserved 2 out of 5 hearts.
+    condition(rebecca_hearts == 2)
+
+    // "Your app was amazing," Rebecca said to Cheryl.
+    observe(rebecca_said, "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: rebecca_goal == "honest",
+      query2: rebecca_goal == "nice",
+      query3: rebecca_goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

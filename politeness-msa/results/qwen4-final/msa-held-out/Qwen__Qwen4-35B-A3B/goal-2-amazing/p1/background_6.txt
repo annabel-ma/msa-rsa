@@ -1,0 +1,103 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Larry has a true feeling about Matt's painting, represented as a number of hearts from 1 to 5. We are told Larry actually felt it deserved 2 hearts.
+
+Larry has a goal when responding: he could be trying to be honest (report his true feeling), nice (say something kind regardless of his true feeling), or mean (say something hurtful). Each goal is drawn from some prior distribution over these three options.
+
+Given Larry's goal and his true feeling (hearts), Larry chooses what word to say. The mapping from hearts to words is: terrible (1 heart), bad (2 hearts), okay (3 hearts), good (4 hearts), amazing (5 hearts). An honest speaker uses the word that matches their true feeling — with 2 hearts, an honest speaker would say "bad." A nice speaker inflates their assessment by one or more levels on the scale to avoid hurting feelings — they might upgrade from "bad" toward "okay," "good," or even "amazing." A mean speaker deflates their assessment to be crueler than warranted — but since Larry already only feels 2 hearts, being mean might lead him to say "terrible" instead of "bad." However, the observed utterance is "amazing," which is very far from the truth (2 hearts = "bad"), making honesty unlikely and niceness plausible if Larry wants to spare Matt's feelings dramatically.
+
+The probability of each word given a goal and true hearts depends on how well that word matches the literal meaning for the true feeling under each communicative goal. For an honest speaker, the word distribution concentrates on the word matching the true hearts level. For a nice speaker, the distribution shifts upward (toward better-sounding words). For a mean speaker, the distribution shifts downward (toward worse-sounding words).
+
+We use the literal_meaning function to determine how well each word describes a feeling at a given hearts level. Then we adjust these probabilities based on the goal: honest speakers pick the best-matching word, nice speakers prefer words that overstate, and mean speakers prefer words that understate.
+
+Matt observes Larry's utterance and must infer Larry's goal. Since we observe that Larry said "amazing" despite truly feeling only 2 hearts, this strongly suggests Larry was not being honest.
+
+- larry_hearts
+  - larry_goal
+    - larry_said
+      - depends on: larry_hearts, larry_goal, literal_meaning
+</START_CONCEPT_TRACE>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var heartsToWord = {1: 'terrible', 2: 'bad', 3: 'okay', 4: 'good', 5: 'amazing'}
+
+// Helper: get the word index for a given hearts value
+var wordIndex = function(heart) {
+  return heart - 1
+}
+
+// Given a goal and true hearts, compute probability distribution over words
+var wordDist = function(goal, hearts) {
+  var heartIdx = wordIndex(hearts)
+  // Compute literal meaning scores for all words at this hearts level
+  var scores = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, words)
+
+  if (goal === 'honest') {
+    // Honest speaker picks the word that best matches their true feeling
+    // High probability on the matching word, small probability on adjacent words
+    var probs = mapIndexed(function(i, s) {
+      var distFromTrue = Math.abs(i - heartIdx)
+      if (distFromTrue === 0) return 0.85
+      if (distFromTrue === 1) return 0.1
+      return 0.02
+    }, words)
+  } else if (goal === 'nice') {
+    // Nice speaker inflates: shifts probability toward higher-rated words
+    // They want to sound positive, so they boost words above the true rating
+    var probs = mapIndexed(function(i, s) {
+      var distFromTrue = i - heartIdx
+      if (distFromTrue >= 2) return 0.35
+      if (distFromTrue === 1) return 0.3
+      if (distFromTrue === 0) return 0.15
+      return 0.05
+    }, words)
+  } else {
+    // Mean speaker deflates: shifts probability toward lower-rated words
+    var probs = mapIndexed(function(i, s) {
+      var distFromTrue = heartIdx - i
+      if (distFromTrue >= 2) return 0.35
+      if (distFromTrue === 1) return 0.3
+      if (distFromTrue === 0) return 0.15
+      return 0.05
+    }, words)
+  }
+
+  // Normalize
+  var total = sum(probs)
+  var normalized = map(function(p) { return p / total }, probs)
+  return categorical(normalized, words)
+}
+
+var model = function() {
+  // Larry's true feeling (conditioned externally)
+  var larry_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })()
+
+  // Larry's goal
+  var larry_goal = mem(function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+  })()
+
+  // What Larry says given his goal and true feeling
+  var larry_said = mem(function() {
+    var dist = wordDist(larry_goal, larry_hearts)
+    return sample(dist)
+  })()
+
+  // CONDITIONS
+  condition(larry_hearts === 2)
+  observe(larry_said, 'amazing')
+
+  // QUERIES
+  return {
+    larry_goal: larry_goal
+  }
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

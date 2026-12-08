@@ -1,0 +1,115 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Victoria's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over 1-5 hearts.
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Victoria's communicative goal: honest, nice, or mean. Each equally likely a priori.
+    var goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Given Victoria's true feeling (hearts) and her goal, compute the probability distribution
+    // over utterances: "terrible", "bad", "okay", "good", "amazing".
+    // The utteranceProb function uses literal_meaning for the honest case, and shifts
+    // the effective hearts rating for nice and mean goals.
+    var utteranceProb = function(hearts, goal) {
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // For each goal, determine an "effective hearts" value that drives the word choice.
+        // Honest: use true hearts directly.
+        // Nice: inflate by +2 hearts (capped at 5) to be overly positive.
+        // Mean: deflate by -2 hearts (floored at 1) to be overly negative.
+        var effectiveHearts = goal == 'honest' ? hearts :
+                              goal == 'nice' ? Math.min(hearts + 2, 5) :
+                              goal == 'mean' ? Math.max(hearts - 2, 1) :
+                              hearts
+
+        // Use literal_meaning to get how well each word describes the effective feeling.
+        // literal_meaning({word: w, hearts: h}) returns a value between 0 and 1.
+        var probs = map(function(word) {
+            return literal_meaning({word: word, hearts: effectiveHearts})
+        }, utterances)
+
+        // Normalize to a proper distribution.
+        var total = sum(probs)
+        var normalizedProbs = map(function(p) { return p / total }, probs)
+
+        return categorical({vs: utterances, ps: normalizedProbs})
+    }
+
+    // The speaker model: given hearts and goal, produce an utterance.
+    var speaker_said = Infer({method: 'enumerate', model: function() {
+        var utt = utteranceProb(hearts(), goal())
+        return utt
+    }})
+
+    // CONDITIONS
+    // Victoria actually felt that Jasmine's poem deserved 3 out of 5 hearts.
+    condition(hearts() == 3)
+    // "Your poem was amazing," Victoria said to Jasmine.
+    observe(speaker_said, "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal() == "honest",
+        query2: goal() == "nice",
+        query3: goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

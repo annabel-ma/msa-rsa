@@ -1,0 +1,60 @@
+<START_WEBPPL_MODEL>
+// Helper function for sampling from an unnormalized distribution over discrete values
+var sampleFromDist = function(vs, logWeights) {
+  var maxLogWeight = max(function(v) { return logWeights[v] }, vs);
+  var weights = map(function(v) { return Math.exp(logWeights[v] - maxLogWeight) }, vs);
+  var total = sum(weights);
+  var normalizedWeights = map(function(w) { return w / total }, weights);
+  return categorical({vs: vs, ps: normalizedWeights});
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Heather's actual feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior centered around 3 ("okay") with some spread toward both extremes.
+  var actual_hearts = mem(function() {
+    return categorical({
+      vs: [1, 2, 3, 4, 5],
+      ps: [0.1, 0.2, 0.4, 0.2, 0.1]
+    })
+  })
+
+  // Heather's social disposition: whether she wanted to be nice to Grace or not.
+  var wanted_to_be_nice = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // The set of possible utterances Heather could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // How Heather chooses her utterance given her actual feeling and niceness motivation.
+  // Uses literal_meaning to determine how well each word describes her true feeling.
+  // If she wants to be nice, she shifts her perception upward (softens negative feedback),
+  // making very negative utterances much less likely unless her true feeling is extremely low.
+  var heathers_speech = function(actual_hearts, wanted_to_be_nice) {
+    return Infer({method: 'enumerate', model: function() {
+      var utterance = uniformDraw(utterances)
+      var hearts = literal_meaning({word: utterance, hearts: actual_hearts})
+      var factorValue = wanted_to_be_nice ? Math.pow(hearts, 8) : Math.pow(hearts, 2)
+      factor(factorValue)
+      return utterance
+    }})
+  }
+
+  // CONDITIONS
+  // Heather wanted to be nice.
+  condition(wanted_to_be_nice('heather'))
+  // "Your dance was terrible," Heather said to Grace.
+  observe(heathers_speech(actual_hearts(), wanted_to_be_nice('heather')), 'terrible')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's dance?
+  return {
+    query1: actual_hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

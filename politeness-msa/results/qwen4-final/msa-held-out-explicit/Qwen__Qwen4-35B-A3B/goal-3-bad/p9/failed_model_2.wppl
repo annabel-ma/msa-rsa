@@ -1,0 +1,103 @@
+/* ERROR:
+TypeError: _result8.score is not a function
+    at /tmp/tmp9snwntyu.wppl:111
+
+110|   // "Your recital performance was bad," Jake said to Kevin.
+111|   factor(said().score("bad"))
+     ----------------^
+112|
+*/
+<START_WEBPPL_MODEL>
+// Model: Jake's feedback about Kevin's recital, using the RSA-style pragmatic speaker framework.
+
+// The word options Jake could use to describe the performance.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each word literally describes a given heart level (1-5).
+// literal_meaning({word: w, hearts: h}) returns a value between 0 and 1.
+// We cache it for efficiency since it is called many times.
+var wordMeaning = cache(function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+})
+
+// The probability of choosing a given word, given the true hearts and the goal weights.
+// Each goal contributes a "target" that pulls the speaker toward certain words:
+//   - honest: pull toward the word that best matches the true hearts
+//   - nice: pull toward the most positive word ('amazing')
+//   - mean: pull toward the most negative word ('terrible')
+// The final distribution is a weighted mixture of these three tendencies.
+var saidDistribution = function(hearts, honesty_weight, niceness_weight, meanness_weight) {
+  // Normalize the weights into probabilities over goals.
+  var total_weight = honesty_weight + niceness_weight + meanness_weight
+  var p_honest = honesty_weight / total_weight
+  var p_nice = niceness_weight / total_weight
+  var p_mean = meanness_weight / total_weight
+
+  // Under the honest goal, probability of each word is proportional to its literal meaning.
+  var honest_probs = map(function(w) { return Math.max(wordMeaning(w, hearts), 0.001) }, words)
+
+  // Under the nice goal, probability of each word is proportional to how positive it is.
+  // Positive words get higher scores; we use a shifted version of literal meaning at max hearts.
+  var nice_probs = map(function(w) { return Math.max(wordMeaning(w, 5), 0.001) }, words)
+
+  // Under the mean goal, probability of each word is proportional to how negative it is.
+  var mean_probs = map(function(w) { return Math.max(wordMeaning(w, 1), 0.001) }, words)
+
+  // Mix the three distributions by goal weights.
+  var mixed_probs = mapIndexed(function(i, w) {
+    return p_honest * honest_probs[i] + p_nice * nice_probs[i] + p_mean * mean_probs[i]
+  }, words)
+
+  return categorical({vs: words, ps: mixed_probs})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Jake's actual feeling about the recital, on a scale from 1 to 5 hearts.
+  var hearts = mem(function(who) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Jake's communicative goals: how much he cares about being honest, nice, and mean.
+  // These are drawn independently from a prior that reflects typical variation across people and situations.
+  // Using exponential distributions (rate=1) which have shape parameter built in.
+  var goal_weights = mem(function(who) {
+    var honesty = exponential(1)     // centered around ~1, varies per person/situation
+    var niceness = exponential(1)
+    var meanness = exponential(3)    // most people are not very mean, so skewed low (higher rate = smaller values)
+    return {honesty: honesty, niceness: niceness, meanness: meanness}
+  })
+
+  // The utterance Jake produces, determined by his hearts and goals.
+  var said = function() {
+    var gw = goal_weights('jake')
+    return saidDistribution(hearts('jake'), gw.honesty, gw.niceness, gw.meanness)
+  }
+
+  // CONDITIONS
+  // Jake actually felt that Kevin's recital performance deserved 3 out of 5 hearts.
+  condition(hearts('jake') == 3)
+  // "Your recital performance was bad," Jake said to Kevin.
+  factor(said().score("bad"))
+
+  // QUERIES
+  // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  // We compute the posterior probability that each goal dominates (has the highest weight).
+  var gw = goal_weights('jake')
+  var honesty_dominates = gw.honesty > gw.niceness && gw.honesty > gw.meanness
+  var niceness_dominates = gw.niceness > gw.honesty && gw.niceness > gw.meanness
+  var meanness_dominates = gw.meanness > gw.honesty && gw.meanness > gw.niceness
+
+  return {
+    query1: honesty_dominates,
+    query2: niceness_dominates,
+    query3: meanness_dominates
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "REJS", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

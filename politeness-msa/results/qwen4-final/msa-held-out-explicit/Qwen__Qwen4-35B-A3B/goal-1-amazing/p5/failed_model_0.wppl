@@ -1,0 +1,92 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp5fodmw7b.wppl:99
+
+ 98|   // "Your song was amazing," Steven said to Zack.
+ 99|   observe(speaker_said(dominant_goal, hearts), 'amazing')
+     --^
+100|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map each word to its implied hearts level (1-5)
+var wordHearts = {
+  terrible: 1,
+  bad: 2,
+  okay: 3,
+  good: 4,
+  amazing: 5
+}
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over how many hearts the song deserved (1 to 5)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over which goal dominates Steven's communication
+var dominantGoalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Score for each word given a goal and true hearts level.
+// Higher score = more likely to be chosen under that goal.
+var wordScore = function(word, goal, hearts) {
+  var lm = literal_meaning({word: word, hearts: hearts})
+  if (goal === 'honest') {
+    // Honest speaker picks the word whose literal meaning best matches true feeling
+    return lm
+  } else if (goal === 'nice') {
+    // Nice speaker inflates: prefers words implying higher hearts than truth
+    var inflation = wordHearts[word] - hearts
+    return Math.max(0, 1 + inflation * 0.3)
+  } else {
+    // Mean speaker deflates: prefers words implying lower hearts than truth
+    var deflation = hearts - wordHearts[word]
+    return Math.max(0, 1 + deflation * 0.3)
+  }
+}
+
+// Given a dominant goal and true hearts, compute distribution over what Steven says
+var speaker_said = function(goal, hearts) {
+  var scores = map(function(w) { return wordScore(w, goal, hearts) }, words)
+  var total = sum(scores)
+  var probs = map(function(s) { return s / total }, scores)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Draw Steven's actual feeling about the song
+  var hearts = heartsPrior()
+
+  // Draw Steven's dominant communicative goal
+  var dominant_goal = dominantGoalPrior()
+
+  // CONDITIONS
+  // Steven actually felt that Zack's song deserved 1 out of 5 hearts.
+  condition(hearts === 1)
+  // "Your song was amazing," Steven said to Zack.
+  observe(speaker_said(dominant_goal, hearts), 'amazing')
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: dominant_goal === 'honest',
+    query2: dominant_goal === 'nice',
+    query3: dominant_goal === 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

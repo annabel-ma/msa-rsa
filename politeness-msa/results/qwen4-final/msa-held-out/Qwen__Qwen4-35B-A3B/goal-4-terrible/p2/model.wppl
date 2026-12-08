@@ -1,0 +1,66 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Patrick's true feeling about the poem, on a scale of 1 heart (worst) to 5 hearts (best).
+    var patrick_hearts = mem(function(poem) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Patrick's communicative goal when speaking to Nathan.
+    var patrick_goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // The hearts level Patrick effectively communicates, adjusted by their goal.
+    // Honest: communicates the true feeling unchanged.
+    // Nice: shifts toward more positive (boosted by 1 heart level).
+    // Mean: shifts toward more negative (reduced by 1 heart level).
+    var communicated_hearts = function({hearts, goal}) {
+      var effective_hearts = goal == 'nice' ? hearts + 1 :
+                             goal == 'mean' ? hearts - 1 :
+                                             hearts;
+      return Math.max(1, Math.min(5, effective_hearts))
+    }
+
+    // Given the communicated hearts level, choose which word to say.
+    // Uses literal_meaning to compute how well each word describes the communicated feeling.
+    // Applies a temperature parameter to convert similarity scores into a probability distribution.
+    var what_patrick_said = function({hearts, goal}) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var eff_hearts = communicated_hearts({hearts: hearts, goal: goal})
+      var similarities = map(function(w) { return literal_meaning({word: w, hearts: eff_hearts}) }, words)
+      // Use a temperature-scaled exponential to convert similarities to probabilities.
+      // Higher temperature means more noise in word choice.
+      var temperature = 0.3
+      var exps = map(function(s) { return Math.exp(s / temperature) }, similarities)
+      var total = sum(exps)
+      var probs = map(function(e) { return e / total }, exps)
+      // Return a distribution (not a raw value) so observe can call .score() on it.
+      return Infer({model: function() {
+        return categorical({vs: words, ps: probs})
+      }})
+    }
+
+    // Draw Patrick's goal via mem so it stays consistent within a sample.
+    var goal = patrick_goal()
+
+  // CONDITIONS
+  // Patrick actually felt that Nathan's poem deserved 4 out of 5 hearts.
+  condition(patrick_hearts('poem') == 4)
+  // "Your poem was terrible," Patrick said to Nathan.
+  observe(what_patrick_said({hearts: 4, goal: goal}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

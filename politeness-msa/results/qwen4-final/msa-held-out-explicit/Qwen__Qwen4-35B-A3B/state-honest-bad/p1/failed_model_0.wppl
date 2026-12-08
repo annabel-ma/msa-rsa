@@ -1,0 +1,107 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp00ll2car.wppl:111
+
+110| 
+111|         return categorical({vs: utterances, ps: probs})
+     ---------------^
+112|     })
+*/
+<START_WEBPPL_MODEL>
+// A model of Oliver's communication about Robert's cake, using a pragmatic speaker framework.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Prior over hearts felt: uniform over 1-5 (no strong prior about homemade cakes)
+    var prior_hearts = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Goal weights: each person has varying degrees of honesty, niceness, and meanness
+    // These are drawn independently from Beta-like distributions on [0, 1]
+    var goal_weights = mem(function({person}) {
+        var honesty = beta(2, 2)   // centered around 0.5
+        var niceness = beta(2, 2)  // centered around 0.5
+        var meanness = beta(2, 2)  // centered around 0.5
+        return {honesty: honesty, niceness: niceness, meanness: meanness}
+    })
+
+    // Oliver's true feeling about the cake (in hearts, 1=worst to 5=best)
+    var hearts_felt = mem(function({person, baker}) {
+        return prior_hearts()
+    })
+
+    // The set of possible utterances
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Map utterances to heart levels they best describe
+    var utterance_to_hearts = {
+        "terrible": 1,
+        "bad": 2,
+        "okay": 3,
+        "good": 4,
+        "amazing": 5
+    }
+
+    // What Oliver says to Robert, given his true feeling and goal weights.
+    // The probability of saying each word is determined by how well it matches
+    // his true feeling (honesty), shifted up by niceness, or shifted down by meanness.
+    var what_said = mem(function({person, baker}) {
+        var hearts = hearts_felt({person: person, baker: baker})
+        var goals = goal_weights({person: person})
+
+        // For each candidate utterance, compute its score based on goals
+        var scores = map(function(utt) {
+            var utt_hearts = utterance_to_hearts[utt]
+            var literal_match = literal_meaning({word: utt, hearts: hearts})
+
+            // Niceness shifts perception upward: a nice person perceives the cake as better than it was
+            // Meanness shifts perception downward: a mean person perceives the cake as worse
+            var nice_shifted_hearts = Math.min(5, hearts + goals.niceness * 2)
+            var mean_shifted_hearts = Math.max(1, hearts - goals.meanness * 2)
+
+            // Blend between honest perception, nice perception, and mean perception
+            var total_weight = goals.honesty + goals.niceness + goals.meanness
+            var blended_hearts = (goals.honesty * hearts + 
+                                  goals.niceness * nice_shifted_hearts + 
+                                  goals.meanness * mean_shifted_hearts) / total_weight
+
+            var blended_match = literal_meaning({word: utt, hearts: blended_hearts})
+
+            // Weight the blend toward honesty when honesty is high
+            // Use a softmax-style scoring
+            return goals.honesty * literal_match + (1 - goals.honesty) * blended_match
+        }, utterances)
+
+        // Normalize scores to probabilities
+        var total = sum(scores) + 0.001
+        var probs = map(function(s) { return s / total }, scores)
+
+        return categorical({vs: utterances, ps: probs})
+    })
+
+    // CONDITIONS
+    // Oliver wanted to be honest.
+    condition(goal_weights({person: 'oliver'}).honesty > 0.5)
+    // "Your cake was bad," Oliver said to Robert.
+    observe(what_said({person: 'oliver', baker: 'robert'}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Oliver actually felt about Robert's cake?
+    return {
+        query1: hearts_felt({person: 'oliver', baker: 'robert'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

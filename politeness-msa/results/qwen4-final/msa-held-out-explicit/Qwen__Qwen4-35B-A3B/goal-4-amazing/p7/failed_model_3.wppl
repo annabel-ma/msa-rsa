@@ -1,0 +1,91 @@
+/* ERROR:
+Error: Parameter "a" missing from Exponential distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmprmqzkykk.wppl:52
+
+51|     var goalWeights = mem(function() {
+52|         var g1 = exponential({rate: 1})
+    -----------------^
+53|         var g2 = exponential({rate: 1})
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on Potts, Sang & Franke (2025) RSA model of politeness, https://www.problang.org/
+
+var model = function() {
+    // How many hearts (1-5) Mika's painting deserved according to Hailey.
+    var hearts = mem(function() { return 4 })
+
+    // Hailey's communicative goal weights: honesty, niceness, and meanness.
+    // These vary from person to person and situation to situation.
+    // We use three independent Exponential(1) draws normalized to sum to 1,
+    // which is equivalent to a Dirichlet(1,1,1) — uniform over the simplex.
+    var goalWeights = mem(function() {
+        var g1 = exponential({rate: 1})
+        var g2 = exponential({rate: 1})
+        var g3 = exponential({rate: 1})
+        var total = g1 + g2 + g3
+        return [g1 / total, g2 / total, g3 / total]
+    })
+
+    // Which goal dominates (has the highest weight): "honest", "nice", or "mean".
+    var goal = mem(function() {
+        var w = goalWeights()
+        var labels = ["honest", "nice", "mean"]
+        return labels[argMax(function(i) { return w[i] }, [0, 1, 2])]
+    })
+
+    // How well each word matches a given hearts rating (0 to 1 scale).
+    var literalMatch = function(word, h) {
+        return literal_meaning({word: word, hearts: h})
+    }
+
+    // Probability distribution over utterances given hearts and goal weights.
+    // Honest goal uses the literal match; nice goal shifts perception upward (+1 heart);
+    // mean goal shifts perception downward (-1 heart). Weights modulate each component.
+    var utteranceDistribution = function(h) {
+        var words = ["terrible", "bad", "okay", "good", "amazing"]
+        var w = goalWeights()
+        var probs = map(function(word) {
+            var honestScore = literalMatch(word, h)
+            var niceScore = literalMatch(word, Math.min(5, h + 1))
+            var meanScore = literalMatch(word, Math.max(1, h - 1))
+            return (w[0] * honestScore + w[1] * niceScore + w[2] * meanScore) + 0.01
+        }, words)
+        var probSum = sum(probs)
+        return categorical({vs: words, ps: map(function(p) { return p / probSum }, probs)})
+    }
+
+    // Pragmatic speaker: Hailey chooses an utterance based on her feeling and goals.
+    var speaker = function(args) {
+        return Infer({method: 'enumerate', model: function() {
+            return utteranceDistribution(args.hearts)
+        }})
+    }
+
+    // CONDITIONS
+    // Hailey actually felt that Mika's painting deserved 4 out of 5 hearts.
+    condition(mem(function() { return 4 })() == 4)
+    // "Your painting was amazing," Hailey said to Mika.
+    observe(speaker({hearts: 4}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal() == "honest",
+        query2: goal() == "nice",
+        query3: goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "REJS", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,107 @@
+# score: 8.0
+<START_SCRATCHPAD>
+In this scenario, Colin baked a cake and asked Greg, who had tasted it, how it tasted. The key elements are Greg's true feeling about the cake, Greg's goal when responding (honest, nice, or mean), and the word Greg chose to describe the cake.
+
+Greg's true feeling is measured on a 1-to-5 heart scale. In this case, Greg felt the cake deserved 5 hearts (the best). Greg's goal determines how he translates his true feeling into a word. If Greg's goal is to be honest, he reports his true feeling accurately using the word that best matches his heart rating. If Greg's goal is to be nice, he inflates his assessment to spare Colin's feelings, choosing a more positive word than his true feeling warrants. If Greg's goal is to be mean, he deflates his assessment to hurt Colin's feelings, choosing a more negative word than his true feeling warrants.
+
+The mapping from hearts to words uses the literal_meaning function, which returns how well each word (terrible, bad, okay, good, amazing) describes a feeling of a given intensity. A speaker selects a word by weighing how well each candidate word matches their desired sentiment level against a prior over words, with some randomness in selection.
+
+For an honest speaker, the desired sentiment equals their true feeling. For a nice speaker, the desired sentiment is inflated above their true feeling. For a mean speaker, the desired sentiment is deflated below their true feeling. The degree of inflation or deflation reflects how strongly the speaker wants to deviate from honesty.
+
+A listener (Colin) hears the word and reasons backward: given what Greg said, what was Greg's likely goal? The listener considers all possible goals and true feelings, and computes the probability of each goal by marginalizing over true feelings weighted by their prior likelihood and the probability that the speaker would have said what they did under each goal.
+
+Since we condition on Greg actually having 5 hearts, the listener knows the true feeling but not the goal. The listener infers the goal by considering which goal would most plausibly lead someone with 5 hearts to say "okay." Saying "okay" about a 5-heart cake is inconsistent with being honest (since "amazing" would be the natural word for 5 hearts), somewhat consistent with being nice only if the nice speaker somehow under-reports (unlikely since nice means inflating), and very consistent with being mean (since a mean person would deflate a great cake to a mediocre description).
+
+The model structure:
+1. Greg's true hearts (conditioned to 5)
+2. Greg's goal drawn from a prior over {honest, nice, mean}
+3. Given the goal and true hearts, compute the desired sentiment level
+4. Given the desired sentiment, sample a word using literal_meaning scores plus noise
+5. Observe that Greg said "okay"
+6. Infer the goal
+
+- greg_hearts
+- greg_goal
+  - depends on: goalPrior
+- desired_sentiment
+  - depends on: greg_goal, greg_hearts
+- greg_said_to_colin
+  - depends on: desired_sentiment, literalMeaningScores
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- greg_hearts
+- goalPrior
+- greg_goal
+  - depends on: goalPrior
+- desired_sentiment
+  - depends on: greg_goal, greg_hearts
+- literalMeaningScores
+  - depends on: desired_sentiment
+- greg_said_to_colin
+  - depends on: literalMeaningScores
+</START_CONCEPT_TRACE>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartValues = [1, 2, 3, 4, 5];
+
+// Prior over goals
+var goalPrior = function() {
+  return categorical([0.5, 0.3, 0.2], ['honest', 'nice', 'mean']);
+};
+
+// Greg's goal
+var greg_goal = mem(function() {
+  return goalPrior();
+});
+
+// Desired sentiment given goal and true hearts
+// honest: report true feeling
+// nice: inflate by ~1.5 hearts toward better
+// mean: deflate by ~1.5 hearts toward worse
+var desired_sentiment = function(goal, hearts) {
+  if (goal === 'honest') {
+    return hearts;
+  } else if (goal === 'nice') {
+    return Math.min(5, hearts + 1.5);
+  } else { // mean
+    return Math.max(1, hearts - 1.5);
+  }
+};
+
+// Probability of saying each word given desired sentiment
+var wordDistribution = function(desired) {
+  var scores = map(function(w) {
+    return literal_meaning({word: w, hearts: desired});
+  }, words);
+  // Convert to probabilities via softmax-like normalization
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  return categorical(probs, words);
+};
+
+// What Greg said
+var greg_said_to_colin = function() {
+  var goal = greg_goal();
+  var hearts = greg_hearts();
+  var desired = desired_sentiment(goal, hearts);
+  return wordDistribution(desired);
+};
+
+var model = function() {
+  // Condition: Greg actually felt 5 hearts
+  condition(greg_hearts() == 5);
+  
+  // Observation: Greg said "okay"
+  observe(greg_said_to_colin(), 'okay');
+  
+  return {
+    greg_goal: greg_goal()
+  };
+};
+
+// Query 1: How likely is Greg's goal to be honest?
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

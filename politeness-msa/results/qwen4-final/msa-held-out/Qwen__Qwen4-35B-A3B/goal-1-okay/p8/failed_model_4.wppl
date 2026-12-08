@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmptmci945e.wppl:91
+
+90|     // "Your song was okay," Ann said to Diana.
+91|     observe(ann_said(), 'okay')
+    ----^
+92|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Ann's true feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var ann_hearts = mem(function({person}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The set of words Ann could use to describe the song.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute the probability of each word given an effective hearts value.
+    var wordProbsForHearts = cache(function(effective_hearts) {
+      var raw_probs = map(function(word) {
+        return literal_meaning({word: word, hearts: effective_hearts})
+      }, words)
+      var total = sum(raw_probs)
+      return map(function(p) { return p / total }, raw_probs)
+    })
+
+    // Ann's goal before speaking: honest (say what she truly thinks), nice (be kinder than she feels), or mean (be harsher than she feels).
+    var ann_goal = mem(function({person}) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Given her goal and her true hearts, Ann chooses a word.
+    // An honest speaker picks the word whose literal meaning best matches her true hearts level.
+    // A nice speaker shifts upward, preferring words that describe the feeling more positively.
+    // A mean speaker shifts downward, preferring words that describe the feeling more negatively.
+    var ann_said = function() {
+      var hearts = ann_hearts({person: 'ann'})
+      var goal = ann_goal({person: 'ann'})
+
+      // For each candidate word, compute how well it describes the feeling under Ann's goal.
+      // Honest: use literal meaning directly.
+      // Nice: shift hearts upward (toward 5) so that more positive words score higher.
+      // Mean: shift hearts downward (toward 1) so that more negative words score higher.
+      var effective_hearts = goal == "nice" ? Math.min(hearts + 2, 5) :
+                             goal == "mean" ? Math.max(hearts - 2, 1) :
+                                             hearts
+
+      var probs = wordProbsForHearts(effective_hearts)
+
+      return categorical({vs: words, ps: probs})
+    }
+
+    // CONDITIONS
+    // Ann actually felt that Diana's song deserved 1 out of 5 hearts.
+    condition(ann_hearts({person: 'ann'}) == 1)
+    // "Your song was okay," Ann said to Diana.
+    observe(ann_said(), 'okay')
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: ann_goal({person: 'ann'}) == "honest",
+      query2: ann_goal({person: 'ann'}) == "nice",
+      query3: ann_goal({person: 'ann'}) == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

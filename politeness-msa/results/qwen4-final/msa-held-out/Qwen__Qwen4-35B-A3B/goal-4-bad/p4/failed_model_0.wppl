@@ -1,0 +1,85 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 47: Did you mean var weights = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var speech = function(hearts, goal) {
+  return Infer({method: 'enumerate', model: function() {
+    var options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var weights;
+    if (goal === 'honest') {
+      // Honest speaker picks the word that best matches the true feeling
+      weights = map(function(h) { return literal_meaning({word: h, hearts: hearts}); }, options);
+    } else if (goal === 'nice') {
+      // Nice speaker tends to pick more positive words
+      var base = [0.05, 0.15, 0.25, 0.3, 0.25];
+      var shift = (hearts - 3) * 0.05;
+      weights = map(function(b, i) {
+        var positivity = i / 4;
+        return Math.max(0.01, b + shift * positivity);
+      }, base);
+    } else if (goal === 'mean') {
+      // Mean speaker tends to pick more negative words
+      var base2 = [0.25, 0.3, 0.25, 0.15, 0.05];
+      var shift2 = (hearts - 3) * 0.05;
+      weights = map(function(b, i) {
+        var negativity = (4 - i) / 4;
+        return Math.max(0.01, b + shift2 * negativity);
+      }, base2);
+    }
+    var total = sum(weights);
+    var normalized = map(function(w) { return w / total; }, weights);
+    var chosen = categorical(normalized, options);
+    factor(1/3);
+    return chosen;
+  }});
+};
+
+var model = function() {
+  // Fiona's actual feeling about the review, on a scale of 1 heart (worst) to 5 hearts (best)
+  var fiona_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Fiona's communicative goal when speaking to Yvonne
+  var fiona_goal = mem(function() {
+    return categorical(['honest', 'nice', 'mean']);
+  });
+
+  // CONDITIONS
+  // Fiona actually felt that Yvonne's review deserved 4 out of 5 hearts.
+  condition(fiona_hearts() === 4);
+
+  // "Your review was bad," Fiona said to Yvonne.
+  observe(speech(fiona_hearts(), fiona_goal()), "bad");
+
+  // QUERIES
+  // Query 1: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: fiona_goal() === 'honest',
+    query2: fiona_goal() === 'nice',
+    query3: fiona_goal() === 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

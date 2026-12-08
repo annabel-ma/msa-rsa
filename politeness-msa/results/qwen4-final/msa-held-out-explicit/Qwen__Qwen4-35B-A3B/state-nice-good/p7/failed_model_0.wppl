@@ -1,0 +1,114 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpsqo23n4u.wppl:125
+
+124|     // "Your poem was good," Heather said to Grace.
+125|     observe(what_heather_said({person: 'heather', addressee: 'grace'}), "good")
+     ----^
+126|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The five possible utterances, ordered from most negative to most positive.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Heather's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Absent any information, all levels are equally likely.
+    var true_feeling = mem(function({person}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goal weights: how much each person cares about being honest, nice, and mean.
+    // These vary from person to person and situation to situation.
+    // Each weight is drawn independently from a uniform distribution over [0, 1].
+    var goal_weights = mem(function({person}) {
+      return {
+        honesty: gaussian(0.5, 0.25),
+        niceness: gaussian(0.5, 0.25),
+        meanness: gaussian(0.5, 0.25)
+      }
+    })
+
+    // Whether a person wanted to be nice: their niceness weight is high relative to other goals.
+    var wanted_to_be_nice = function({person}) {
+      var weights = goal_weights({person: person})
+      return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+    }
+
+    // How well an utterance serves the honesty goal: it matches the speaker's true feeling.
+    // literal_meaning returns a score between 0 and 1 for how well a word describes a given feeling level.
+    var honesty_score = function({utterance, feeling}) {
+      return literal_meaning({word: utterance, hearts: feeling})
+    }
+
+    // How well an utterance serves the niceness goal: it makes the addressee feel good,
+    // i.e., it is more positive than the true feeling warrants.
+    // We measure this as how well the word describes a feeling one level above the true feeling.
+    var niceness_score = function({utterance, feeling}) {
+      var inflated_feeling = Math.min(feeling + 1, 5)
+      return literal_meaning({word: utterance, hearts: inflated_feeling})
+    }
+
+    // How well an utterance serves the meanness goal: it makes the addressee feel bad,
+    // i.e., it is more negative than the true feeling warrants.
+    // We measure this as how well the word describes a feeling one level below the true feeling.
+    var meanness_score = function({utterance, feeling}) {
+      var deflated_feeling = Math.max(feeling - 1, 1)
+      return literal_meaning({word: utterance, hearts: deflated_feeling})
+    }
+
+    // What a person said to the addressee about their work.
+    // Given the true feeling and goal weights, compute a utility for each utterance
+    // as a weighted combination of the three goal scores, then sample via softmax.
+    var what_heather_said = cache(function({person, addressee}) {
+      var feeling = true_feeling({person: person})
+      var weights = goal_weights({person: person})
+
+      // Compute utilities for each possible utterance.
+      var utilities = map(function(u) {
+        return weights.honesty * honesty_score({utterance: u, feeling: feeling}) +
+               weights.niceness * niceness_score({utterance: u, feeling: feeling}) +
+               weights.meanness * meanness_score({utterance: u, feeling: feeling})
+      }, utterances)
+
+      // Convert utilities to probabilities via softmax with temperature parameter.
+      var temperature = 0.3
+      var max_utility = max(function(x){return x}, utilities)
+      var exp_utilities = map(function(u) { return Math.exp((u - max_utility) / temperature) }, utilities)
+      var sum_exp = sum(exp_utilities)
+      var probs = map(function(e) { return e / sum_exp }, exp_utilities)
+
+      return categorical({vs: utterances, ps: probs})
+    })
+
+    // Query: Heather's actual feeling about Grace's poem, in hearts (1 to 5).
+    var heather_felt_about_poem = function({person}) {
+      return true_feeling({person: person})
+    }
+
+    // CONDITIONS
+    // Heather wanted to be nice.
+    condition(wanted_to_be_nice({person: 'heather'}))
+    // "Your poem was good," Heather said to Grace.
+    observe(what_heather_said({person: 'heather', addressee: 'grace'}), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's poem?
+    return {
+      query1: heather_felt_about_poem({person: 'heather'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

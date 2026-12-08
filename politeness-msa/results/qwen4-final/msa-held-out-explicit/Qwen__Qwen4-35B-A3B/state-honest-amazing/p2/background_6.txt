@@ -1,0 +1,93 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Henry baked cookies and asked George, who had just tasted one, how it tasted. George's actual feeling about the cookie is drawn on a scale from 1 heart (worst) to 5 hearts (best), representing how good George thought the cookie deserved to be rated. This is an independent prior — we have no information about George's true feelings before hearing what he said.
+
+George has three communicative goals that vary in strength: honesty (wanting to accurately convey how good the cookie really was), niceness (wanting Henry to feel good), and meanness (wanting Henry to feel bad). These goal strengths are drawn per person and situation. In this scenario, we condition on George wanting to be honest, meaning his honesty goal dominates.
+
+George chooses a word from {terrible, bad, okay, good, amazing} to describe the cookie. His choice depends on both his actual feeling (the hearts value) and his goals. The probability of choosing each word is determined by how well that word matches George's true feeling (via literal_meaning), weighted by his goal strengths. If George is highly honest, he picks the word whose literal meaning best matches his actual hearts rating. If he is nice, he shifts toward more positive words. If he is mean, he shifts toward negative words.
+
+We observe that George said "amazing." Given that George wanted to be honest, hearing "amazing" strongly suggests his actual feeling was high — likely 4 or 5 hearts — because an honest speaker would choose the word that best matches their true evaluation. However, there remains some uncertainty since even honest speakers may not always pick the single best-matching word, and other factors (like slight niceness bias) could influence the choice.
+
+The causal chain is: George's true feeling → influences word choice (modulated by goals) → George says "amazing" → we infer backward about George's true feeling.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- george_feeling_prior (prior distribution over 1-5 hearts for George's actual feeling)
+- goal_strengths (honesty, niceness, meanness drawn per person/situation)
+- word_choice_distribution (depends on: george_feeling_prior, goal_strengths)
+- george_said_to_henry (depends on: word_choice_distribution)
+- wanted_to_be_honest (condition function)
+- george_feeling (depends on: george_feeling_prior, word_choice_distribution via observation)
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper: get the prior over George's feeling (1-5 hearts)
+var george_feeling_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Helper: draw goal strengths for a person (honesty, niceness, meanness)
+var goal_strengths = function() {
+  var h = flip(0.7); // George wanted to be honest (high prior)
+  var n = flip(0.5);
+  var m = flip(0.1);
+  return {honesty: h ? 1 : 0, niceness: n ? 1 : 0, meanness: m ? 1 : 0};
+};
+
+// Helper: compute the distribution over words given feeling and goals
+var word_choice_distribution = function(feeling, goals) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var hearts_options = [1, 2, 3, 4, 5];
+  
+  // Compute how well each word matches the feeling
+  var match_scores = map(function(w) {
+    return literal_meaning({word: w, hearts: feeling});
+  }, words);
+  
+  // Compute scores for each word based on goals
+  // For honesty: prefer words with high match to true feeling
+  // For niceness: prefer positive words (good, amazing)
+  // For meanness: prefer negative words (terrible, bad)
+  var log_probs = mapIndexed(function(i, w) {
+    var honesty_score = goals.honesty * match_scores[i];
+    var positivity = (i + 1) / 5; // 0.2 for terrible, 1.0 for amazing
+    var niceness_score = goals.niceness * positivity;
+    var meanness_score = goals.meanness * (1 - positivity);
+    return honesty_score + niceness_score + meanness_score + 0.01; // small floor
+  }, words);
+  
+  // Normalize to get probabilities
+  var total = sum(log_probs);
+  var probs = map(function(lp) { return lp / total; }, log_probs);
+  
+  return categorical(probs, words);
+};
+
+// Model
+var model = function() {
+  // George's actual feeling about the cookie
+  var feeling = mem(george_feeling_prior());
+  
+  // George's goals
+  var goals = mem(goal_strengths());
+  
+  // Condition: George wanted to be honest
+  condition(goals.honesty == true);
+  
+  // George's word choice distribution
+  var dist = word_choice_distribution(feeling, goals);
+  
+  // Observe: George said "amazing"
+  observe(dist, 'amazing');
+  
+  return {
+    george_feeling: feeling
+  };
+};
+
+var samples = Infer({method: 'enumerate', model: model});
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt?
+samples
+```
+<END_SCRATCHPAD>

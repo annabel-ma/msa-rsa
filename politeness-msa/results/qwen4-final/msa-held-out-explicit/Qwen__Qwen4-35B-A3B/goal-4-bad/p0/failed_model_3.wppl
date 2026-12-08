@@ -1,0 +1,134 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpletgb4qc.wppl:141
+
+140|   // "Your presentation was bad," Kelly said to Justine.
+141|   observe(kelly_said(), "bad")
+     --^
+142|
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of words Kelly could use, ordered from worst to best.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The hearts each word typically describes (1-5 scale).
+// Uses literal_meaning which maps a word to how well it describes a feeling at a given heart level.
+// We compute the "center" heart value for each word by finding where literal_meaning peaks.
+var wordCenterHearts = function(word) {
+  // For each word, find the heart level (1-5) that maximizes literal_meaning
+  var heartLevels = [1, 2, 3, 4, 5]
+  return argMax(function(h) { return literal_meaning({word: word, hearts: h}) }, heartLevels)
+}
+
+// Precompute the center heart values for each word
+var terrible_center = wordCenterHearts('terrible')   // should be ~1
+var bad_center = wordCenterHearts('bad')             // should be ~2
+var okay_center = wordCenterHearts('okay')           // should be ~3
+var good_center = wordCenterHearts('good')           // should be ~4
+var amazing_center = wordCenterHearts('amazing')     // should be ~5
+
+// Given Kelly's actual feeling (hearts), her goal intensities, and the word she chose,
+// we model the probability of choosing each word via factor().
+//
+// The idea: each goal "pushes" toward certain words.
+// - Honesty pushes toward the word matching the true feeling.
+// - Niceness pushes toward words that are more positive than the true feeling.
+// - Meanness pushes toward words that are more negative than the true feeling.
+//
+// We compute a score for each word under each goal, then combine them weighted by intensities.
+var kellyWordChoice = function(hearts, goals) {
+  return Infer({method: 'enumerate', model: function() {
+    var honest_intensity = goals.honest
+    var nice_intensity = goals.nice
+    var mean_intensity = goals.mean
+
+    // For each candidate word, compute the combined log-probability
+    map(function(word) {
+      var word_heart = wordCenterHearts(word)
+
+      // Honesty component: how well does this word match the true feeling?
+      // Use literal_meaning to get the match quality, raised to the honesty power.
+      var honesty_score = Math.pow(literal_meaning({word: word, hearts: hearts}), honest_intensity + 1)
+
+      // Niceness component: how positive is this word relative to the true feeling?
+      // Words that are more positive than the feeling get boosted.
+      var niceness_shift = Math.max(0, word_heart - hearts) / 4  // normalized 0-1ish
+      var niceness_score = Math.exp(niceness_shift * nice_intensity)
+
+      // Meanness component: how negative is this word relative to the true feeling?
+      // Words that are more negative than the feeling get boosted.
+      var meanness_shift = Math.max(0, hearts - word_heart) / 4  // normalized 0-1ish
+      var meanness_score = Math.exp(meanness_shift * mean_intensity)
+
+      // Combined score: product of all three components
+      var combinedScore = honesty_score * niceness_score * meanness_score
+      factor(Math.log(combinedScore))
+
+      return word
+    }, words)
+  }})
+}
+
+var model = function() {
+  // Kelly's actual feeling about the presentation (1-5 hearts scale)
+  var kelly_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Kelly's goal intensities (how much each goal matters). Each is drawn independently.
+  // Higher intensity means that goal has more influence on word choice.
+  // We model these as gamma-distributed positive values (mean ~4, varies).
+  // Gamma with shape=2, scale=2 gives mean=4, variance=8
+  var goals = mem(function() {
+    var honest_intensity = gamma({shape: 2, scale: 2})  // mean ~4, varies
+    var nice_intensity = gamma({shape: 2, scale: 2})    // mean ~4, varies
+    var mean_intensity = gamma({shape: 2, scale: 2})    // mean ~4, varies
+    return {honest: honest_intensity, nice: nice_intensity, mean: mean_intensity}
+  })
+
+  // Determine which word Kelly said based on her feeling and goals
+  var kelly_said = mem(function() {
+    return kellyWordChoice(kelly_hearts(), goals())
+  })
+
+  // Determine the dominant goal by comparing intensities
+  var dominant_goal = mem(function() {
+    var g = goals()
+    var goal_options = ['honest', 'nice', 'mean']
+    var goal_values = [g.honest, g.nice, g.mean]
+    var max_val = Math.max(g.honest, g.nice, g.mean)
+    // Probability proportional to intensity relative to max
+    var probs = map(function(v) { return Math.exp(v - max_val) }, goal_values)
+    var total = sum(probs)
+    var norm_probs = map(function(p) { return p / total }, probs)
+    return categorical({vs: goal_options, ps: norm_probs})
+  })
+
+  // CONDITIONS
+  // Kelly actually felt that Justine's presentation deserved 4 out of 5 hearts.
+  condition(kelly_hearts() == 4)
+  // "Your presentation was bad," Kelly said to Justine.
+  observe(kelly_said(), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: dominant_goal() == 'honest',
+    query2: dominant_goal() == 'nice',
+    query3: dominant_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,102 @@
+/* ERROR:
+ReferenceError: indexOf is not defined
+    at header.wppl:101
+
+100|     } else {
+101|       var val = apply(f, arguments);
+     ----------------^
+102|       globalStore[stringedArgs] = val;
+
+    at /tmp/tmpf5yt81tg.wppl:113
+
+112|     // "Your monologue was good," Sarah said to Lucy.
+113|     observe(said({speaker: 'sarah', listener: 'lucy'}), "good")
+     ------------^
+114|
+*/
+<START_WEBPPL_MODEL>
+// Model: Sarah's utterance about Lucy's monologue, using a pragmatic speaker model
+// where communicative goals (honesty, niceness, meanness) shape word choice.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The available words and their heart-level interpretations.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Sarah's actual feeling about the monologue on a scale of 1 to 5 hearts.
+    // Uniform prior since we have no information about the monologue quality.
+    var felt_hearts = mem(function({speaker}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goals: each person has different weights for honesty, niceness, and meanness.
+    // These are drawn from distributions that allow any value in [0, 1].
+    var honesty_goal = mem(function({speaker}) {
+      return uniform(0, 1)
+    })
+
+    var niceness_goal = mem(function({speaker}) {
+      return uniform(0, 1)
+    })
+
+    var meaness_goal = mem(function({speaker}) {
+      return uniform(0, 1)
+    })
+
+    // Compute the target sentiment as a weighted blend of honest, nice, and mean targets.
+    // Honest target = actual feeling.
+    // Nice target = shifted toward 5 (best).
+    // Mean target = shifted toward 1 (worst).
+    var target_sentiment = function({speaker}) {
+      var feeling = felt_hearts({speaker: speaker})
+      var h = honesty_goal({speaker: speaker})
+      var n = niceness_goal({speaker: speaker})
+      var m = meaness_goal({speaker: speaker})
+
+      var total_weight = h + n + m
+      // Normalize weights so they sum to 1; if all goals are near zero, default to honest
+      var w_h = total_weight > 0 ? h / total_weight : 1
+      var w_n = total_weight > 0 ? n / total_weight : 0
+      var w_m = total_weight > 0 ? m / total_weight : 0
+
+      var honest_target = feeling
+      var nice_target = 5   // Make the listener feel great
+      var mean_target = 1   // Make the listener feel bad
+
+      return w_h * honest_target + w_n * nice_target + w_m * mean_target
+    }
+
+    // Speaker chooses a word based on how well it matches the target sentiment.
+    // Uses literal_meaning to get compatibility scores between words and the target.
+    // Uses factor-based selection to avoid issues with categorical parameter constraints.
+    var said = mem(function({speaker, listener}) {
+      var target = target_sentiment({speaker: speaker})
+      // Get the weight of saying each word based on how well it matches the target.
+      var weights = map(function(word) {
+        return Math.max(literal_meaning({word: word, hearts: target}), 0.01)
+      }, words)
+      // Use factor-based selection: draw uniformly then score by weight.
+      var chosen_word = uniformDraw(words)
+      var chosen_index = indexOf(chosen_word, words)
+      factor(weights[chosen_index])
+      return chosen_word
+    })
+
+    // CONDITIONS
+    // Sarah wanted to be honest.
+    condition(honesty_goal({speaker: 'sarah'}) > 0.7)
+    // "Your monologue was good," Sarah said to Lucy.
+    observe(said({speaker: 'sarah', listener: 'lucy'}), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's monologue?
+    return {
+      query1: felt_hearts({speaker: 'sarah'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

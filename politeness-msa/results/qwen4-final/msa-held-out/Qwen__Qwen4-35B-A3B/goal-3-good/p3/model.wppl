@@ -1,0 +1,75 @@
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA framework applied to politeness/honesty in communication
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  
+  // Prior over Ann's communicative goal when responding to Diana's question.
+  var goalPrior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+  }
+
+  // Ann's true feeling about the cookie, on a scale of 1 (worst) to 5 (best) hearts.
+  var hearts = mem(function(who) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The five possible utterances and their "heart" values for literal_meaning lookup.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // How well each word describes a given heart level, using the provided helper.
+  // Returns a value between 0 and 1.
+  var wordFit = cache(function(word, h) {
+    return literal_meaning({word: word, hearts: h})
+  })
+
+  // Given a goal and true hearts, compute a distribution over what Ann would say.
+  // - Honest: picks the word that best matches her true feeling (highest fit), with some noise.
+  // - Nice: shifts toward more positive language (upgrades by ~1 heart level).
+  // - Mean: shifts toward more negative language (downgrades by ~1 heart level).
+  var ann_said = function() {
+    var goal = goalPrior()
+    var h = hearts('ann')
+
+    // Determine the "effective hearts" that drives word choice based on goal.
+    // Honest uses true hearts; nice upgrades (+1); mean downgrades (-1).
+    var effective_hearts = goal === 'nice' ? Math.min(h + 1, 5) :
+                           goal === 'mean' ? Math.max(h - 1, 1) :
+                                             h
+
+    // For each candidate word, compute how well it fits the effective hearts.
+    // Use these as log-weights with some temperature to allow occasional mismatches.
+    var alpha = 3 // speaker optimality / rationality parameter
+
+    return Infer({method: 'enumerate', model: function() {
+      var said = uniformDraw(words)
+      var fit = wordFit(said, effective_hearts)
+      factor(alpha * fit)
+      return said
+    }})
+  }
+
+  // CONDITIONS
+  // Ann actually felt that Diana's cookie deserved 3 out of 5 hearts.
+  condition(hearts('ann') == 3)
+  // "Your cookie was good," Ann said to Diana.
+  observe(ann_said(), "good")
+
+  // QUERIES
+  // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = goalPrior()
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

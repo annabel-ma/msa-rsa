@@ -1,0 +1,102 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    
+    // Available utterances on a scale from terrible to amazing
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word describes a feeling of a given hearts rating (0-1 scale)
+    // Measured by showing people how many hearts someone felt something deserved
+    // and asking whether they thought it was terrible, bad, okay, good, or amazing.
+    var utterance_meaning = cache(function(hearts) {
+        return map(function(u) {
+            return literal_meaning({word: u, hearts: hearts})
+        }, utterances)
+    })
+
+    // Goal strengths for honesty, niceness, and meanness.
+    // These vary from person to person and situation to situation.
+    // Each is drawn independently from a uniform distribution over [0, 1].
+    var honesty_goal_strength = mem(function() {
+        return uniformDraw([0, 1])
+    })
+    var niceness_goal_strength = mem(function() {
+        return uniformDraw([0, 1])
+    })
+    var meanness_goal_strength = mem(function() {
+        return uniformDraw([0, 1])
+    })
+
+    // Given Kelly's hearts rating and her goal strengths, compute the log-probability
+    // of each utterance. Honesty favors words matching the true feeling;
+    // niceness favors words making the listener feel better than the truth;
+    // meanness favors words making the listener feel worse than the truth.
+    var kelly_said_distribution = function(hearts) {
+        return Infer({method: 'enumerate', model: function() {
+            var meanings = utterance_meaning(hearts)
+            var honesty = honesty_goal_strength()
+            var niceness = niceness_goal_strength()
+            var meanness = meanness_goal_strength()
+
+            var chosen_utterance = uniformDraw(utterances)
+            // Use mapIndexed to get both index and value, avoiding indexOf
+            var idx_and_m = argMax(function(x) { return x[0] }, 
+                mapIndexed(function(i, m) { return [i, m] }, meanings))
+            var idx = idx_and_m[0]
+            var m = idx_and_m[1]
+
+            // Ensure m is a valid number
+            var safe_m = (_.isNumber(m) && _.isFinite(m)) ? m : 0.2
+
+            // Hearts as a fraction of the 1-5 scale (maps 1->0, 5->1)
+            var hearts_fraction = (hearts - 1) / 4
+
+            // Honesty: word matches the true feeling (higher meaning = more honest match)
+            var honest_score = Math.pow(safe_m + 0.01, 3)
+
+            // Niceness: word makes listener feel better than the truth
+            // "better than truth" means the word implies higher quality than actual
+            var nice_score = Math.pow(Math.max(0, safe_m - hearts_fraction) + 0.01, 3)
+
+            // Meanness: word makes listener feel worse than the truth
+            // "worse than truth" means the word implies lower quality than actual
+            var mean_score = Math.pow(Math.max(0, (1 - hearts_fraction) - safe_m) + 0.01, 3)
+
+            // Weighted combination with small uniform baseline
+            var raw_p = 0.01 + honesty * honest_score + niceness * nice_score + meanness * mean_score
+
+            // Guard against NaN or non-positive values
+            var safe_p = (_.isFinite(raw_p) && raw_p > 0) ? raw_p : 0.01
+
+            factor(Math.log(safe_p))
+            return chosen_utterance
+        }})
+    }
+
+    // Draw Kelly's actual feeling (1-5 hearts)
+    var kelly_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // CONDITIONS
+    // Kelly actually felt that Justine's solo deserved 1 out of 5 hearts.
+    condition(kelly_hearts() == 1)
+
+    // "Your solo was terrible," Kelly said to Justine.
+    observe(kelly_said_distribution(kelly_hearts()), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honesty_goal_strength(),
+        query2: niceness_goal_strength(),
+        query3: meanness_goal_strength()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

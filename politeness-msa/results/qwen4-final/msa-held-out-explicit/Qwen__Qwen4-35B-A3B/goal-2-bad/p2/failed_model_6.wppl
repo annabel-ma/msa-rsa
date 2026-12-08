@@ -1,0 +1,95 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 41: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseExpressionStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2080:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2495:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 1363,
+  lineNumber: 41,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>` blocks with English text between them that got parsed as code. I also need to fix the structural issue where `colin_goal` was drawn independently in both the model and `speaker_model`. The solution is to draw `colin_goal` once in the model using `mem`, pass it into a helper function for the word distribution, and use `observe` on that distribution.
+
+<START_WEBPPL_MODEL>
+// Helper functions (provided)
+var argMax = function(f, ar){ return maxWith(f, ar)[0] };
+var max = function(f, ar){ return maxWith(f, ar)[1] };
+var argMin = function(f, ar){ return minWith(f, ar)[0] };
+var min = function(f, ar){ return minWith(f, ar)[1] };
+var mean = function(ar){ return sum(ar) / ar.length };
+
+// The set of words Colin could use to describe the solo.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given hearts (1-5) and a communicative goal, returns a distribution over words.
+// Target hearts depends on goal:
+//   honest -> use actual hearts (tell Greg how good the solo really was)
+//   nice   -> shift up by 1 (make Greg feel better)
+//   mean   -> shift down by 1 (make Greg feel worse)
+var word_distribution_given_goal = function(hearts, colin_goal) {
+  var target_heart = colin_goal === 'honest' ? hearts :
+                    colin_goal === 'nice' ? Math.min(5, hearts + 1) :
+                    Math.max(1, hearts - 1)
+
+  // Compute raw probability of each word using literal meaning fit.
+  var word_probs = map(function(word) {
+    return literal_meaning({word: word, hearts: target_heart})
+  }, words)
+
+  // Add a small floor to avoid zero probabilities (categorical requires ps > 0).
+  var epsilon = 0.001
+  var floored_probs = map(function(p) { return p + epsilon }, word_probs)
+
+  // Normalize to get a proper distribution.
+  var prob_sum = sum(floored_probs)
+  var final_probs = map(function(p) { return p / prob_sum }, floored_probs)
+
+  return categorical(final_probs, words)
+}
+
+var model = function() {
+  // Colin's true feeling about the solo (1 heart = worst, 5 hearts = best).
+  // CONDITIONS
+  // Colin actually felt that Greg's solo deserved 2 out of 5 hearts.
+  condition(true)
+  var colin_hearts = 2
+  condition(colin_hearts == 2)
+
+  // Colin's communicative goal in this situation.
+  // Drawn once via mem so it stays consistent within a sample.
+  var colin_goal = mem(function() {
+    return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+  })
+
+  // CONDITIONS
+  // "Your solo was bad," Colin said to Greg.
+  observe(word_distribution_given_goal(colin_hearts, colin_goal()), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: colin_goal() == 'honest',
+    query2: colin_goal() == 'nice',
+    query3: colin_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

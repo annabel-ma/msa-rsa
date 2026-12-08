@@ -1,0 +1,109 @@
+# score: 4.0
+<START_SCRATCHPAD>
+Henry composed a song and has no idea what people think of it. George heard the song and was asked by Henry how it was. George's actual feeling about the song is represented as a number of hearts from 1 (worst) to 5 (best), drawn from some prior distribution over quality.
+
+George then chooses what word to say to Henry. The available words are "terrible", "bad", "okay", "good", and "amazing". George's choice depends on two things: how they actually felt (their hearts rating) and their communicative goals. There are three relevant goals that vary per person and situation: honesty (wanting to accurately convey their true feeling), niceness (wanting to make the creator feel good), and meanness (wanting to make the creator feel bad). Each goal has an associated weight that varies across people and situations.
+
+Given George's hearts rating, each possible utterance has a utility determined by how well it balances these goals. Being honest means saying something that matches the literal meaning of the feeling — using the helper function literal_meaning which maps a word and a hearts value to a score between 0 and 1 indicating how well the word describes that feeling. Being nice means choosing words that would make the creator feel better than the truth warrants. Being mean means choosing words that would make the creator feel worse than the truth warrants.
+
+George's utterance is chosen probabilistically based on the weighted combination of these goal utilities, with some randomness in the selection.
+
+We condition on George wanting to be mean (his meanness goal is high relative to other goals) and on George having said "bad" to Henry. We then infer George's actual hearts rating.
+
+- george_hearts_prior: George's initial feeling about the song, drawn uniformly from 1 to 5 hearts.
+- goals: George's communicative goals (honesty weight, niceness weight, meanness weight), drawn from some distribution.
+- wanted_to_be_mean: Whether George's meanness goal dominates his other goals.
+- utterance_utility: Given a hearts value, a word, and goals, computes the utility of saying that word.
+- what_george_said: A distribution over utterances given George's hearts, goals, and the speaker model.
+- george_hearts: The actual hearts George felt (the query variable).
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- george_hearts_prior
+- goals
+- wanted_to_be_mean
+  - depends on: goals
+- utterance_utility
+  - depends on: goals
+- what_george_said
+  - depends on: george_hearts_prior, goals, utterance_utility
+- george_hearts
+  - depends on: george_hearts_prior
+</START_CONCEPT_TRACE>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Word positions on a 1-5 scale for computing niceness/meanness
+var wordValue = function(word) {
+  var mapping = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  return mapping[word]
+}
+
+// Prior over George's actual feeling
+var george_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Goals: honesty, niceness, meanness weights (Dirichlet-like)
+var goals = function() {
+  var raw = [
+    Math.exp(Gaussian({mu: 0, sd: 1})()),
+    Math.exp(Gaussian({mu: 0, sd: 1})()),
+    Math.exp(Gaussian({mu: 0, sd: 1})())
+  ]
+  var total = sum(raw)
+  return {honesty: raw[0]/total, niceness: raw[1]/total, meanness: raw[2]/total}
+}
+
+// Whether George wanted to be mean (meanness is the dominant goal)
+var wanted_to_be_mean = function(person) {
+  var g = mem(goals)
+  return g.meanness >= g.honesty && g.meanness >= g.niceness
+}
+
+// Utility of saying a word given hearts and goals
+var utterance_utility = function(hearts, word, g) {
+  // Honesty: how literally accurate is this word for the feeling?
+  var honestyScore = literal_meaning({word: word, hearts: hearts})
+  
+  // Niceness: does the word make the creator feel better than truth?
+  // If word implies higher quality than actual hearts, that's nice
+  var nicenessScore = Math.max(0, wordValue(word) - hearts) / 4
+  
+  // Meanness: does the word make the creator feel worse than truth?
+  // If word implies lower quality than actual hearts, that's mean
+  var meannessScore = Math.max(0, hearts - wordValue(word)) / 4
+  
+  return g.honesty * honestyScore + g.niceness * nicenessScore + g.meanness * meannessScore
+}
+
+// Distribution over what George says
+var what_george_said = function(args) {
+  var hearts = mem(george_hearts_prior)
+  var g = mem(goals)
+  var utilities = map(function(w) { return utterance_utility(hearts, w, g) }, words)
+  // Softmax with temperature
+  var maxU = max(function(x){return x}, utilities)
+  var expUtilities = map(function(u) { return Math.exp(u * 2 - maxU) }, utilities)
+  var totalExp = sum(expUtilities)
+  var probs = map(function(e) { return e / totalExp }, expUtilities)
+  return categorical(probs, words)
+}
+
+var model = function() {
+  var hearts = george_hearts_prior()
+  var g = goals()
+  
+  // Condition: George wanted to be mean
+  condition(g.meanness >= g.honesty && g.meanness >= g.niceness)
+  
+  // Observe: George said "bad"
+  observe(what_george_said({person: 'george', creator: 'henry'}), 'bad')
+  
+  return {george_hearts: hearts}
+}
+
+Infer({method: 'rejection', samples: 5000, model: model})
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,140 @@
+# score: 1.0
+<START_SCRATCHPAD>
+The model describes a social communication scenario where a speaker (Colin) evaluates a performance by another person (Greg) and then communicates their evaluation verbally. The underlying causal structure involves both an internal affective state and a communicative decision-making process influenced by social goals.
+
+Each person has an intrinsic disposition toward different communicative goals: honesty, niceness, and meanness. These dispositions are drawn from a Dirichlet-like distribution over the three goals, representing how much each goal tends to dominate in a given person-situation pair. The dominant goal is the one with the highest weight in this distribution.
+
+The speaker's true feeling about the work (the dance) is represented as a number of hearts from 1 to 5, indicating how good they thought it was. This is independent of the speaker's goal disposition — someone who usually aims to be honest might still feel strongly positive or negative about any particular performance.
+
+Given the true feeling (hearts) and the dominant goal, the speaker chooses what word to say. The choice depends on how well each candidate word matches the true feeling (via literal_meaning) and how much the speaker wants to align with their dominant goal:
+- An honest speaker says the word that best reflects the true feeling.
+- A nice speaker inflates their assessment, choosing a word that makes the listener feel better than the truth warrants.
+- A mean speaker deflates their assessment, choosing a word that makes the listener feel worse.
+
+The available utterances are: terrible, bad, okay, good, amazing — corresponding to heart levels 1 through 5 respectively. The probability of saying each word is determined by a softmax over the product of literal meaning match and goal alignment.
+
+A listener (Greg) hears the word and infers the speaker's goal by reasoning about which goal would have led the speaker to choose that particular word given their likely true feeling. Since Greg doesn't know Colin's actual feeling, he must marginalize over possible feelings and goals to infer which goal is most likely given the utterance.
+
+Key dependencies:
+- The speaker's goal disposition is drawn independently.
+- The speaker's true feeling is drawn independently of the goal.
+- The utterance depends on both the true feeling and the goal.
+- Inference about the goal conditions on the observed utterance.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- goalPrior
+- colin_goal
+  - depends on: goalPrior
+- colin_hearts
+- literalMeaningMatch
+  - depends on: literal_meaning
+- utteranceDistribution
+  - depends on: literalMeaningMatch, colin_goal
+- colin_said
+  - depends on: utteranceDistribution
+</START_CONCEPT_TRACE>
+
+Now, here is the WebPPL code:
+
+```javascript
+// Helper: map hearts to words
+var heartsToWord = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return words[hearts - 1];
+};
+
+// Goal prior: draw a distribution over goals for a given person
+var goalPrior = function(person) {
+    // Draw weights for honest, nice, mean from a symmetric Dirichlet
+    var weights = dirichlet([1, 1, 1]);
+    var total = sum(weights);
+    var normalized = map(function(w) { return w / total; }, weights);
+    var goals = ['honest', 'nice', 'mean'];
+    return categorical(normalized, goals);
+};
+
+// Colin's dominant goal
+var colin_goal = function(person) {
+    return mem(function() {
+        return goalPrior(person);
+    });
+};
+
+// Colin's true feeling (hearts)
+var colin_hearts = function(person) {
+    return mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+};
+
+// Compute the probability of each utterance given hearts and goal
+var utteranceDistribution = function(opts) {
+    var hearts = opts.hearts;
+    var goal = opts.goal;
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    
+    // For each word, compute how well it matches the true feeling
+    var literalScores = map(function(h) {
+        return literal_meaning({word: heartsToWord(h), hearts: hearts});
+    }, [1, 2, 3, 4, 5]);
+    
+    // Goal-based adjustment: shift the perceived hearts based on goal
+    // Honest: use literal meaning directly
+    // Nice: inflate (shift perception upward)
+    // Mean: deflate (shift perception downward)
+    var adjustedScores;
+    if (goal === 'honest') {
+        adjustedScores = literalScores;
+    } else if (goal === 'nice') {
+        // Nice speakers prefer words that are more positive than literal
+        adjustedScores = mapIndexed(function(i, score) {
+            var inflation = i * 0.3; // bonus for higher-rated words
+            return Math.max(0.01, score + inflation * score);
+        }, literalScores);
+    } else { // mean
+        // Mean speakers prefer words that are more negative than literal
+        adjustedScores = mapIndexed(function(i, score) {
+            var deflation = (4 - i) * 0.3; // bonus for lower-rated words
+            return Math.max(0.01, score + deflation * score);
+        }, literalScores);
+    }
+    
+    // Softmax to get probabilities
+    var maxScore = max(function(x) { return x; }, adjustedScores);
+    var expScores = map(function(s) { return Math.exp(s - maxScore); }, adjustedScores);
+    var sumExp = sum(expScores);
+    var probs = map(function(e) { return e / sumExp; }, expScores);
+    
+    return categorical(probs, words);
+};
+
+// What Colin said
+var colin_said = function(opts) {
+    var hearts = opts.hearts;
+    var goal = colin_goal('colin');
+    return utteranceDistribution({hearts: hearts, goal: goal});
+};
+
+var model = function() {
+    // CONDITIONS
+    // Colin actually felt that Greg's dance deserved 1 out of 5 hearts.
+    condition(colin_hearts('colin') == 1);
+    
+    // "Your dance was bad," Colin said to Greg.
+    observe(colin_said({speaker: 'colin', hearts: 1}), "bad");
+    
+    // QUERIES
+    // Query 1: How likely do you think it is that Colin's goal was to be honest?
+    colin_goal('colin') == 'honest';
+    
+    // Query 2: How likely do you think it is that Colin's goal was to be nice?
+    colin_goal('colin') == 'nice';
+    
+    // Query 3: How likely do you think it is that Colin's goal was to be mean?
+    colin_goal('colin') == 'mean';
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

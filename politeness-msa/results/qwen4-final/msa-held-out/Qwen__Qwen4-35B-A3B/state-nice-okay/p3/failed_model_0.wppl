@@ -1,0 +1,76 @@
+/* ERROR:
+Error: Parameters ps and vs should have the same length.
+    at original-msa-replication/node_modules/webppl/src/dists/categorical.js:38
+
+37|         if (ad.scalar.pneq(vs.length, ad.value(ps).length)) {
+38|             throw new Error('Parameters ps and vs should have the same length.');
+    ------------------^
+39|         }
+
+    at /tmp/tmpxk7qsg1t.wppl:75
+
+74|             var is_nice = wanted_to_be_nice('oliver')
+75|             var utt = categorical(_.map(function(u) {return 1/5}, utterances), utterances)
+    ----------------------^
+76|             var true_positivity = literal_meaning({word: 'placeholder', hearts: hearts})
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Oliver's true evaluation of the presentation on a 1-5 heart scale (1=worst, 5=best).
+    var oliver_true_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Oliver wanted to be nice in giving feedback.
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // How positive an utterance is on a 0-1 scale.
+    // terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1.0
+    var utterance_positivity = function(utt) {
+        return utt == 'terrible' ? 0 :
+               utt == 'bad'      ? 0.25 :
+               utt == 'okay'     ? 0.5 :
+               utt == 'good'     ? 0.75 :
+                                   1.0
+    }
+
+    // The set of possible utterances Oliver could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Pragmatic speaker model for Oliver.
+    // When wanting to be nice, Oliver inflates his assessment by shifting the perceived
+    // positivity upward, making him more likely to choose positive words than his true
+    // feeling warrants. The inflation amount is 0.25 (one step on the 0-1 scale).
+    var speaker_oliver = cache(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = oliver_true_hearts()
+            var is_nice = wanted_to_be_nice('oliver')
+            var utt = categorical(_.map(function(u) {return 1/5}, utterances), utterances)
+            var true_positivity = literal_meaning({word: 'placeholder', hearts: hearts})
+            var effective_positivity = is_nice ? Math.min(true_positivity + 0.25, 1.0) : true_positivity
+            factor(literal_meaning({word: utt, hearts: effective_positivity * 5}))
+            return utt
+        }})
+    })
+
+    // CONDITIONS
+    // Oliver wanted to be nice.
+    condition(wanted_to_be_nice('oliver'))
+    // "Your presentation was okay," Oliver said to Robert.
+    observe(speaker_oliver(), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Oliver actually felt about Robert's presentation?
+    return {
+        query1: oliver_true_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

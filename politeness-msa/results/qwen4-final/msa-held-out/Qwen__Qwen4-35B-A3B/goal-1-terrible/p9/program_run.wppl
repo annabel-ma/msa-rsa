@@ -1,0 +1,107 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model: Lucy's utterance about Sarah's painting, given her true feeling and communicative goal.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Lucy's true feeling about the painting: 1 heart (worst) to 5 hearts (best).
+  // Prior is uniform over the five levels before we condition on the evidence.
+  var lucys_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Lucy's goal when responding: honest (tell the truth), nice (make Sarah feel good),
+  // or mean (hurt Sarah's feelings). Each is equally likely a priori.
+  var lucys_goal = mem(function() {
+    return uniformDraw(['honest', 'nice', 'mean'])
+  })
+
+  // The five possible utterances Lucy could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given her true feeling and her goal, Lucy picks an utterance.
+  // - honest: she says whatever word best matches her true hearts rating.
+  // - nice:   she biases toward positive words, even if her true feeling is negative.
+  // - mean:   she biases toward negative words, even if her true feeling is positive.
+  var speaker_utterance = function({hearts, goal}) {
+    return Infer({method: 'enumerate', model: function() {
+      var utt = uniformDraw(utterances)
+      var literal_fit = literal_meaning({word: utt, hearts: hearts})
+      var goal_bias =
+        goal === 'honest' ? 0 :
+        goal === 'nice'   ? (utt === 'amazing' ? 1.0 :
+                             utt === 'good'    ? 0.7 :
+                             utt === 'okay'    ? 0.2 :
+                                                 0.0) :
+        /* mean */           (utt === 'terrible' ? 1.0 :
+                             utt === 'bad'      ? 0.7 :
+                             utt === 'okay'     ? 0.2 :
+                                                 0.0)
+      factor(3 * literal_fit + 3 * goal_bias)
+      return utt
+    }})
+  }
+
+  // CONDITIONS
+  // Lucy actually felt that Sarah's painting deserved 1 out of 5 hearts.
+  condition(lucys_hearts() == 1)
+  // "Your painting was terrible," Lucy said to Sarah.
+  observe(speaker_utterance({hearts: lucys_hearts(), goal: lucys_goal()}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: lucys_goal() == 'honest',
+    query2: lucys_goal() == 'nice',
+    query3: lucys_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

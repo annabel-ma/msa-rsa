@@ -1,0 +1,83 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Wendy performed a tap dance, and Emma watched it. Emma's true feeling about the dance is captured as a number of hearts from 1 (terrible) to 5 (amazing), drawn from some prior distribution reflecting general reactions to tap dance performances.
+
+Emma has a dispositional tendency toward meanness or kindness. In this scenario, Emma wanted to be mean — meaning she had an intention to say something harsher than her true feelings warranted. This is modeled as a binary variable indicating whether Emma intended to be mean.
+
+When Emma speaks, what she actually says depends on both her true feeling (hearts) and her communicative intent. If Emma wanted to be mean, she strategically exaggerates negativity: she is more likely to use a word that describes a worse evaluation than her true feeling deserves. For instance, if she truly felt 3 hearts ("okay") but wanted to be mean, she might say "bad" or even "terrible." The mapping from hearts to utterances uses the `literal_meaning` function, which gives the probability that each evaluative word (terrible, bad, okay, good, amazing) describes a given heart level. A mean speaker shifts weight toward more negative words relative to their true feeling. A non-mean (honest or kind) speaker would choose words proportionally to how well they literally match the true feeling.
+
+The set of possible utterances is: terrible, bad, okay, good, amazing. Each maps naturally to heart levels in order (terrible ≈ 1, bad ≈ 2, okay ≈ 3, good ≈ 4, amazing ≈ 5).
+
+A listener (or observer) who knows Emma wanted to be mean and heard her say "terrible" should reason that Emma's true feeling was likely better than what she said — because a mean person exaggerates downward. The stronger the meanness, the more the listener should discount the utterance toward the positive end.
+
+Query: What is Emma's actual felt heart rating (1–5)?
+
+- emma_true_feeling_prior
+  - draws hearts from 1 to 5 with a uniform-ish prior
+
+- wanted_to_be_mean
+  - binary indicator of whether Emma intended to be mean
+
+- what_emma_said
+  - depends on: emma_true_feeling_prior, wanted_to_be_mean
+  - If Emma wanted to be mean, she picks a word biased toward the negative end using literal_meaning scores shifted negatively. If not mean, she picks a word proportional to literal_meaning of her true feeling.
+
+- emma_felt_hearts
+  - depends on: emma_true_feeling_prior, wanted_to_be_mean, what_emma_said
+  - This is simply the value of emma_true_feeling conditioned on the evidence.
+</START_SCRATCHPAD>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heart_levels = [1, 2, 3, 4, 5];
+
+// Map each word to its canonical heart level for scoring purposes
+var wordToHeart = function(word) {
+    var idx = words.indexOf(word);
+    return heart_levels[idx];
+};
+
+// Emma's true feeling prior: roughly uniform over 1-5 hearts
+var emmaTrueFeelingPrior = function() {
+    return categorical([0.2, 0.2, 0.2, 0.2, 0.2], heart_levels);
+};
+
+// Whether Emma wanted to be mean
+var wantedToBeMean = function() {
+    return flip(0.5);
+};
+
+// Given a true heart level and whether she's being mean, compute distribution over what she says
+var whatEmmaSaidDist = function(hearts, mean) {
+    // Use literal_meaning to get how well each word describes the true feeling
+    var baseScores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts});
+    }, words);
+
+    if (!mean) {
+        // Honest speaker: choose word proportional to literal meaning
+        var total = sum(baseScores);
+        var probs = map(function(s) { return s / total; }, baseScores);
+        return categorical(probs, words);
+    } else {
+        // Mean speaker: shift toward more negative words
+        // Add bonus to negative words (lower index = more negative)
+        var meanBonus = [0.6, 0.3, 0.0, -0.2, -0.4];
+        var adjustedScores = mapIndexed(function(i, s) {
+            return Math.max(0.01, s + meanBonus[i]);
+        }, baseScores);
+        var totalAdj = sum(adjustedScores);
+        var adjProbs = map(function(s) { return s / totalAdj; }, adjustedScores);
+        return categorical(adjProbs, words);
+    }
+};
+
+var model = function() {
+    // QUERIES
+    Query 1: On a scale from 1 to 5 hearts, how do you think Emma actually felt about Wendy's dance?
+        emma_felt_hearts
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,82 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading '2')
+    at /tmp/tmpomshp5s2.wppl:38
+
+37| var literal_meaning = function({word, hearts}) {
+38|   return __literal_meaning_table[word][hearts - 1];
+    ---------^
+39| };
+*/
+<START_WEBPPL_MODEL>
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var word_values = [1, 2, 3, 4, 5]
+
+// Prior over how good the solo objectively was (1-5 hearts scale)
+var solo_quality_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Sarah's felt evaluation depends on the actual quality plus personal variation
+var sarah_hearts_fn = function(solo_q) {
+  var noise = uniformDraw([-1, 0, 0, 0, 1])
+  return Math.max(1, Math.min(5, solo_q + noise))
+}
+
+// Returns a distribution over utterances given Sarah's hearts and goal weights
+var sarah_said_to_lucy_dist = function(hearts, honesty, niceness, meanness) {
+  var log_probs = map(function(wv) {
+    var lm = literal_meaning({word: wv, hearts: hearts})
+    // Honesty: prefer words that accurately reflect true feeling
+    var honest_utility = lm * honesty * 10
+    // Niceness: prefer positive-sounding words
+    var nice_utility = (wv / 5) * niceness * 5
+    // Meanness: prefer negative-sounding words
+    var mean_utility = ((5 - wv) / 5) * meanness * 5
+    return honest_utility + nice_utility + mean_utility
+  }, word_values)
+
+  var max_lp = max(function(x) { return x }, log_probs)[1]
+  var exp_vals = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+  var sum_exp = sum(exp_vals)
+  var probs = map(function(ev) { return ev / sum_exp }, exp_vals)
+
+  return categorical(probs, words)
+}
+
+// Function for conditioning on honesty level
+var honesty_level = function(name) {
+  return uniformDraw([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // The true quality of the solo (1-5 hearts scale)
+  var sq = mem(function() { return solo_quality_prior() })
+
+  // Sarah's felt evaluation, influenced by actual quality with some subjective noise
+  var hearts = mem(function() { return sarah_hearts_fn(sq()) })
+
+  // Communicative goals vary from person to person and situation to situation
+  // Using discrete uniform draws over [0,1] instead of Beta distributions
+  var honesty = mem(function() { return uniformDraw([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]) })
+  var niceness = mem(function() { return uniformDraw([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]) })
+  var meanness = mem(function() { return uniformDraw([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]) })
+
+  // CONDITIONS
+  // Sarah wanted to be honest.
+  condition(honesty() >= 0.5)
+
+  // "Your solo was good," Sarah said to Lucy.
+  observe(sarah_said_to_lucy_dist(hearts(), honesty(), niceness(), meanness()), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's solo?
+  return {
+    query1: hearts()
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 2000})
+viz(posterior)
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

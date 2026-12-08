@@ -1,0 +1,110 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 124: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4835,
+  lineNumber: 124,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Jake's tap dance has some latent quality on a scale from 0 (terrible) to 100 (excellent).
+    var dance_quality = mem(function() {
+        return gaussian(50, 20)
+    })
+
+    // Kevin's genuine feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best),
+    // is determined by the dance quality. Higher quality leads to more hearts.
+    var kevin_hearts = mem(function() {
+        var quality = Math.max(0, Math.min(100, dance_quality()))
+        // Map quality [0,100] linearly to hearts [1,5], then round to nearest integer heart
+        var raw_hearts = 1 + (quality / 100) * 4
+        return Math.max(1, Math.min(5, Math.round(raw_hearts)))
+    })
+
+    // Whether Kevin wants to be nice to Jake (a general disposition).
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.7)
+    })
+
+    // Precompute how well each word describes each possible heart level (1-5).
+    // literal_meaning({word: w, hearts: h}) returns a value in [0, 1].
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var heart_levels = [1, 2, 3, 4, 5]
+    var lm_table = map(function(h) {
+        return map(function(w) {
+            return literal_meaning({word: w, hearts: h})
+        }, words)
+    }, heart_levels)
+
+    // How Kevin chooses his words given his true feeling and whether he wants to be nice.
+    // If not nice, he reports honestly using literal meanings of each word.
+    // If nice, he inflates his report upward to please Jake.
+    var what_kevin_said = mem(function() {
+        var hearts = kevin_hearts()
+        var nice = wanted_to_be_nice('kevin')
+        // Get the row of literal meanings corresponding to Kevin's true hearts
+        var lm_row = lm_table[hearts - 1]
+        if (!nice) {
+            // Honest speaker: use literal_meaning probabilities directly
+            var total_honest = sum(lm_row)
+            var probs_honest = map(function(p) {
+                return (total_honest > 0 && isFinite(total_honest)) ? p / total_honest : 0.2
+            }, lm_row)
+            return categorical({ps: probs_honest, vs: words})
+        } else {
+            // Nice speaker: inflate toward positive words.
+            // Use literal_meaning as base, then boost words that are above true feeling.
+            var raw_probs = mapIndexed(function(i, base) {
+                var word_hearts = i + 1
+                var inflation = Math.exp(Math.max(0, (word_hearts - hearts)) * 0.8)
+                var combined = Math.max(base, 0.01) * inflation
+                return Math.min(combined, 1e6)
+            }, lm_row)
+            var total = sum(raw_probs)
+            var safe_total = (total > 0 && isFinite(total)) ? total : 1.0
+            var final_probs = map(function(p) {
+                var normalized = p / safe_total
+                return (isFinite(normalized) && normalized > 0) ? normalized : 1e-6
+            }, raw_probs)
+            var final_total = sum(final_probs)
+            var renormalized = map(function(p) { return p / final_total }, final_probs)
+            return categorical({ps: renormalized, vs: words})
+        }
+    })
+
+    // CONDITIONS
+    // Kevin wanted to be nice.
+    condition(wanted_to_be_nice('kevin'))
+    // "Your dance was amazing," Kevin said to Jake.
+    observe(what_kevin_said(), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's dance?
+    return {
+        query1: kevin_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key fix:** Instead of calling `literal_meaning` inside `mapIndexed` (which may have caused runtime issues with the helper function), I precomputed all literal meaning values into a lookup table (`lm_table`) indexed by heart level and word. The `what_kevin_said` function now simply looks up the appropriate row from this table, avoiding any problematic calls to `literal_meaning` during inference.
+<END_WEBPPL_MODEL>

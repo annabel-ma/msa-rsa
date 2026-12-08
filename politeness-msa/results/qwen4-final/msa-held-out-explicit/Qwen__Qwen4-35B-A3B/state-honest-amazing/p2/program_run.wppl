@@ -1,0 +1,130 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+// Adapted for the cookie-tasting scenario with honesty/niceness/meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // George's true feeling about the cookie on a 1-to-5 heart scale (1 = worst, 5 = best).
+    // Prior is uniform over the five levels since we have no prior information about the cookie quality.
+    var george_feeling_prior = mem(function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+    })
+
+    // The set of possible utterances George could use to describe the cookie.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // George's communicative goals: weights on being honest, nice, and mean.
+    // These vary from person to person and situation to situation.
+    // Each weight is drawn uniformly from a discrete set of values on [0, 1].
+    var goal_values = [0, 0.25, 0.5, 0.75, 1.0]
+    var george_goals = mem(function() {
+        return {
+            honesty: uniformDraw(goal_values),
+            niceness: uniformDraw(goal_values),
+            meanness: uniformDraw(goal_values)
+        }
+    })
+
+    // Whether George wanted to be honest: his honesty weight is the highest among the three goals.
+    var wanted_to_be_honest = function(person) {
+        var goals = george_goals()
+        return goals.honesty >= goals.niceness && goals.honesty >= goals.meanness
+    }
+
+    // Given George's true feeling (hearts) and his goals, compute the distribution over what he could say.
+    // He balances three goals:
+    //   - Honesty: how literally accurate the word is (using literal_meaning).
+    //   - Niceness: how positive the word is (makes Henry feel good).
+    //   - Meanness: how negative this word is (makes Henry feel bad).
+    // The utility of each word is a weighted sum of these goal scores.
+    // Returns a distribution via Infer so that observe() can call .score() on it.
+    var george_said_to_henry = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = george_feeling_prior()
+            var goals = george_goals()
+            var word = uniformDraw(words)
+
+            // How well this word describes George's true feeling (honesty component).
+            var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+            // How positive this word is as a rating (niceness component):
+            // higher-rated words are "nicer" to hear about someone's work.
+            var niceness_score = literal_meaning({word: word, hearts: 5})
+
+            // How negative this word is (meanness component):
+            // lower-rated words are "meaner" to hear about someone's work.
+            var meanness_score = literal_meaning({word: word, hearts: 1})
+
+            // Weighted combination of goals determines the utility of saying this word.
+            var utility = goals.honesty * honesty_score +
+                          goals.niceness * niceness_score +
+                          goals.meanness * meanness_score
+
+            factor(utility)
+            return word
+        }})
+    }
+
+    // George's true feeling (the variable we want to infer).
+    var george_feeling = george_feeling_prior()
+
+    // CONDITIONS
+    // George wanted to be honest.
+    condition(wanted_to_be_honest('george'))
+    // "Your cookie was amazing," George said to Henry.
+    observe(george_said_to_henry(), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's cookie?
+    return {
+        query1: george_feeling
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

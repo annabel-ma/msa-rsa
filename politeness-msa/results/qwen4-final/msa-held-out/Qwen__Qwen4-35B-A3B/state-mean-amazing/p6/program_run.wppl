@@ -1,0 +1,105 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Prior over Kelly's true hearts about the presentation (1=worst to 5=best), uniform before any evidence.
+var kelly_hearts_prior = function() {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+}
+
+// Prior over Kelly's social intention: mean or not mean, equally likely before conditioning.
+var kelly_intention_prior = function() {
+  return categorical({vs: ['mean', 'not_mean'], ps: [0.5, 0.5]})
+}
+
+// Probability of each word given Kelly's true hearts and her social intention.
+// Words are ordered: terrible(1), bad(2), okay(3), good(4), amazing(5).
+// A cooperative speaker maps honestly using literal_meaning.
+// A mean speaker inverts the mapping, giving high probability to opposite-valence words (sarcasm).
+var literal_word_prob = function(hearts, intention) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var probs = map(function(word) {
+    return intention == 'not_mean'
+      ? literal_meaning({word: word, hearts: hearts})
+      : literal_meaning({word: word, hearts: 6 - hearts})
+  }, words)
+  // Normalize to ensure valid probability distribution
+  var total = sum(probs)
+  return map(function(p) { return p / total }, probs)
+}
+
+// Distribution over what Kelly would say to Justine, given her true hearts and social intention.
+// Returns a distribution (so observe can call .score on it).
+var kelly_said_to_justine = function(hearts, intention) {
+  return Infer({method: 'enumerate', model: function() {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var probs = literal_word_prob(hearts, intention)
+    return categorical({vs: words, ps: probs})
+  }})
+}
+
+// Whether Kelly wanted to be mean, given her drawn intention.
+var wanted_to_be_mean = function(person, intention) {
+  return person == 'kelly' && intention == 'mean'
+}
+
+var model = function() {
+  var hearts = kelly_hearts_prior()
+  var intention = kelly_intention_prior()
+
+  // CONDITIONS
+  // Kelly wanted to be mean.
+  condition(wanted_to_be_mean('kelly', intention))
+  // "Your presentation was amazing," Kelly said to Justine.
+  observe(kelly_said_to_justine(hearts, intention), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt about Justine's presentation?
+  return {
+    query1: hearts
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

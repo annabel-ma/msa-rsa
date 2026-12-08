@@ -1,0 +1,78 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpaqhmg2v0.wppl:89
+
+88|   // "Your song was amazing," John said to Bob.
+89|   observe(johns_utterance(), 'amazing')
+    --^
+90|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map heart ratings to utterance probabilities using literal_meaning
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Whether a person wants to be mean (a latent intention)
+var wanted_to_be_mean = function(person) {
+  // Prior: most people are not mean by default
+  return flip(0.3)
+}
+
+var utterance_probability = function(hearts, is_mean) {
+  // Compute how well each utterance describes the given heart level
+  var raw_scores = map(function(u) {
+    return literal_meaning({word: u, hearts: hearts})
+  }, utterances)
+
+  if (!is_mean) {
+    // Nice/honest speaker: prefer utterances that match their true feeling
+    var sum_raw = sum(raw_scores) + 0.001
+    return map(function(s) { return s / sum_raw }, raw_scores)
+  } else {
+    // Mean speaker: invert preference, favoring opposite of true feeling
+    var inverted = map(function(s) { return Math.pow(1 - s, 2) + 0.001 }, raw_scores)
+    var sum_inv = sum(inverted)
+    return map(function(s) { return s / sum_inv }, inverted)
+  }
+}
+
+var model = function() {
+  // John's true feeling about the song (1-5 hearts), drawn from uniform prior
+  var johns_hearts = mem(function() {
+    uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // John's intention: whether he wants to be mean
+  var is_mean = mem(function() {
+    wanted_to_be_mean('john')
+  })
+
+  // What John actually says depends on his true feeling and his intention
+  var johns_utterance = mem(function() {
+    var probs = utterance_probability(johns_hearts(), is_mean())
+    return categorical({vs: utterances, ps: probs})
+  })
+
+  // CONDITIONS
+  // John wanted to be mean.
+  condition(wanted_to_be_mean('john'))
+  // "Your song was amazing," John said to Bob.
+  observe(johns_utterance(), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's song?
+  return {
+    query1: johns_hearts()
+  }
+}
+
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

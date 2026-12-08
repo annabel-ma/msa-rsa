@@ -1,0 +1,114 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: the set of words Molly could use and their "hearts" meaning (1=terrible to 5=amazing)
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var word_hearts = [1, 2, 3, 4, 5]
+
+// The prior over Molly's communicative goal. Most people lean toward honesty or niceness; meanness is rarer.
+var molly_goal_prior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+}
+
+// Given true hearts and a goal, compute the target hearts Molly aims to convey.
+// Honest: targets true hearts. Nice: boosts by ~2 hearts (capped at 5). Mean: reduces by ~2 hearts (floored at 1).
+var molly_target_hearts = function({hearts, goal}) {
+    var target = goal == 'honest' ? hearts :
+                 goal == 'nice' ? Math.min(hearts + 2, 5) :
+                                 Math.max(hearts - 2, 1)
+    return target
+}
+
+// Given a target hearts value, choose a word probabilistically based on how well each word matches that sentiment.
+// Uses literal_meaning to get the probability of each word for the target hearts level.
+var molly_said_distribution = function({target_hearts}) {
+    // Get the probability of each word given the target hearts
+    var probs = map(function(w) {
+        return literal_meaning({word: w, hearts: target_hearts})
+    }, words)
+    // Normalize probabilities so they sum to 1
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+    return categorical({vs: words, ps: normalized_probs})
+}
+
+var model = function() {
+    // Molly's true feeling about the solo (1-5 hearts scale)
+    var molly_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Molly's communicative goal
+    var molly_goal = mem(function() {
+        return molly_goal_prior()
+    })
+
+    // The target hearts Molly aims to convey given her true feeling and goal
+    var target_hearts = molly_target_hearts({hearts: molly_hearts(), goal: molly_goal()})
+
+    // The word Molly says, drawn from a distribution based on target hearts
+    var molly_said = Infer({method: 'enumerate', model: function() {
+        return molly_said_distribution({target_hearts: target_hearts})
+    }})
+
+    // CONDITIONS
+    // Molly actually felt that Kara's solo deserved 1 out of 5 hearts.
+    condition(molly_hearts() == 1)
+    // "Your solo was good," Molly said to Kara.
+    observe(molly_said, "good")
+
+    // QUERIES
+    // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: molly_goal() == 'honest',
+        query2: molly_goal() == 'nice',
+        query3: molly_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,157 @@
+# score: 10.0
+<START_SCRATCHPAD>
+In this scenario, Chris has heard Sean's monologue and forms a genuine internal evaluation of it. Chris then communicates to Sean by choosing a word from a scale (terrible, bad, okay, good, amazing) to describe the monologue. Chris may have different goals in mind when speaking — being honest (truthfully reporting their true feeling), being nice (softening or elevating their assessment to protect Sean's feelings), or being mean (deliberately giving a worse assessment than they feel).
+
+Chris's true feeling about the monologue is represented on a hearts scale from 1 (worst) to 5 (best). This is drawn from some prior distribution over how good school play monologues tend to be.
+
+Chris's goal is drawn from a categorical distribution over {honest, nice, mean}. Each goal represents a different communicative intention that affects how Chris maps their internal feeling to an outward utterance.
+
+Given Chris's hearts and goal, Chris selects a word to say:
+- If the goal is honest, Chris picks the word whose literal meaning best matches their true hearts level.
+- If the goal is nice, Chris tends to pick a word more positive than their true feeling (upward bias).
+- If the goal is mean, Chris tends to pick a word more negative than their true feeling (downward bias).
+
+The mapping from hearts to words uses the literal_meaning function, which gives how well each word describes a given hearts level. The speaker then chooses among words with some noise/softmax, weighted by how well each word fits the desired valence direction given the goal.
+
+Sean observes only what Chris said, not Chris's internal state or goal. From hearing "okay," Sean (and we as observers) must reason backward: given that Chris said "okay," what is the probability that Chris's goal was honest vs. nice vs. mean? This requires marginalizing over possible true hearts levels and considering which goals would make saying "okay" most likely.
+
+Key causal chain:
+1. True hearts (internal feeling) is drawn first.
+2. Goal is drawn (independent of hearts, or possibly slightly dependent).
+3. Given hearts and goal, Chris produces an utterance via a noisy pragmatic choice.
+4. We observe the utterance and infer the goal.
+
+- chris_hearts
+  - depends on: nothing (prior over quality of monologues)
+
+- chris_goal
+  - depends on: nothing (categorical prior over goals)
+
+- word_options
+  - depends on: nothing (the five possible utterances)
+
+- chris_said_to_sean
+  - depends on: chris_hearts, chris_goal, word_options, literal_meaning
+
+- chris_goal_posterior
+  - depends on: chris_hearts, chris_goal, chris_said_to_sean
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- chris_hearts
+- chris_goal
+- word_options
+- chris_said_to_sean
+  - depends on: chris_hearts, chris_goal, word_options, literal_meaning
+- chris_goal_posterior
+  - depends on: chris_hearts, chris_goal, chris_said_to_sean
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL model:
+
+```javascript
+// Helper: prior over Chris's true hearts for the monologue
+var chris_hearts = function() {
+  return mem(function() {
+    // Prior: school monologues are typically mediocre; use a broad prior
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+};
+
+// Helper: Chris's communicative goal
+var chris_goal = function() {
+  return mem(function() {
+    return categorical([0.6, 0.25, 0.15], ['honest', 'nice', 'mean']);
+  });
+};
+
+// Helper: the set of possible utterances
+var word_options = function() {
+  return ['terrible', 'bad', 'okay', 'good', 'amazing'];
+};
+
+// Helper: map hearts to a numeric index for directional reasoning
+var heartsToIndex = function(hearts) {
+  var words = word_options();
+  return indexOf(words, hearts); // not used directly; we use literal_meaning instead
+};
+
+// Helper: get the heart value corresponding to a word label
+var wordToHearts = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  return indexOf(words, word) + 1;
+};
+
+// Helper: compute the distribution over what Chris says given hearts and goal
+var chris_said_distribution = function(hearts, goal) {
+  var words = word_options();
+  // Compute how well each word literally matches the true hearts
+  var literalScores = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts});
+  }, words);
+
+  // Depending on goal, adjust scores
+  var adjustedScores = mapIndexed(function(i, w) {
+    var wordHeart = i + 1; // terrible=1, bad=2, okay=3, good=4, amazing=5
+    var diff = wordHeart - hearts; // positive means word is more positive than truth
+    var goalBonus;
+    if (goal === 'honest') {
+      // Reward words that match the true feeling
+      goalBonus = 1.0 - Math.abs(diff) * 0.3;
+    } else if (goal === 'nice') {
+      // Reward words that are more positive than the truth
+      goalBonus = 1.0 + diff * 0.3;
+    } else { // mean
+      // Reward words that are more negative than the truth
+      goalBonus = 1.0 - diff * 0.3;
+    }
+    // Combine literal fit with goal bonus
+    var score = literalScores[i] * goalBonus;
+    return Math.max(score, 0.01); // avoid zero
+  }, words);
+
+  // Normalize to get probabilities
+  var total = sum(adjustedScores);
+  var probs = map(function(s) { return s / total; }, adjustedScores);
+
+  return categorical(probs, words);
+};
+
+// FUNCTION: chris_said_to_sean - returns the distribution over utterances
+var chris_said_to_sean = function() {
+  var hearts = chris_hearts();
+  var goal = chris_goal();
+  return chris_said_distribution(hearts, goal);
+};
+
+// FUNCTION: chris_goal_query - returns the posterior probability of a given goal
+var chris_goal_query = function(targetGoal) {
+  // Use Infer to compute the posterior over goals given the observation
+  var dist = Infer({method: 'enumerate', model: function() {
+    var hearts = chris_hearts();
+    var goal = chris_goal();
+    observe(chris_said_distribution(hearts, goal), 'okay');
+    return {goal: goal};
+  }});
+  return expectation(dist, function(sample) {
+    return sample.goal === targetGoal ? 1 : 0;
+  });
+};
+
+// CONDITIONS
+// Chris actually felt that Sean's monologue deserved 2 out of 5 hearts.
+condition(chris_hearts() == 2);
+// "Your monologue was okay," Chris said to Sean.
+observe(chris_said_to_sean(), "okay");
+
+// QUERIES
+// Query 1: How likely is it that Chris's goal was to be honest?
+chris_goal_query('honest');
+
+// Query 2: How likely is it that Chris's goal was to be nice?
+chris_goal_query('nice');
+
+// Query 3: How likely is it that Chris's goal was to be mean?
+chris_goal_query('mean');
+```
+<END_SCRATCHPAD>

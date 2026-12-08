@@ -1,0 +1,116 @@
+# score: 9.0
+<START_SCRATCHPAD>
+In this scenario, Ed performed a monologue and asked Peter for feedback. We need to model how Peter's true feeling about the monologue interacts with his communicative goal (honest, nice, or mean) to determine what he actually says to Ed.
+
+**1. True Feeling (Hearts):**
+Peter has a genuine internal assessment of the monologue quality. This is represented as an integer from 1 heart (terrible) to 5 hearts (amazing). In this specific instance, we are given that Peter felt it deserved 3 hearts. Generally, this would be drawn from a distribution over {1, 2, 3, 4, 5}.
+
+**2. Communicative Goal:**
+Before speaking, Peter selects a goal for his response. The possible goals are "honest" (wants to tell the truth), "nice" (wants to protect Ed's feelings), or "mean" (wants to be critical, perhaps unnecessarily). We assume a uniform prior over these three goals unless there is reason to believe otherwise.
+
+**3. Utterance Generation (The Speaker Model):**
+Peter chooses a word ("terrible", "bad", "okay", "good", "amazing") based on his true feeling (`hearts`) and his selected `goal`.
+*   **Honest Goal:** Peter uses the word that best matches his true feeling. We can use the provided helper `literal_meaning({word: w, hearts: h})` to determine the probability of using a specific word given the true hearts. A higher score means the word is more appropriate. Peter picks the word with the highest literal meaning score, potentially adding some noise (softmax) to allow for slight variations in expression.
+*   **Nice Goal:** Peter wants to say something positive. He will likely choose words associated with higher heart counts (e.g., "good" or "amazing") even if his true feeling was lower. He might pick the word that maximizes the "niceness" (high hearts) or simply shifts the description upwards.
+*   **Mean Goal:** Peter wants to say something negative. He will likely choose words associated with lower heart counts (e.g., "terrible" or "bad"), regardless of whether his true feeling was neutral or positive.
+
+To model this generally without hard-coding every combination, we can define a utility function for each goal. The probability of saying word $W$ given hearts $H$ and goal $G$ is proportional to $\exp(\alpha \cdot Utility(W, H, G))$.
+*   For **Honest**, Utility is `literal_meaning({word: W, hearts: H})`.
+*   For **Nice**, Utility favors words with high heart values (e.g., $H_{target} = 5$).
+*   For **Mean**, Utility favors words with high negative sentiment (e.g., $H_{target} = 1$).
+
+**4. Reasoning about the Queries:**
+We observe that Peter said "bad". We know his true hearts were 3.
+*   If he were **Honest**: Saying "bad" for 3 hearts (which maps to "okay") is slightly suboptimal but plausible. "Bad" corresponds roughly to 2 hearts. Since 3 is close to 2, this is a reasonable outcome for an honest speaker.
+*   If he were **Nice**: Saying "bad" (negative) when he could have said "good" or "amazing" contradicts the goal of being nice. This should have very low probability.
+*   If he were **Mean**: Saying "bad" (negative) aligns perfectly with the goal of being mean, especially if he wanted to bring Ed down. Even though the true feeling was 3 (okay), a mean person might exaggerate negativity.
+
+Therefore, the model must infer the goal by conditioning on the observed utterance "bad" and the known true state (3 hearts).
+
+<START_CONCEPT_TRACE>
+- peter_hearts
+- peter_goal
+- peter_said
+  - depends on: peter_hearts, peter_goal, literal_meaning
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+
+// Helper to get the set of possible words and their corresponding "ideal" heart mappings for different goals
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Define the utility of saying a word given the goal and true hearts
+// Alpha controls the rationality/consistency of the speaker
+var alpha = 5; 
+
+var speaker_utility = function(word, hearts, goal) {
+  var lm = literal_meaning({word: word, hearts: hearts});
+  
+  if (goal === 'honest') {
+    return lm;
+  } else if (goal === 'nice') {
+    // Nice speaker prefers words that map to high hearts (4 or 5)
+    // We calculate the literal meaning of this word IF the hearts were perfect (5)
+    // AND we add a bonus if the word itself is generally positive?
+    // Actually, simpler: A nice speaker acts as if the hearts are 5.
+    var lm_nice = literal_meaning({word: word, hearts: 5});
+    // Mix it? Or just use lm_nice? 
+    // If I use lm_nice, 'amazing' gets max score. 'bad' gets min score.
+    return lm_nice;
+  } else if (goal === 'mean') {
+    // Mean speaker acts as if the hearts are 1.
+    var lm_mean = literal_meaning({word: word, hearts: 1});
+    return lm_mean;
+  }
+};
+
+// The distribution over what Peter says given his state and goal
+var peter_said = function(hearts, goal) {
+  return Infer({method: 'enumerate'}, function() {
+    var utilities = map(function(w) {
+      return alpha * speaker_utility(w, hearts, goal);
+    }, words);
+    
+    // Softmax over utilities to get probabilities
+    var probs = softmax(utilities);
+    
+    var choice = categorical(probs, words);
+    return choice;
+  });
+};
+
+var model = function() {
+  // 1. Peter's true feeling
+  // Conditioned to be 3 hearts as per the prompt
+  var hearts = mem(function() {
+     return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+  });
+  condition(hearts === 3);
+  
+  // 2. Peter's goal
+  // Uniform prior over honest, nice, mean
+  var goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+  
+  // 3. Peter's utterance
+  // We observe that he said "bad"
+  observe(peter_said(hearts, goal), 'bad');
+  
+  return {
+    goal: goal
+  };
+};
+
+// Query 1: Probability goal is honest
+var posterior = Infer({method: 'enumerate', model: model});
+print("Query 1 (Honest):", expectation(posterior, function(s) { return s.goal === 'honest' ? 1 : 0; }));
+
+// Query 2: Probability goal is nice
+print("Query 2 (Nice):", expectation(posterior, function(s) { return s.goal === 'nice' ? 1 : 0; }));
+
+// Query 3: Probability goal is mean
+print("Query 3 (Mean):", expectation(posterior, function(s) { return s.goal === 'mean' ? 1 : 0; }));
+```
+<END_SCRATCHPAD>

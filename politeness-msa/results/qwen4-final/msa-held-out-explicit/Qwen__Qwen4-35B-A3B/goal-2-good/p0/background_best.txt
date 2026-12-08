@@ -1,0 +1,58 @@
+<START_SCRATCHPAD>
+Emma has an actual feeling about the app, represented as a number of hearts from 1 (worst) to 5 (best). This is given as evidence: Emma felt 2 hearts.
+
+Emma also has a primary goal that shapes her communication: she can be honest (wanting to accurately convey how good the app was), nice (wanting to make Wendy feel good), or mean (wanting to make Wendy feel bad). Each person's dominant goal varies; we model it as drawn from a categorical distribution over these three options with equal prior probability.
+
+Given Emma's actual feeling (hearts) and her goal, Emma chooses what word to say from the set {terrible, bad, okay, good, amazing}. The `literal_meaning` function maps each word-heart pair to a score between 0 and 1 indicating how well that word describes a feeling of that intensity. For an honest speaker, the probability of saying a word is proportional to its literal meaning for the actual feeling — words that accurately describe the feeling are more likely. For a nice speaker, the probability is shifted toward words whose literal meaning is higher than the actual feeling (i.e., words that flatter). For a mean speaker, the probability is shifted toward words whose literal meaning is lower than the actual feeling (i.e., words that harshen). Specifically, a pragmatic speaker model uses a weighted combination: the utility of saying word w when feeling h under goal g is computed by combining the literal accuracy of w for h with the desirability of making the listener feel a certain way. An honest speaker maximizes literal accuracy; a nice speaker maximizes the product of literal accuracy and how positive the utterance makes the listener feel; a mean speaker does the opposite.
+
+A listener (Wendy) who hears "good" would reason backward: given that someone said "good," what goals might they have had? If the listener knows the speaker's actual feeling was 2 hearts, they can infer that saying "good" (which doesn't match 2 hearts well literally) suggests the speaker was not being fully honest but rather being nice (or at least not mean). But in our queries, we want the posterior over goals given both the observed feeling and the utterance.
+
+The model structure:
+1. Emma's actual feeling (hearts) — conditioned to 2.
+2. Emma's goal — drawn from categorical {honest, nice, mean} with uniform prior.
+3. What Emma said — drawn from a distribution over {terrible, bad, okay, good, amazing} that depends on hearts and goal. The distribution uses literal_meaning to compute how well each word matches the true feeling, then adjusts based on the goal:
+   - Honest: probability proportional to literal_meaning(word, hearts)
+   - Nice: probability proportional to literal_meaning(word, hearts) * (bonus for words that are more positive than the feeling warrants, i.e., words that would make the listener feel better than the truth)
+   - Mean: probability proportional to literal_meaning(word, hearts) * (bonus for words that are more negative than warranted)
+
+Actually, let me think more carefully. A cleaner approach: the speaker picks a word to maximize some utility. Under honesty, utility = literal_meaning(word, hearts). Under niceness, utility = literal_meaning(word, hearts) + bonus for making listener feel good (where making them feel good means the word implies a higher rating than the truth). Under meanness, utility includes a penalty for making them feel good / bonus for making them feel bad.
+
+We can model this as: for each candidate word w, compute:
+- accuracy = literal_meaning(w, hearts) — how truthful w is
+- positivity = literal_meaning(w, 5) — how positive the word sounds generally (or simply the index/valence of the word)
+- The speaker samples from softmax(α_honest * accuracy + α_nice * positivity + α_mean * (-positivity)) where the weights depend on the goal.
+
+Simpler: for each goal, define a scoring function over words:
+- Honest: score(w) = literal_meaning(w, hearts)
+- Nice: score(w) = literal_meaning(w, hearts) + λ * max(0, literal_meaning(w, 4) - literal_meaning(w, hearts)) — rewards words that are more positive than warranted
+- Mean: score(w) = literal_meaning(w, hearts) + λ * max(0, literal_meaning(w, hearts) - literal_meaning(w, 2)) — rewards words that are more negative than warranted
+
+Then convert scores to probabilities via softmax.
+
+Let me reconsider. A simpler and more standard approach:
+
+For each word w in {terrible, bad, okay, good, amazing}:
+- Let acc = literal_meaning(w, hearts) — accuracy/truthfulness
+- Let valence = the position of w on the scale (e.g., terrible=0, bad=1, okay=2, good=3, amazing=4, normalized to 0-1)
+- For honest goal: utility = acc
+- For nice goal: utility = acc + β * valence (where β controls how much niceness matters)
+- For mean goal: utility = acc - β * valence
+
+Then sample from softmax(utility / temperature).
+
+This captures: an honest person says what's accurate; a nice person biases toward positive words; a mean person biases toward negative words.
+
+Now for the concept trace:
+
+- emma_hearts: Emma's actual feeling (conditioned to 2)
+- emma_goal: Emma's dominant communicative goal (honest/nice/mean)
+- what_emma_said: the word Emma chose to say, depending on emma_hearts and emma_goal
+
+<START_CONCEPT_TRACE>
+- emma_hearts
+- emma_goal
+- what_emma_said
+  - depends on: emma_hearts, emma_goal
+</END_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+<END_SCRATCHPAD>

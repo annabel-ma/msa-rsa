@@ -1,0 +1,102 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Jake's true feeling about the app on a scale from 1 heart (worst) to 5 hearts (best).
+    // We use a uniform prior over heart levels since Kevin had no idea what people thought.
+    var jake_hearts_prior = mem(function({person}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Jake wanted to be nice is a binary disposition.
+    // Some people have a general tendency toward niceness; we draw it from a prior.
+    var wanted_to_be_nice_fn = mem(function({person}) {
+      return flip(0.5)
+    })
+
+    // The set of possible utterances Jake could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Jake's true hearts and whether he wanted to be nice, compute effective hearts.
+    // A nice speaker shifts their perceived rating upward by 1 heart level (capped at 5),
+    // so that they communicate a more positive assessment than they truly feel.
+    var effective_hearts = function({hearts, wanted_to_be_nice}) {
+      return wanted_to_be_nice ? Math.min(hearts + 1, 5) : hearts
+    }
+
+    // The speaker model: given true hearts and niceness, produces a distribution over utterances.
+    // Uses Infer with factor() to build a proper distribution object.
+    var speaker = function(hearts, wanted_to_be_nice) {
+      return Infer({method: 'enumerate', model: function() {
+        var eff = effective_hearts({hearts: hearts, wanted_to_be_nice: wanted_to_be_nice})
+        var word = uniformDraw(words)
+        factor(literal_meaning({word: word, hearts: eff}))
+        return word
+      }})
+    }
+
+    // Draw Jake's true hearts and niceness
+    var jake_hearts = jake_hearts_prior({person: 'jake'})
+    var jake_wanted_to_be_nice = wanted_to_be_nice_fn({person: 'jake'})
+
+    // CONDITIONS
+    // Jake wanted to be nice.
+    condition(jake_wanted_to_be_nice == true)
+
+    // "Your app was bad," Jake said to Kevin.
+    observe(speaker(jake_hearts, jake_wanted_to_be_nice), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's app?
+    return {
+      query1: jake_hearts
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

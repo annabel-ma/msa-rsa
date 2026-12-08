@@ -1,0 +1,108 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // Mika's actual feeling about the dance (1-5 hearts scale)
+    var mika_hearts = mem(function() {
+        uniformDraw([1, 2, 3, 4, 5])
+    })();
+
+    // Mika draws goal weights for being honest, nice, and mean.
+    // These vary from person to person and situation to situation.
+    // We use independent Beta distributions for each goal weight.
+    var goal_weights = mem(function() {
+        return [beta(2, 2), beta(2, 2), beta(2, 2)]
+    })();
+
+    // Mika selects an utterance based on her hearts rating and goal weights.
+    // She weighs each candidate word by how well it matches her true feeling
+    // (honesty pull), how positive it makes the listener feel (niceness pull),
+    // and how negative it makes them feel (meanness pull).
+    var speaker_said = function({hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var word_hearts = [1, 2, 3, 4, 5]
+
+            var utilities = mapIndexed(function(i, word) {
+                var lm = literal_meaning({word: word, hearts: hearts})
+                var wm = literal_meaning({word: word, hearts: word_hearts[i]})
+                var honesty_utility = -Math.pow(lm - wm, 2) * 10
+                var niceness_utility = wm
+                var meanness_utility = 1 - wm
+                return goal_weights[0] * honesty_utility +
+                       goal_weights[1] * niceness_utility +
+                       goal_weights[2] * meanness_utility
+            }, words)
+
+            // Manually compute softmax since WebPPL may not have a built-in softmax
+            var max_u = max(function(x) { return x }, utilities)
+            var exp_utilities = map(function(u) { return Math.exp(u - max_u) }, utilities)
+            var sum_exp = sum(exp_utilities)
+            var probabilities = map(function(eu) { return eu / sum_exp }, exp_utilities)
+
+            return categorical({ps: probabilities, vs: words})
+        }})
+    }
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's dance deserved 2 out of 5 hearts.
+    condition(mika_hearts == 2)
+
+    // "Your dance was terrible," Mika said to Hailey.
+    observe(speaker_said({hearts: mika_hearts}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: argMax(function(w) { return w }, goal_weights) === 0,
+        query2: argMax(function(w) { return w }, goal_weights) === 1,
+        query3: argMax(function(w) { return w }, goal_weights) === 2
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

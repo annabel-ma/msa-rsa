@@ -1,0 +1,104 @@
+# score: 5.0
+<START_SCRATCHPAD>
+In this scenario, Kevin has just seen Jake's presentation and is asked for his opinion. We need to model the causal chain from Kevin's true feelings to what he actually says, accounting for social motivations that can distort communication.
+
+Kevin's true feeling about the presentation is represented as a number of hearts on a scale from 1 (terrible) to 5 (amazing). This is an internal state that reflects how Kevin genuinely evaluates the presentation quality.
+
+Kevin has a communicative goal that influences how he chooses to express his true feelings. His goal could be to be honest (reporting his true opinion accurately), to be nice (sparing Jake's feelings by saying something more positive than he truly feels), or to be mean (saying something more negative than he truly feels, perhaps to criticize or hurt). These goals represent different social motivations that shape what Kevin decides to say.
+
+When Kevin chooses what to say, he maps his true feeling and his goal into one of five possible utterances: terrible, bad, okay, good, or amazing. Each word corresponds to a range of hearts through literal meanings. An honest speaker would choose the word whose literal meaning best matches their true feeling. A nice speaker would shift toward more positive words regardless of their true feeling. A mean speaker would shift toward more negative words. The mapping from goal plus hearts to utterance involves both the literal appropriateness of each word given the hearts and the motivational bias introduced by the goal.
+
+Jake does not know Kevin's true feelings or goals; he only observes what Kevin says. When we observe Kevin's utterance along with knowledge of his actual hearts, we can reason backward about which goal is most likely to have produced that particular utterance given those hearts.
+
+<START_CONCEPT_TRACE>
+- hearts
+- goal
+- kevin_said
+  - depends on: hearts, goal, literal_meaning
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map hearts to utterance given a goal
+var utterance_from_hearts_and_goal = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    // For each word, compute how well it matches the hearts literally
+    var literal_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts});
+    }, words);
+    
+    if (goal === 'honest') {
+        // Choose the word that best matches true feeling
+        return argMax(function(i) { return literal_scores[i]; }, literal_scores);
+    } else if (goal === 'nice') {
+        // Shift toward more positive words: boost scores for positive words
+        var boosted = mapIndexed(function(i, score) {
+            // Add bonus for more positive words (higher index = more positive)
+            return score + 0.3 * i / 4;
+        }, literal_scores);
+        return argMax(function(i) { return boosted[i]; }, boosted);
+    } else { // mean
+        // Shift toward more negative words: boost scores for negative words
+        var boosted = mapIndexed(function(i, score) {
+            // Add bonus for more negative words (lower index = more negative)
+            return score + 0.3 * (4 - i) / 4;
+        }, literal_scores);
+        return argMax(function(i) { return boosted[i]; }, boosted);
+    }
+};
+
+var model = function() {
+    // Kevin's true feeling: conditioned to be 2 hearts
+    var hearts_val = mem(function() { return 2; });
+    
+    // Kevin's goal
+    var goal_val = mem(function() {
+        return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean']);
+    });
+    
+    // What Kevin says depends on his hearts and goal
+    var said = mem(function() {
+        return utterance_from_hearts_and_goal(hearts_val, goal_val);
+    });
+    
+    // Observe that Kevin said "good"
+    observe(function() { return said; }, 'good');
+    
+    return {
+        hearts: hearts_val,
+        goal: goal_val,
+        said: said
+    };
+};
+
+// CONDITIONS
+// Kevin actually felt that Jake's presentation deserved 2 out of 5 hearts.
+condition(hearts('kevin') == 2)
+
+// "Your presentation was good," Kevin said to Jake.
+observe(kevin_said(), "good")
+
+// QUERIES
+// Query 1: How likely is Kevin's goal to be honest?
+Infer({method: 'enumerate', model: function() { 
+    var goal = mem(function() { return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean']) }); 
+    factor(goal === 'honest' ? 1 : -1e9); 
+    return goal 
+}})
+
+// Query 2: How likely is Kevin's goal to be nice?
+Infer({method: 'enumerate', model: function() { 
+    var goal = mem(function() { return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean']) }); 
+    factor(goal === 'nice' ? 1 : -1e9); 
+    return goal 
+}})
+
+// Query 3: How likely is Kevin's goal to be mean?
+Infer({method: 'enumerate', model: function() { 
+    var goal = mem(function() { return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean']) }); 
+    factor(goal === 'mean' ? 1 : -1e9); 
+    return goal 
+}})
+```
+<END_SCRATCHPAD>

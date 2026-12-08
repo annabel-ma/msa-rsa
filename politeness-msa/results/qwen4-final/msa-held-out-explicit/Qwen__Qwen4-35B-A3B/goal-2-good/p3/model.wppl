@@ -1,0 +1,73 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    
+    // The set of possible utterances for describing a performance
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The set of possible communicative goals when giving feedback
+    var goals = ['honest', 'nice', 'mean']
+
+    // Prior over goals: each person may prioritize honesty, niceness, or meanness differently
+    var goalPrior = mem(function() {
+        return uniformDraw(goals)
+    })
+
+    // How Jasmine actually felt about the recital performance, on a scale from 1 heart (worst) to 5 hearts (best)
+    var hearts_felt = mem(function(person) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Distribution over what Jasmine could say to Victoria, given her feeling and goal.
+    // An honest speaker picks words that match their true feeling (literal meaning).
+    // A nice speaker upgrades language to make the listener feel good (prefers more positive words).
+    // A mean speaker downgrades language to make the listener feel bad (prefers more negative words).
+    // There is noise so speakers don't always perfectly execute their goal.
+    var jasmine_said = function(person) {
+        return Infer({method: 'enumerate', model: function() {
+            var h = hearts_felt(person)
+            var g = goalPrior()
+            var utt = uniformDraw(utterances)
+
+            // Honest: prefer words that literally match the true feeling
+            var score_honest = literal_meaning({word: utt, hearts: h})
+
+            // Nice: prefer words more positive than warranted (upward bias by 2 hearts)
+            var nice_hearts = Math.min(h + 2, 5)
+            var score_nice = literal_meaning({word: utt, hearts: nice_hearts})
+
+            // Mean: prefer words more negative than warranted (downward bias by 2 hearts)
+            var mean_hearts = Math.max(h - 2, 1)
+            var score_mean = literal_meaning({word: utt, hearts: mean_hearts})
+
+            var score = g === 'honest' ? 8 * score_honest :
+                        g === 'nice' ? 6 * score_nice :
+                                       6 * score_mean
+
+            factor(score)
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Jasmine actually felt that Victoria's recital performance deserved 2 out of 5 hearts.
+    condition(hearts_felt('jasmine') == 2)
+    // "Your recital performance was good," Jasmine said to Victoria.
+    observe(jasmine_said('victoria'), 'good')
+
+    // QUERIES
+    // Query 1: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var g = goalPrior()
+    return {
+        query1: g == 'honest',
+        query2: g == 'nice',
+        query3: g == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

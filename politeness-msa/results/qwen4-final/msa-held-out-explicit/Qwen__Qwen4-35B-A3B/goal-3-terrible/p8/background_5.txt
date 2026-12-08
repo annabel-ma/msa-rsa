@@ -1,0 +1,167 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Wendy) is giving feedback to the creator of a presentation (Emma). The core of the model involves Wendy's internal state, her communicative goals, and the resulting utterance.
+
+First, we must model Wendy's actual feeling about the presentation. This is represented by a continuous or discrete variable `wendys_hearts`, ranging from 1 (worst) to 5 (best). In the specific condition provided, this value is fixed at 3.
+
+Next, we model Wendy's communicative intent. She chooses a goal: "honest", "nice", or "mean". These goals are not equally likely; they depend on personality or context, but for this general model, we can treat them as drawn from a prior distribution over these three options.
+
+Then, we model how Wendy translates her feeling (`wendys_hearts`) and her goal into an utterance. She has a set of possible words: "terrible", "bad", "okay", "good", "amazing". Each word corresponds to a range of hearts or a "literal meaning" score.
+- If her goal is **Honest**, she chooses the word that best matches her actual hearts rating. For example, if she felt 3 hearts, she would likely say "okay".
+- If her goal is **Nice**, she chooses a word that is more positive than her actual feeling (e.g., saying "good" when she felt "okay").
+- If her goal is **Mean**, she chooses a word that is more negative than her actual feeling (e.g., saying "terrible" when she felt "okay").
+
+The probability of choosing a specific word given the hearts and the goal depends on how well that word aligns with the strategy defined by the goal. We can use the `literal_meaning` helper function to map words to heart values (0 to 1 scale) and calculate the utility of saying a word given the goal and true feeling.
+
+Finally, Emma (the listener) hears the utterance. To answer the queries, we must infer which goal was active. Since the prompt asks for probabilities based on what Wendy *said* ("Your presentation was terrible"), we condition on the observation of this utterance. The inference engine will then calculate the posterior probability of each goal ("honest", "nice", "mean") given that Wendy said "terrible". Intuitively, if Wendy felt 3 hearts (average) but said "terrible" (very bad), the "honest" goal becomes unlikely, while "mean" becomes very likely.
+
+**Concept Trace Structure:**
+1.  **Wendy's Feeling**: `wendys_hearts` (Conditioned to 3).
+2.  **Wendy's Goal**: `wendys_goal` (Categorical: honest, nice, mean).
+3.  **Word Meanings**: Helper function to map words to scores.
+4.  **Speaker Model (Utterance Generation)**: `wendys_speech`. Depends on `wendys_hearts` and `wendys_goal`. It calculates the probability of each word based on how well it fits the goal's definition relative to the true feeling.
+5.  **Queries**: Infer `wendys_goal` conditioned on `wendys_speech`.
+
+<START_CONCEPT_TRACE>
+- wendys_hearts
+- wendys_goal
+- literal_meaning
+- wendys_speech
+  - depends on: wendys_hearts, wendys_goal, literal_meaning
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper to convert categorical index to string if needed, though WebPPL handles strings in categorical usually.
+// We need a way to define the relationship between Goals and Word Choices.
+
+var model = function() {
+  
+  // 1. Wendy's actual feeling
+  // Condition: Wendy actually felt that Emma's presentation deserved 3 out of 5 hearts.
+  var wendys_hearts = mem(function() {
+     return uniformDraw([1, 2, 3, 4, 5])
+  });
+  condition(wendys_hearts == 3);
+
+  // 2. Wendy's Goal
+  // Prior over goals: Honest, Nice, Mean. 
+  // Assuming a uniform prior for the sake of the model unless specified otherwise.
+  var wendys_goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ["honest", "nice", "mean"])
+  });
+
+  // 3. Speech Generation
+  // Wendy chooses a word from: "terrible", "bad", "okay", "good", "amazing"
+  // We model the probability of choosing a word based on the goal and the true feeling.
+  
+  var words = ["terrible", "bad", "okay", "good", "amazing"];
+  
+  // Calculate the "ideal" heart level for each word using the provided helper.
+  // literal_meaning({word: 'good', hearts: 4}) returns 0..1. 
+  // We invert this logic: for a given word, what is its "score"?
+  // Actually, literal_meaning takes a word and a hearts count and returns how well it describes it.
+  // So for a candidate word W, we can check literal_meaning({word: W, hearts: wendys_hearts}).
+  
+  var word_scores = map(function(word) {
+    return literal_meaning({word: word, hearts: wendys_hearts})
+  }, words);
+  
+  // Define the strategy for each goal.
+  // Honest: Maximize match with truth. Probability proportional to word_score.
+  // Nice: Maximize positivity. We want words that describe HIGH hearts, regardless of truth? 
+  //       Or do we want to shift the perception? 
+  //       Usually "Nice" means saying something better than the truth.
+  //       We can model this by looking at the "valence" of the word.
+  //       Let's assume the order of words corresponds to valence: terrible < bad < okay < good < amazing.
+  
+  // We need a mapping of words to their intrinsic valence (index in list).
+  var word_valences = [0, 1, 2, 3, 4]; 
+  
+  // True valence of the feeling
+  var true_valence_index = wendys_hearts - 1; // 0 to 4
+  
+  // Calculate log-probabilities for each word given the goal
+  // We use a softmax-like approach or explicit factors.
+  
+  var speech_dist = Infer({method: 'enumerate', model: function() {
+    var chosen_word = uniformDraw(words);
+    
+    // We add a factor to bias the choice towards the goal.
+    
+    if (wendys_goal() == "honest") {
+      // Prefer words that accurately reflect wendys_hearts
+      // Use the literal_meaning score (0 to 1) as a weight.
+      // Add a small epsilon to avoid zero probability
+      var fit = literal_meaning({word: chosen_word, hearts: wendys_hearts});
+      factor(10 * fit); 
+      
+    } else if (wendys_goal() == "nice") {
+      // Prefer words with high valence (positive words)
+      // Ideally, we want to say something better than the truth, but "Amazing" might be too fake.
+      // We prefer words that are generally positive.
+      var valence = word_valences[words.indexOf(chosen_word)];
+      // Bias towards higher indices (good/amazing)
+      factor(valence); 
+      
+    } else if (wendys_goal() == "mean") {
+      // Prefer words with low valence (negative words)
+      var valence = word_valences[words.indexOf(chosen_word)];
+      // Bias towards lower indices (terrible/bad)
+      factor(4 - valence); 
+    }
+    
+    return chosen_word;
+  }});
+
+  // 4. Observation
+  // "Your presentation was terrible," Wendy said to Emma.
+  observe(speech_dist, "terrible");
+
+  return {
+    goal: wendys_goal()
+  };
+};
+
+// Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest?
+var p_honest = Infer({method: 'enumerate', model: model}, function(state) {
+  return state.goal == "honest";
+}).mean();
+
+print("Probability of Honest:", p_honest);
+
+// Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice?
+var p_nice = Infer({method: 'enumerate', model: model}, function(state) {
+  return state.goal == "nice";
+}).mean();
+
+print("Probability of Nice:", p_nice);
+
+// Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean?
+var p_mean = Infer({method: 'enumerate', model: model}, function(state) {
+  return state.goal == "mean";
+}).mean();
+
+print("Probability of Mean:", p_mean);
+```
+<END_SCRATCHPAD>

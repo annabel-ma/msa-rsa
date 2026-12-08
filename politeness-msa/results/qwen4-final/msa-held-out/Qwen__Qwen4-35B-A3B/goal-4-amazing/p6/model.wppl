@@ -1,0 +1,74 @@
+<START_WEBPPL_MODEL>
+
+// Helper: given a hearts value and a goal, return the distribution over utterances
+var utteranceDistribution = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Determine the shift in effective hearts based on goal
+  // Nice speakers inflate their assessment; mean speakers deflate it.
+  var shift = goal === 'nice' ? uniformDraw([1, 2]) :
+              goal === 'mean' ? -uniformDraw([1, 2]) :
+              0
+  var effective_hearts = Math.min(Math.max(hearts + shift, 1), 5)
+
+  // Compute how well each word describes the (possibly shifted) feeling
+  var probs = map(function(word) {
+    return literal_meaning({word: word, hearts: effective_hearts})
+  }, words)
+
+  // Add a small floor to avoid zero probabilities
+  var floored_probs = map(function(p) { return Math.max(p, 0.01) }, probs)
+
+  // Normalize to ensure valid probability distribution
+  var total = sum(floored_probs)
+  var normalized_probs = map(function(p) { return p / total }, floored_probs)
+
+  return categorical({vs: words, ps: normalized_probs})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Jasmine's true feeling about the cake on a scale from 1 heart (worst) to 5 hearts (best).
+  var jasmine_hearts = mem(function({athlete}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Jasmine's goal when responding: honest (convey true opinion), nice (inflate positively), or mean (deflate negatively).
+  var jasmine_goal_prior = mem(function() {
+    return uniformDraw(['honest', 'nice', 'mean'])
+  })
+
+  // What Jasmine said depends on her true feeling and her goal.
+  // We use Infer to marginalize over the shift uncertainty inside utteranceDistribution.
+  var jasmine_said = mem(function() {
+    var hearts = jasmine_hearts({athlete: 'jasmine'})
+    var goal = jasmine_goal_prior()
+    return Infer({method: 'enumerate', model: function() {
+      return utteranceDistribution(hearts, goal)
+    }})
+  })
+
+  // CONDITIONS
+  // Jasmine actually felt that Victoria's cake deserved 4 out of 5 hearts.
+  condition(jasmine_hearts({athlete: 'jasmine'}) == 4)
+
+  // "Your cake was amazing," Jasmine said to Victoria.
+  observe(jasmine_said(), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: jasmine_goal_prior() == 'honest',
+    query2: jasmine_goal_prior() == 'nice',
+    query3: jasmine_goal_prior() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

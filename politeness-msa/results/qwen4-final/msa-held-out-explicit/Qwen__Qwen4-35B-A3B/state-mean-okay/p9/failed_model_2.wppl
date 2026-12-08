@@ -1,0 +1,111 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp2rg9gxro.wppl:122
+
+121|     // "Your dance was okay," Bob said to John.
+122|     observe(bob_said_dist(), "okay")
+     ----^
+123|
+*/
+<START_WEBPPL_MODEL>
+// Model: Bob's communication about John's tap dance performance
+// Based on the RSA-style pragmatic speaker model with honesty, niceness, and meanness goals
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Bob watched John's dance and formed a genuine feeling about it.
+    // The true feeling is on a scale from 1 heart (worst) to 5 hearts (best).
+    // We model this as a uniform prior over the five levels since we have no
+    // additional information about the dance quality before hearing what Bob said.
+    var bob_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Each person has three communicative goals whose importance varies:
+    // - Honesty: choosing words that accurately reflect how good the work was
+    // - Niceness: choosing words that make the person feel good
+    // - Meanness: choosing words that make the person feel bad
+    // Goal weights are drawn per person and situation.
+    var speakerGoalWeights = mem(function(person) {
+        var honesty_weight = gamma({shape: 2, scale: 2})   // How much they care about being accurate
+        var niceness_weight = gamma({shape: 2, scale: 2})   // How much they care about being kind
+        var meanness_weight = gamma({shape: 2, scale: 2})   // How much they care about being mean
+        return {
+            honesty: honesty_weight,
+            niceness: niceness_weight,
+            meanness: meanness_weight
+        }
+    })
+
+    // Whether a person wanted to be mean in this situation.
+    // This is a separate binary flag indicating the meanness goal was active/strong.
+    var wanted_to_be_mean = function(person) {
+        var weights = speakerGoalWeights(person)
+        // A person "wanted to be mean" if their meanness weight is relatively high
+        // compared to other goals. We use a threshold-based approach.
+        return weights.meanness > 1.5
+    }
+
+    // The five possible utterances Bob could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The word choice depends on Bob's true hearts and his goals.
+    // We model this as a distribution over utterances where:
+    // - literalMeaning gives how well each word matches the true feeling (honesty drive)
+    // - Niceness pushes toward more positive words
+    // - Meanness pushes toward more negative words
+    var bob_said_dist = function() {
+        var hearts = bob_hearts('bob')
+        var weights = speakerGoalWeights('bob')
+
+        // For each utterance, compute a utility score combining all three goals.
+        var utilities = map(function(utt) {
+            // Literal meaning: how well does this word describe the true feeling?
+            var lm = literal_meaning({word: utt, hearts: hearts})
+
+            // Niceness component: how positive is this word for John?
+            // More positive words score higher on niceness.
+            var niceness_score = literal_meaning({word: utt, hearts: 5})
+
+            // Meanness component: how negative is this word for John?
+            // More negative words score higher on meanness.
+            var meanness_score = literal_meaning({word: utt, hearts: 1})
+
+            // Combined utility: weighted sum of the three goal contributions
+            return weights.honesty * lm + weights.niceness * niceness_score - weights.meanness * meanness_score
+        }, utterances)
+
+        // Convert utilities to probabilities via softmax
+        var max_util = max(function(u) { return u }, utilities)
+        var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(eu) { return eu / total }, exp_utilities)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Bob wanted to be mean.
+    condition(wanted_to_be_mean('bob'))
+    // "Your dance was okay," Bob said to John.
+    observe(bob_said_dist(), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bob actually felt about John's dance?
+    return {
+        query1: bob_hearts('bob')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

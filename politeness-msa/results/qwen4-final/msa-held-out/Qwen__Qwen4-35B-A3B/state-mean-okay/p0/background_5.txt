@@ -1,0 +1,84 @@
+# score: 5.0
+<START_SCRATCHPAD>
+Jasmine gave a presentation and asked Victoria what she thought. We need to model how Victoria's true feelings, her desire to be mean, and her utterance interact.
+
+Victoria has a true feeling about the presentation, represented as a number of hearts from 1 (terrible) to 5 (amazing). This is drawn from some prior distribution over these five levels.
+
+Victoria also has a dispositional tendency: she wanted to be mean. Being mean means she wants to say something worse than she truly feels — she will shade her report downward relative to her true hearts.
+
+When Victoria speaks, she chooses among the five possible words: terrible, bad, okay, good, amazing. Each word corresponds to a heart level (terrible=1, bad=2, okay=3, good=4, amazing=5). A literal speaker would simply report their true feeling. However, a mean speaker distorts their report downward by some amount. The degree of distortion depends on how much they want to be mean. If Victoria wanted to be mean, she shifts her reported hearts down by at least one level from her true feeling, choosing a word that understates her true opinion. She still must pick a valid word (between terrible and amazing), so if her true feeling is already at the minimum, she cannot go lower.
+
+The mapping from hearts to words uses the literal meaning function: each word describes a certain heart level well. A mean speaker picks a word whose associated heart level is below her true hearts, preferring the word that is most uncharitable while still being plausible.
+
+Jasmine did not know what people thought, so she is uncertain. She hears Victoria say "okay" and needs to infer Victoria's true feelings. Since Victoria was mean, hearing "okay" suggests Victoria's true feelings may have been higher than okay — perhaps good or amazing — because a mean person would understate. But there is uncertainty about how mean Victoria was and what her true baseline feeling was.
+
+The model involves:
+- A prior over Victoria's true hearts (1-5, roughly uniform or slightly positive).
+- Whether Victoria wanted to be mean (conditioned to be true here).
+- Given her true hearts and meanness, a distribution over which word she says, where mean speakers shift downward.
+- Observing the word "okay" and inferring the true hearts.
+
+Key dependencies:
+- Victoria's true hearts are drawn from a prior.
+- Victoria's meanness disposition affects how she maps true hearts to an utterance.
+- The utterance is observed, and we infer the true hearts.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- wantedToBeMean
+- speaker
+  - depends on: heartsPrior, wantedToBeMean
+- hearts
+  - depends on: heartsPrior
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// FUNCTIONS
+
+var heartsPrior = function() {
+  // Prior over Victoria's true feeling: 1 to 5 hearts, roughly uniform with slight positive lean
+  return categorical([0.15, 0.15, 0.2, 0.25, 0.25], [1, 2, 3, 4, 5])
+};
+
+var wantedToBeMean = function(name) {
+  // Whether this person wanted to be mean - this will be conditioned
+  return flip(0.3)
+};
+
+var speaker = function(hearts) {
+  var mean = wantedToBeMean('victoria')
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // If mean, shift the reported hearts down
+  var target_hearts = mean ? Math.max(1, hearts - uniformDraw([1, 2])) : hearts
+  
+  // Map target_hearts to a word using literal_meaning scores
+  // Each word corresponds to a heart level
+  var word_heart_levels = [1, 2, 3, 4, 5]
+  
+  // Score each word based on how well it matches the target hearts
+  var scores = map(function(wl) {
+    return literal_meaning({word: words[word_heart_levels.indexOf(wl)], hearts: target_hearts})
+  }, word_heart_levels)
+  
+  // Convert to probabilities via softmax-like approach
+  var total = sum(scores)
+  var probs = map(function(s) { return s / total }, scores)
+  
+  return categorical(probs, words)
+};
+
+// MODEL
+var model = function() {
+  var h = mem(heartsPrior())
+  condition(wantedToBeMean('victoria'))
+  observe(speaker(h), 'okay')
+  return {hearts: h}
+};
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

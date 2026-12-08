@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpm7bkdwrc.wppl:94
+
+93|   // "Your review was okay," Greg said to Colin.
+94|   observe(greg_said(), "okay")
+    --^
+95|
+*/
+<START_WEBPPL_MODEL>
+// Model: Greg's communicative goals influence his word choice about Colin's review.
+
+var model = function() {
+  // Greg actually felt that Colin's review deserved some number of hearts (1-5).
+  var greg_hearts = mem(function(person) {
+    return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+  })
+
+  // Prior over Greg's primary communicative goal.
+  var greg_goal_prior = mem(function(person) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Candidate words Greg could use to describe the review.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Utility for each candidate word under each possible goal.
+  // literal_meaning returns how well a word describes a feeling between 0 and 1.
+  var literal_meaning_utility = function({word, hearts, goal}) {
+    var match = literal_meaning({word: word, hearts: hearts})
+
+    if (goal == 'honest') {
+      // Being honest means choosing the word that best matches the true feeling.
+      return match
+    } else if (goal == 'nice') {
+      // Being nice means saying something more positive than the true feeling.
+      // With only 1 heart, even "okay" is flattering relative to "terrible".
+      return Math.max(match, 0.75)
+    } else {
+      // Being mean means saying something worse than the true feeling.
+      // With only 1 heart, there is little room to be meaner, so all words are poor.
+      return Math.max(0, 0.25 - match)
+    }
+  }
+
+  // Temperature controls randomness in Greg's word choice.
+  var temperature = 0.2
+
+  // Greg chooses an utterance stochastically based on his true feeling and dominant goal.
+  // Uses factor() for numerical stability instead of manual softmax.
+  var greg_said = function() {
+    var hearts = greg_hearts('greg')
+    var goal = greg_goal_prior('greg')
+    var word = uniformDraw(utterances)
+    var utility = literal_meaning_utility({word: word, hearts: hearts, goal: goal})
+    factor(utility / temperature)
+    return word
+  }
+
+  // CONDITIONS
+  // Greg actually felt that Colin's review deserved 1 out of 5 hearts.
+  condition(greg_hearts('greg') == 1)
+  // "Your review was okay," Greg said to Colin.
+  observe(greg_said(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Greg said, how likely do you think it is that Greg's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Greg said, how likely do you think it is that Greg's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Greg said, how likely do you think it is that Greg's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: greg_goal_prior('greg') == 'honest',
+    query2: greg_goal_prior('greg') == 'nice',
+    query3: greg_goal_prior('greg') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

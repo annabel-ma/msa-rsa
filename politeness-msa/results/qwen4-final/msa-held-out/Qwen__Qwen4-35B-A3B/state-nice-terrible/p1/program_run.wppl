@@ -1,0 +1,130 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank et al. RSA-style pragmatic communication with politeness modulation.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The true quality of the monologue on a 1-to-5 heart scale.
+    var monologue_quality = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Albert's private assessment of the monologue, influenced by its true quality but with perceptual noise.
+    var alberts_hearts_about_monologue = mem(function() {
+        var quality = monologue_quality()
+        // Probability that Albert's perceived hearts match the true quality exactly
+        var p_match = 0.6
+        // Remaining probability spread over adjacent levels
+        var remaining = (1 - p_match) / 2
+        var ps = map(function(q) {
+            if (q == quality) return p_match
+            else if (Math.abs(q - quality) == 1) return remaining
+            else return 0.001
+        }, [1, 2, 3, 4, 5])
+        return categorical({vs: [1, 2, 3, 4, 5], ps: ps})
+    })
+
+    // Whether Albert wanted to be nice (a general disposition).
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.7)
+    })
+
+    // Helper: compute the probability of each utterance given hearts and niceness.
+    var utterance_prob_of = function(utterance, hearts, is_nice) {
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // Compute how well each word describes Albert's actual feeling (0 to 1)
+        var base_scores = map(function(u) {
+            return literal_meaning({word: u, hearts: hearts})
+        }, utterances)
+
+        // When being nice, add extra weight to more positive words
+        var niceness_bonus = is_nice ? [0.0, 0.05, 0.1, 0.2, 0.3] : [0.0, 0.0, 0.0, 0.0, 0.0]
+
+        // Combined scores determine word choice probabilities; ensure minimum floor of 0.001
+        var combined = mapIndexed(function(i, u) {
+            var score = base_scores[i] + niceness_bonus[i]
+            return Math.max(score, 0.001)
+        }, utterances)
+
+        // Normalize to get a proper distribution
+        var total = sum(combined)
+        var probs = map(function(c) { return c / total }, combined)
+
+        // Return the probability of the specific utterance
+        var idx = _.indexOf(utterances, utterance)
+        return probs[idx]
+    }
+
+    // Albert's utterance to Frank about the monologue, returned as a distribution via Infer.
+    var albert_said_to_frank = mem(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = alberts_hearts_about_monologue()
+            var is_nice = wanted_to_be_nice('albert')
+            var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var utterance = uniformDraw(utterances)
+            factor(Math.log(utterance_prob_of(utterance, hearts, is_nice)))
+            return utterance
+        }})
+    })
+
+    // CONDITIONS
+    // Albert wanted to be nice.
+    condition(wanted_to_be_nice('albert'))
+    // "Your monologue was terrible," Albert said to Frank.
+    observe(albert_said_to_frank(), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Albert actually felt about Frank's monologue?
+    return {
+        query1: alberts_hearts_about_monologue()
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

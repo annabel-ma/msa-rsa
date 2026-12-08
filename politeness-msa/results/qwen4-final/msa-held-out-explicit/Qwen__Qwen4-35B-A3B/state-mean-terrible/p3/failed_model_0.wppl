@@ -1,0 +1,116 @@
+/* ERROR:
+dist { params: { mu: 0, sigma: 1 } }
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: map words to heart levels
+var word_to_hearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+var all_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Emma's true feeling about the dance (1-5 hearts), uniform prior since we have no info
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Goal weights for a person in a situation: honesty, niceness, meanness
+// Each weight is drawn independently from a standard distribution
+var goalWeights = function({person}) {
+  var honesty_weight = Math.exp(gaussian(0, 1))
+  var niceness_weight = Math.exp(gaussian(0, 1))
+  var meanness_weight = Math.exp(gaussian(0, 1))
+  return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+}
+
+// Whether a person wanted to be mean (meanness weight is high relative to others)
+var wanted_to_be_mean = function(person) {
+  var weights = goalWeights({person: person})
+  return weights.meanness > weights.honesty && weights.meanness > weights.niceness
+}
+
+// Utility of saying a given word, combining three goals:
+// - Honesty: how well the word matches the true feeling (using literal_meaning)
+// - Niceness: higher heart-level words make the person feel good
+// - Meanness: lower heart-level words make the person feel bad
+var utility_of_word = function({word, hearts, weights}) {
+  var word_heart = word_to_hearts[word]
+  
+  // Honesty component: how accurately the word describes the true feeling
+  var honesty_utility = literal_meaning({word: word, hearts: hearts})
+  
+  // Niceness component: normalized so higher hearts = better (range roughly 0 to 1)
+  var niceness_utility = (word_heart - 1) / 4
+  
+  // Meanness component: normalized so lower hearts = better (range roughly 0 to 1)
+  var meanness_utility = (5 - word_heart) / 4
+  
+  return weights.honesty * honesty_utility + 
+         weights.niceness * niceness_utility + 
+         weights.meanness * meanness_utility
+}
+
+// What Emma said to Wendy about Wendy's dance
+// Emma draws her own hearts and goal weights internally, then picks a word via softmax
+var what_emma_said = function({person}) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = heartsPrior()
+    var weights = goalWeights({person: person})
+    
+    // Compute utilities for each possible word
+    var utilities = map(function(word) {
+      return utility_of_word({word: word, hearts: hearts, weights: weights})
+    }, all_words)
+    
+    // Softmax over utilities with temperature parameter
+    var temperature = 1.0
+    var max_utility = max(function(w) {return w}, utilities)
+    var log_probs = map(function(u) {
+      return u / temperature - max_utility / temperature
+    }, utilities)
+    var probs = map(function(lp) {
+      return Math.exp(lp)
+    }, log_probs)
+    var total = sum(probs)
+    var normalized_probs = map(function(p) {
+      return p / total
+    }, probs)
+    
+    return categorical({vs: all_words, ps: normalized_probs})
+  }})
+}
+
+// Query: How Emma actually felt about the dance (hearts value 1-5)
+var emma_felt_about_dance = function() {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = heartsPrior()
+    var weights = goalWeights({person: 'emma'})
+    factor(Math.log(utility_of_word({word: 'terrible', hearts: hearts, weights: weights}) + 0.01))
+    return hearts
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Emma wanted to be mean.
+  condition(wanted_to_be_mean('emma'))
+  // "Your dance was terrible," Emma said to Wendy.
+  observe(what_emma_said({person: 'wendy'}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Emma actually felt about Wendy's dance?
+  return {
+    query1: emma_felt_about_dance()
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

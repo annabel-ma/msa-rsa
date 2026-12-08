@@ -1,0 +1,138 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: maps each utterance to its implied heart level (1-5)
+var utterance_heart_level = function(utt) {
+  var utts = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var hearts = [1, 2, 3, 4, 5]
+  return hearts[utts.indexOf(utt)]
+}
+
+// Custom softmax since WebPPL doesn't have a built-in softmax function
+var my_softmax = function(scores) {
+  var max_score = Math.max.apply(null, scores)
+  var exps = map(function(s) { return Math.exp(s - max_score) }, scores)
+  var total = sum(exps)
+  return map(function(e) { return e / total }, exps)
+}
+
+var model = function() {
+  // Mika's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior is uniform over all five levels.
+  var mika_felt_about_poem = mem(function({person, author}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal strengths for honesty, niceness, and meanness, drawn independently.
+  // Each is a continuous weight between 0 and 1 reflecting how much that goal matters.
+  var goal_strengths = mem(function({person}) {
+    return {
+      honesty: beta(2, 2),   // centered around 0.5, varies widely
+      niceness: beta(2, 2),
+      meanness: beta(2, 2)
+    }
+  })
+
+  // The five possible utterances Mika could choose from.
+  var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Mika chooses an utterance based on her true feeling and her communicative goals.
+  // Probability of each utterance is determined by a weighted combination of:
+  //   (1) Honesty utility: closeness of utterance's implied heart level to true feeling
+  //   (2) Niceness utility: whether saying this makes the author feel better than truth
+  //   (3) Meanness utility: whether saying this makes the author feel worse than truth
+  var mika_said = mem(function({person, author}) {
+    return Infer({method: 'enumerate', model: function() {
+      var felt = mika_felt_about_poem({person: person, author: author})
+      var goals = goal_strengths({person: person})
+
+      // Compute raw scores for each utterance option
+      var raw_scores = map(function(utt) {
+        var target = utterance_heart_level(utt)
+
+        // Honesty utility: how close the utterance is to the true feeling (Gaussian kernel)
+        var honesty_util = Math.exp(-Math.pow(target - felt, 2) / 2)
+
+        // Niceness utility: higher when the utterance implies a better rating than truth
+        var niceness_util = Math.max(0, target - felt) / 4
+
+        // Meanness utility: higher when the utterance implies a worse rating than truth
+        var meanness_util = Math.max(0, felt - target) / 4
+
+        // Weighted combination plus small baseline for uniform exploration
+        return goals.honesty * honesty_util +
+               goals.niceness * niceness_util +
+               goals.meanness * meanness_util +
+               0.01
+      }, utterance_options)
+
+      // Use softmax to convert scores to probabilities
+      var probs = my_softmax(raw_scores)
+      return categorical({vs: utterance_options, ps: probs})
+    }})
+  })
+
+  // Mika wanted to be nice: her niceness goal strength is high relative to other goals.
+  var wanted_to_be_nice = function(person) {
+    var goals = goal_strengths({person: person})
+    return goals.niceness > goals.honesty && goals.niceness > goals.meanness
+  }
+
+  // CONDITIONS
+  // Mika wanted to be nice.
+  condition(wanted_to_be_nice('mika'))
+  // "Your poem was bad," Mika said to Hailey.
+  observe(mika_said({person: 'mika', author: 'hailey'}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's poem?
+  return {
+    query1: mika_felt_about_poem({person: 'mika', author: 'hailey'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

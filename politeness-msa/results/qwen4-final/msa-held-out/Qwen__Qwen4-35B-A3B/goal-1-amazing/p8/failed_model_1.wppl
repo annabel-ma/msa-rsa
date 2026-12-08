@@ -1,0 +1,99 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp2lovpe23.wppl:88
+
+87|     }, words)
+88|     return categorical(words, mixed)
+    -----------^
+89|   }
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of possible utterances Grace could use, ordered from most negative to most positive.
+var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+// The prior over goals is uniform across honest, nice, and mean.
+var goalPrior = function() {
+  return uniformDraw(["honest", "nice", "mean"])
+}
+
+// Given her true feeling (hearts) and her goal, Grace chooses a word.
+// If honest, she picks a word proportional to its literal meaning for her feeling.
+// If nice, she tends toward positive words with some residual honesty.
+// If mean, she tends toward negative words with some residual honesty.
+var grace_said = cache(function(hearts, goal) {
+  // Compute the literal meaning of each word for this heart level.
+  var lm = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+
+  // Base probabilities from literal meaning, with a small floor so no word is impossible.
+  var floor = 0.01
+  var base_ps = map(function(p) { return p + floor }, lm)
+
+  // Normalize base probabilities.
+  var base_sum = sum(base_ps)
+  var base_normalized = map(function(p) { return p / base_sum }, base_ps)
+
+  if (goal === "honest") {
+    // Honest speaker: word chosen proportional to literal meaning.
+    return categorical(words, base_normalized)
+  } else if (goal === "nice") {
+    // Nice speaker: boost positive words (good, amazing), suppress negative ones.
+    // We blend the honest distribution with a strong preference for positive words.
+    var nice_boost = [0.05, 0.1, 0.2, 0.3, 0.35] // prior tilt toward positive words
+    var nice_sum = sum(nice_boost)
+    var nice_normalized = map(function(p) { return p / nice_sum }, nice_boost)
+    // Mix: 70% nice-tilted, 30% honest.
+    var mixed = mapIndexed(function(i, _) {
+      return 0.7 * nice_normalized[i] + 0.3 * base_normalized[i]
+    }, words)
+    return categorical(words, mixed)
+  } else {
+    // Mean speaker: boost negative words (terrible, bad), suppress positive ones.
+    var mean_boost = [0.35, 0.3, 0.2, 0.1, 0.05] // prior tilt toward negative words
+    var mean_sum = sum(mean_boost)
+    var mean_normalized = map(function(p) { return p / mean_sum }, mean_boost)
+    // Mix: 70% mean-tilted, 30% honest.
+    var mixed = mapIndexed(function(i, _) {
+      return 0.7 * mean_normalized[i] + 0.3 * base_normalized[i]
+    }, words)
+    return categorical(words, mixed)
+  }
+})
+
+var model = function() {
+  // Grace's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Grace's goal is drawn from the prior.
+  var goal = goalPrior()
+
+  // CONDITIONS
+  // Grace actually felt that Heather's app deserved 1 out of 5 hearts.
+  condition(hearts() == 1)
+  // "Your app was amazing," Grace said to Heather.
+  observe(grace_said(hearts(), goal), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

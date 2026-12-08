@@ -1,0 +1,133 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     -------------------------^
+203| }
+
+    at /tmp/tmpk83oejzs.wppl:7
+
+6| var max = function(f, ar){ 
+7|     return maxWith(f, ar)[1]
+   -----------^
+8| }
+*/
+<START_WEBPPL_MODEL>
+// Model: Zack's communicative goals and utterance choice about Steven's recital
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The available utterances form an ordinal scale from negative to positive.
+  var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+  // Each utterance maps to a target heart level on the 1-to-5 scale,
+  // representing what the utterance conveys about quality (in hearts).
+  var utterance_heart_map = function(utt) {
+    return utt == "terrible" ? 1 :
+           utt == "bad"      ? 2 :
+           utt == "okay"     ? 3 :
+           utt == "good"     ? 4 :
+                               5
+  }
+
+  // Zack's true feeling about the recital: how many hearts (1=worst to 5=best)
+  // he genuinely thought the performance deserved.
+  var zacks_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Zack's goal weights for being honest, nice, and mean.
+  // These vary from person to person and situation to situation.
+  // We use three independent exponential(1) draws normalized to sum to 1,
+  // giving a Dirichlet(1,1,1)-like distribution over three non-negative weights.
+  var zacks_goal_weights = mem(function() {
+    var raw = mapN(function(x) { return exponential(1) }, 3)
+    var total = sum(raw)
+    return {
+      honest: raw[0] / total,
+      nice:   raw[1] / total,
+      mean:   raw[2] / total
+    }
+  })
+
+  // Temperature parameter controlling stochasticity in utterance choice.
+  var temperature = 1
+
+  // Compute the pressure each utterance exerts given Zack's hearts and goals.
+  // Uses literal_meaning to get how well each word describes the true feeling,
+  // then adds niceness/meanness pressures based on the gap between
+  // the utterance's conveyed hearts and the actual hearts.
+  var utterance_pressure = function(utt, hearts, weights) {
+    var utt_hearts = utterance_heart_map(utt)
+    var diff = utt_hearts - hearts
+
+    // Honesty: how well the utterance literally describes the true feeling (0 to 1).
+    var honesty_score = literal_meaning({word: utt, hearts: hearts})
+
+    // Niceness: prefer utterances that convey more than the truth (positive diff).
+    var niceness_score = diff + 5
+
+    // Meanness: prefer utterances that convey less than the truth (negative diff).
+    var meanness_score = -diff + 5
+
+    // Weighted combination of pressures.
+    return weights.honest * honesty_score +
+           weights.nice   * niceness_score +
+           weights.mean   * meanness_score
+  }
+
+  // Softmax over the utterances' pressures, producing a valid probability
+  // distribution (all entries non-negative and summing to 1).
+  var softmax = function(scores) {
+    var m = max(scores)
+    var exps = map(function(s) { return Math.exp((s - m) / temperature) }, scores)
+    var Z = sum(exps)
+    return map(function(e) { return e / Z }, exps)
+  }
+
+  // Zack's speech model: chooses an utterance probabilistically based on
+  // the weighted pressures of all candidate utterances via softmax.
+  var zacks_speech = mem(function() {
+    var hearts = zacks_hearts()
+    var weights = zacks_goal_weights()
+
+    // Compute a pressure score for each utterance.
+    var scores = map(function(utt) {
+      return utterance_pressure(utt, hearts, weights)
+    }, utterances)
+
+    // Convert scores to a valid probability distribution and sample.
+    var ps = softmax(scores)
+    return categorical({vs: utterances, ps: ps})
+  })
+
+  // CONDITIONS
+  // Zack actually felt that Steven's recital performance deserved 4 out of 5 hearts.
+  condition(zacks_hearts() == 4)
+  // "Your recital performance was okay," Zack said to Steven.
+  observe(zacks_speech(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var weights = zacks_goal_weights()
+  var goal_names = ["honest", "nice", "mean"]
+  var goal_weight_list = [weights.honest, weights.nice, weights.mean]
+  var dominant_goal = goal_names[argMax(function(g) { return g.weight },
+                                        mapIndexed(function(i, name) { return {name: name, weight: goal_weight_list[i]} }, goal_names))]
+  return {
+    query1: dominant_goal == "honest",
+    query2: dominant_goal == "nice",
+    query3: dominant_goal == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

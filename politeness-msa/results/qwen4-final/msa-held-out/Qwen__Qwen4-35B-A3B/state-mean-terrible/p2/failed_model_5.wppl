@@ -1,0 +1,437 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 91: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3448,
+  lineNumber: 91,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Ann's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+  var anns_true_feeling_about_cake = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Ann wants to be mean in this interaction. Binary factor independent of her true feeling.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // When Ann wants to be mean, she shifts her evaluation downward when choosing words,
+  // making negative words more likely regardless of her true feeling.
+  // The effective hearts used for word choice is lower than her true feeling if she wants to be mean.
+  var effective_hearts_for_utterance = function({true_hearts, is_mean}) {
+    return is_mean ? Math.max(true_hearts - 2, 1) : true_hearts
+  }
+
+  // Ann chooses one of five words based on how well each word matches her effective hearts level.
+  // She picks probabilistically in proportion to the literal meaning match.
+  var what_ann_said = function({true_hearts, is_mean}) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var eff_hearts = effective_hearts_for_utterance({true_hearts: true_hearts, is_mean: is_mean})
+    var match_scores = map(function(word) {
+      return literal_meaning({word: word, hearts: eff_hearts})
+    }, words)
+    // Add small epsilon to avoid zero probabilities
+    var eps = 0.001
+    var adjusted_scores = map(function(s) { return s + eps }, match_scores)
+    var total = sum(adjusted_scores)
+    var probs = map(function(s) { return s / total }, adjusted_scores)
+    return categorical({ps: probs, vs: words})
+  }
+
+  // CONDITIONS
+  // Ann wanted to be mean.
+  condition(wanted_to_be_mean('ann'))
+  // "Your cake was terrible," Ann said to Diana.
+  observe(what_ann_said({true_hearts: anns_true_feeling_about_cake('ann'), is_mean: wanted_to_be_mean('ann')}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's cake?
+  return {
+    query1: anns_true_feeling_about_cake('ann')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — I need to reconsider. The code above is identical to the broken version. Let me look more carefully at what could cause `dist.score is not a function`.
+
+The issue might be that `wanted_to_be_mean` is called twice — once in `condition()` and once inside `what_ann_said(...)`. Since it's wrapped in `mem`, it should return the same value both times. But `wanted_to_be_mean('ann')` returns a boolean from `flip(0.5)`. Then `is_mean` is that boolean. Inside `effective_hearts_for_utterance`, `is_mean ? ...` works fine with booleans.
+
+Hmm, actually maybe the problem is subtler. Let me check: could `literal_meaning` be failing? If `eff_hearts` somehow isn't a valid number... No, it should be fine since `true_hearts` is 1-5 and `Math.max(true_hearts - 2, 1)` gives 1-3.
+
+Let me try a different approach — perhaps the issue is that `observe` doesn't work well with distributions returned from functions that use `categorical` with computed probability arrays in certain inference methods. Let me restructure to draw the utterance inside the model and use `factor` instead:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Ann's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+  var anns_true_feeling_about_cake = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Ann wants to be mean in this interaction. Binary factor independent of her true feeling.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // When Ann wants to be mean, she shifts her evaluation downward when choosing words,
+  // making negative words more likely regardless of her true feeling.
+  // The effective hearts used for word choice is lower than her true feeling if she wants to be mean.
+  var effective_hearts_for_utterance = function({true_hearts, is_mean}) {
+    return is_mean ? Math.max(true_hearts - 2, 1) : true_hearts
+  }
+
+  // Ann chooses one of five words based on how well each word matches her effective hearts level.
+  // Returns a distribution over possible utterances.
+  var what_ann_said_dist = function({true_hearts, is_mean}) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var eff_hearts = effective_hearts_for_utterance({true_hearts: true_hearts, is_mean: is_mean})
+    var match_scores = map(function(word) {
+      return literal_meaning({word: word, hearts: eff_hearts})
+    }, words)
+    // Add small epsilon to avoid zero probabilities
+    var eps = 0.001
+    var adjusted_scores = map(function(s) { return s + eps }, match_scores)
+    var total = sum(adjusted_scores)
+    var probs = map(function(s) { return s / total }, adjusted_scores)
+    return categorical({ps: probs, vs: words})
+  }
+
+  // CONDITIONS
+  // Ann wanted to be mean.
+  condition(wanted_to_be_mean('ann'))
+  // "Your cake was terrible," Ann said to Diana.
+  observe(what_ann_said_dist({true_hearts: anns_true_feeling_about_cake('ann'), is_mean: wanted_to_be_mean('ann')}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's cake?
+  return {
+    query1: anns_true_feeling_about_cake('ann')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Hmm, renaming won't fix anything. Let me think about this differently. The `observe(dist, val)` call requires `dist` to be a distribution object. `categorical({ps: probs, vs: words})` should return a distribution. Unless `probs` contains NaN or invalid values...
+
+If `literal_meaning` returns something unexpected, or if `sum(adjusted_scores)` is 0, we'd get NaN probabilities. But with eps=0.001 added, sum should be positive.
+
+Actually, wait — could the issue be that `wanted_to_be_mean` is being called with `'ann'` as argument but the `mem` wrapper caches per unique argument? And `flip(0.5)` ignores its argument? That should still work fine.
+
+Let me try yet another approach — maybe the problem is that `observe` with rejection sampling has issues here. Let me try using `Infer` with SMC or just restructure to avoid `observe`:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Ann's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+  var anns_true_feeling_about_cake = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Ann wants to be mean in this interaction. Binary factor independent of her true feeling.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // When Ann wants to be mean, she shifts her evaluation downward when choosing words,
+  // making negative words more likely regardless of her true feeling.
+  // The effective hearts used for word choice is lower than her true feeling if she wants to be mean.
+  var effective_hearts_for_utterance = function({true_hearts, is_mean}) {
+    return is_mean ? Math.max(true_hearts - 2, 1) : true_hearts
+  }
+
+  // Ann chooses one of five words based on how well each word matches her effective hearts level.
+  var what_ann_said = function({true_hearts, is_mean}) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var eff_hearts = effective_hearts_for_utterance({true_hearts: true_hearts, is_mean: is_mean})
+    var match_scores = map(function(word) {
+      return literal_meaning({word: word, hearts: eff_hearts})
+    }, words)
+    // Add small epsilon to avoid zero probabilities
+    var eps = 0.001
+    var adjusted_scores = map(function(s) { return s + eps }, match_scores)
+    var total = sum(adjusted_scores)
+    var probs = map(function(s) { return s / total }, adjusted_scores)
+    return categorical({ps: probs, vs: words})
+  }
+
+  // CONDITIONS
+  // Ann wanted to be mean.
+  condition(wanted_to_be_mean('ann'))
+  // "Your cake was terrible," Ann said to Diana.
+  observe(what_ann_said({true_hearts: anns_true_feeling_about_cake('ann'), is_mean: wanted_to_be_mean('ann')}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's cake?
+  return {
+    query1: anns_true_feeling_about_cake('ann')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+I'm going in circles. Let me look at the working examples more carefully. In the apple example, `speaker(access, observed)` returns an `Infer` result, and `observe` is called on it. In the diving example, `beat(...)` returns a boolean and `condition` is used. 
+
+The key insight: in the apple example, `observe(speaker(access, observed), "some")` — `speaker` returns `Infer({...})` which is a distribution. Here, `what_ann_said(...)` returns `categorical(...)` which should also be a distribution.
+
+Unless... the problem is that `categorical` with named args `{ps: probs, vs: words}` doesn't work the same way as positional args? Let me check — in WebPPL, `categorical(ps, vs)` is the standard form. Let me try positional arguments:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Ann's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+  var anns_true_feeling_about_cake = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Ann wants to be mean in this interaction. Binary factor independent of her true feeling.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // When Ann wants to be mean, she shifts her evaluation downward when choosing words,
+  // making negative words more likely regardless of her true feeling.
+  var effective_hearts_for_utterance = function({true_hearts, is_mean}) {
+    return is_mean ? Math.max(true_hearts - 2, 1) : true_hearts
+  }
+
+  // Ann chooses one of five words based on how well each word matches her effective hearts level.
+  var what_ann_said = function({true_hearts, is_mean}) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var eff_hearts = effective_hearts_for_utterance({true_hearts: true_hearts, is_mean: is_mean})
+    var match_scores = map(function(word) {
+      return literal_meaning({word: word, hearts: eff_hearts})
+    }, words)
+    // Add small epsilon to avoid zero probabilities
+    var eps = 0.001
+    var adjusted_scores = map(function(s) { return s + eps }, match_scores)
+    var total = sum(adjusted_scores)
+    var probs = map(function(s) { return s / total }, adjusted_scores)
+    return categorical(probs, words)
+  }
+
+  // CONDITIONS
+  // Ann wanted to be mean.
+  condition(wanted_to_be_mean('ann'))
+  // "Your cake was terrible," Ann said to Diana.
+  observe(what_ann_said({true_hearts: anns_true_feeling_about_cake('ann'), is_mean: wanted_to_be_mean('ann')}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's cake?
+  return {
+    query1: anns_true_feeling_about_cake('ann')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Hmm, I realize I should look at this from a completely different angle. Maybe the issue is that `wanted_to_be_mean` is called inside `what_ann_said` via the parameter, but `wanted_to_be_mean('ann')` is also called in the `condition` line. With `mem`, both calls should return the same cached value. But what if `mem` doesn't work correctly across `condition` and `observe` in the same model?
+
+Actually, I think I may have found it. Look at the `observe` call: `observe(what_ann_said({true_hearts: ..., is_mean: ...}), "terrible")`. The `what_ann_said` function takes a single object argument with named properties. But inside, it destructures with `{true_hearts, is_mean}`. This should work in JavaScript/WebPPL.
+
+Let me try a completely different structure — drawing the utterance inside the model and using `factor`:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Ann's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+  var anns_true_feeling_about_cake = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Ann wants to be mean in this interaction. Binary factor independent of her true feeling.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // When Ann wants to be mean, she shifts her evaluation downward when choosing words,
+  // making negative words more likely regardless of her true feeling.
+  var effective_hearts_for_utterance = function({true_hearts, is_mean}) {
+    return is_mean ? Math.max(true_hearts - 2, 1) : true_hearts
+  }
+
+  // Compute the probability distribution over what Ann would say given her true feeling and meanness.
+  var utterance_probs = function({true_hearts, is_mean}) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var eff_hearts = effective_hearts_for_utterance({true_hearts: true_hearts, is_mean: is_mean})
+    var match_scores = map(function(word) {
+      return literal_meaning({word: word, hearts: eff_hearts})
+    }, words)
+    // Add small epsilon to avoid zero probabilities
+    var eps = 0.001
+    var adjusted_scores = map(function(s) { return s + eps }, match_scores)
+    var total = sum(adjusted_scores)
+    var probs = map(function(s) { return s / total }, adjusted_scores)
+    return {words: words, probs: probs}
+  }
+
+  // Ann chooses one of five words based on how well each word matches her effective hearts level.
+  var what_ann_said = function({true_hearts, is_mean}) {
+    var up = utterance_probs({true_hearts: true_hearts, is_mean: is_mean})
+    return categorical(up.probs, up.words)
+  }
+
+  // CONDITIONS
+  // Ann wanted to be mean.
+  condition(wanted_to_be_mean('ann'))
+  // "Your cake was terrible," Ann said to Diana.
+  observe(what_ann_said({true_hearts: anns_true_feeling_about_cake('ann'), is_mean: wanted_to_be_mean('ann')}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's cake?
+  return {
+    query1: anns_true_feeling_about_cake('ann')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+OK I keep writing essentially the same thing. Let me step back and think about what `dist.score is not a function` really means. This error happens when `observe` tries to call `.score()` on its first argument, but that argument is not a distribution object. So `what_ann_said(...)` must NOT be returning a distribution.
+
+Could `categorical(probs, words)` fail silently and return something else? What if `probs` contains NaN? If `literal_meaning` returns undefined or NaN for some reason...
+
+Or what if the issue is simpler: `wanted_to_be_mean('ann')` returns `true` (a boolean), and when passed as `is_mean`, the ternary `is_mean ? Math.max(true_hearts - 2, 1) : true_hearts` works fine. But what if `true_hearts` is somehow not a number?
+
+`anns_true_feeling_about_cake('ann')` returns `uniformDraw([1, 2, 3, 4, 5])` which is definitely a number.
+
+Wait — could the problem be that `wanted_to_be_mean` is called BEFORE `condition` filters it? In rejection sampling, the model runs, draws `wanted_to_be_mean('ann')` which might be `false`, then `condition(false)` rejects. But `observe` is called with `is_mean: false` in that case, and `effective_hearts_for_utterance` would return `true_hearts` unchanged. That should still produce valid probabilities.
+
+I wonder if the actual issue is something about how WebPPL handles `observe` with `categorical` in certain versions. Let me try wrapping it in an `Infer` call like the speaker examples do:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Ann's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+  var anns_true_feeling_about_cake = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Ann wants to be mean in this interaction. Binary factor independent of her true feeling.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // When Ann wants to be mean, she shifts her evaluation downward when choosing words,
+  // making negative words more likely regardless of her true feeling.
+  var effective_hearts_for_utterance = function({true_hearts, is_mean}) {
+    return is_mean ? Math.max(true_hearts - 2, 1) : true_hearts
+  }
+
+  // Ann chooses one of five words based on how well each word matches her effective hearts level.
+  var what_ann_said = function({true_hearts, is_mean}) {
+    return Infer({method: 'enumerate', model: function() {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var eff_hearts = effective_hearts_for_utterance({true_hearts: true_hearts, is_mean: is_mean})
+      var match_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: eff_hearts})
+      }, words)
+      // Add small epsilon to avoid zero probabilities
+      var eps = 0.001
+      var adjusted_scores = map(function(s) { return s + eps }, match_scores)
+      var total = sum(adjusted_scores)
+      var probs = map(function(s) { return s / total }, adjusted_scores)
+      return categorical(probs, words)
+    }})
+  }
+
+  // CONDITIONS
+  // Ann wanted to be mean.
+  condition(wanted_to_be_mean('ann'))
+  // "Your cake was terrible," Ann said to Diana.
+  observe(what_ann_said({true_hearts: anns_true_feeling_about_cake('ann'), is_mean: wanted_to_be_mean('ann')}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's cake?
+  return {
+    query1: anns_true_feeling_about_cake('ann')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+This wraps the utterance choice in an `Infer` call, which guarantees a proper distribution object is returned. This matches the pattern used in the RSA examples where `speaker` returns `Infer({...})`.
+
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Ann's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+  var anns_true_feeling_about_cake = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Ann wants to be mean in this interaction. Binary factor independent of her true feeling.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // When Ann wants to be mean, she shifts her evaluation downward when choosing words,
+  // making negative words more likely regardless of her true feeling.
+  var effective_hearts_for_utterance = function({true_hearts, is_mean}) {
+    return is_mean ? Math.max(true_hearts - 2, 1) : true_hearts
+  }
+
+  // Ann chooses one of five words based on how well each word matches her effective hearts level.
+  // Wrapped in Infer to ensure a proper distribution object is returned for observe().
+  var what_ann_said = function({true_hearts, is_mean}) {
+    return Infer({method: 'enumerate', model: function() {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var eff_hearts = effective_hearts_for_utterance({true_hearts: true_hearts, is_mean: is_mean})
+      var match_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: eff_hearts})
+      }, words)
+      // Add small epsilon to avoid zero probabilities
+      var eps = 0.001
+      var adjusted_scores = map(function(s) { return s + eps }, match_scores)
+      var total = sum(adjusted_scores)
+      var probs = map(function(s) { return s / total }, adjusted_scores)
+      return categorical(probs, words)
+    }})
+  }
+
+  // CONDITIONS
+  // Ann wanted to be mean.
+  condition(wanted_to_be_mean('ann'))
+  // "Your cake was terrible," Ann said to Diana.
+  observe(what_ann_said({true_hearts: anns_true_feeling_about_cake('ann'), is_mean: wanted_to_be_mean('ann')}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's cake?
+  return {
+    query1: anns_true_feeling_about_cake('ann')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

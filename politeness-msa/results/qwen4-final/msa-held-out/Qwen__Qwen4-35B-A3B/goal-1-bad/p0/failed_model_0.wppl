@@ -1,0 +1,88 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp20rpm4ux.wppl:83
+
+82|   var scores = map(function(u) { return alpha * utterance_score(hearts, goal, u) }, utterances)
+83|   return categorical({vs: utterances, ps: scores})
+    ---------^
+84| }
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker model applied to politeness/honesty
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Barbara's actual feeling: hearts from 1 (worst) to 5 (best)
+var barbara_hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Barbara's communicative goal prior (before hearing anything)
+var barbara_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+}
+
+// How literally accurate an utterance is for a given heart level (0 to 1)
+var literal_accuracy = function(utterance, hearts) {
+  return literal_meaning({word: utterance, hearts: hearts})
+}
+
+// Goal-dependent bias: honest=0, nice favors positive words, mean favors negative words
+var goal_bias = function(goal, utterance) {
+  var utt_index = _.indexOf(utterances, utterance) // 0=terrible ... 4=amazing
+  if (goal === 'honest') {
+    return 0
+  } else if (goal === 'nice') {
+    // Bias toward more positive-sounding words (higher index)
+    return 0.5 * (utt_index - 2)
+  } else { // mean
+    // Bias toward more negative-sounding words (lower index)
+    return 0.5 * (2 - utt_index)
+  }
+}
+
+// Score for choosing an utterance given true feeling and goal
+var utterance_score = function(hearts, goal, utterance) {
+  return literal_accuracy(utterance, hearts) + goal_bias(goal, utterance)
+}
+
+// Barbara's utterance choice: softmax over scores with temperature parameter
+var barbara_said_dist = function(hearts, goal) {
+  var alpha = 5 // inverse temperature controlling rationality of the speaker
+  var scores = map(function(u) { return alpha * utterance_score(hearts, goal, u) }, utterances)
+  return categorical({vs: utterances, ps: scores})
+}
+
+var model = function() {
+  // Draw Barbara's true feeling and communicative goal
+  var hearts = barbara_hearts('barbara')
+  var goal = barbara_goal_prior()
+
+  // CONDITIONS
+  // Barbara actually felt that Stephanie's cookie deserved 1 out of 5 hearts.
+  condition(barbara_hearts('barbara') == 1)
+  // "Your cookie was bad," Barbara said to Stephanie.
+  observe(barbara_said_dist(hearts, goal), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: barbara_goal_prior() == "honest",
+    query2: barbara_goal_prior() == "nice",
+    query3: barbara_goal_prior() == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

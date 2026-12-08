@@ -1,0 +1,106 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:12
+
+11|   var vs = util.isObject(arg) ? arg.vs : arg;
+12|   if (vs.length == 0) {
+    ---------^
+13|     return undefined;
+
+    at /tmp/tmpc2ej60ru.wppl:101
+
+100|     var dist = utterance_distribution(cheryl_hearts(), goal)
+101|     return uniformDraw(dist.vs)
+     -----------^
+102|   }})
+*/
+<START_WEBPPL_MODEL>
+// Possible utterances and their heart-level meanings
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_heart_levels = [1, 2, 3, 4, 5]
+
+// Cheryl's true feeling about the review (conditioned at 5 hearts)
+var cheryl_hearts = function() {
+  return 5
+}
+
+// Prior over communicative goals: people are generally more honest or nice than mean
+var goalPrior = function() {
+  var goals = ['honest', 'nice', 'mean']
+  var ps = [0.5, 0.35, 0.15]
+  return categorical({vs: goals, ps: ps})
+}
+
+// Given a goal and true feeling, compute the distribution over utterances
+var utterance_distribution = function(hearts, goal) {
+  // Compute how well each utterance matches the true feeling using literal_meaning
+  var match_scores = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, utterances)
+
+  if (goal === 'honest') {
+    // Honest speaker: say what you truly feel; probability proportional to literal match
+    return categorical({vs: utterances, ps: match_scores})
+  } else if (goal === 'nice') {
+    // Nice speaker: tends to say positive things regardless of true feeling
+    var nice_adjusted = mapIndexed(function(i, score) {
+      var heart_level = utterance_heart_levels[i]
+      if (heart_level >= 4) {
+        return score * 3 + 0.1
+      } else if (heart_level === 3) {
+        return score * 1.5 + 0.05
+      } else {
+        return score * 0.1 + 0.01
+      }
+    }, match_scores)
+    return categorical({vs: utterances, ps: nice_adjusted})
+  } else {
+    // Mean speaker: tends to say negative or lukewarm things to bring the recipient down
+    var mean_adjusted = mapIndexed(function(i, score) {
+      var heart_level = utterance_heart_levels[i]
+      if (heart_level <= 2) {
+        return score * 3 + 0.1
+      } else if (heart_level === 3) {
+        return score * 1.5 + 0.05
+      } else {
+        return score * 0.1 + 0.01
+      }
+    }, match_scores)
+    return categorical({vs: utterances, ps: mean_adjusted})
+  }
+}
+
+// What Cheryl actually says: wrapped in Infer so observe() can call .score() on the result
+var cheryls_speech = function() {
+  return Infer({method: 'enumerate', model: function() {
+    var goal = goalPrior()
+    var dist = utterance_distribution(cheryl_hearts(), goal)
+    return uniformDraw(dist.vs)
+  }})
+}
+
+var model = function() {
+  // Draw Cheryl's goal for the query
+  var cheryls_goal = goalPrior()
+
+  // CONDITIONS
+  // Cheryl actually felt that Rebecca's review deserved 5 out of 5 hearts.
+  condition(cheryl_hearts() == 5)
+  // "Your review was okay," Cheryl said to Rebecca.
+  observe(cheryls_speech(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: cheryls_goal == "honest",
+    query2: cheryls_goal == "nice",
+    query3: cheryls_goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

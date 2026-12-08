@@ -1,0 +1,108 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmphxiioa6f.wppl:119
+
+118|     // "Your movie was okay," James said to Kyle.
+119|     observe(utteranceDistribution({movie_owner: 'kyle', person: 'james'}), "okay")
+     ----^
+120|
+*/
+<START_WEBPPL_MODEL>
+// A pragmatic speaker model of James's response to Kyle about Kyle's movie.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // James's true feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We use a uniform prior since we have no information about the movie quality.
+    var feltAboutMovie = mem(function({movie_owner}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Goal weights for honesty, niceness, and meanness. These are drawn from a Dirichlet-like distribution.
+    // Each person has different priorities; they sum to 1.
+    var goalWeights = mem(function({person}) {
+      var raw = mapN(function(x) { return exponential(1) }, 3)
+      var total = sum(raw)
+      return {
+        honesty: raw[0] / total,
+        niceness: raw[1] / total,
+        meanness: raw[2] / total
+      }
+    })
+
+    // Whether this person wanted to be honest: their honesty weight is the largest among the three goals.
+    var wantedToBeHonest = function({person}) {
+      var weights = goalWeights({person: person})
+      return weights.honesty >= weights.niceness && weights.honesty >= weights.meanness
+    }
+
+    // The set of possible utterances.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The utility of saying each utterance given James's true feeling and goal weights.
+    // Honesty component: how well the word matches his true feeling (using literal_meaning).
+    // Niceness component: how much the word would make Kyle feel good (higher words = nicer).
+    // Meanness component: how much the word would make Kyle feel bad (lower words = meaner).
+    var utteranceUtility = function({movie_owner, person, utterance}) {
+      var hearts = feltAboutMovie({movie_owner: movie_owner})
+      var weights = goalWeights({person: person})
+
+      // How well does this word describe James's true feeling? (0 to 1)
+      var honesty_utility = literal_meaning({word: utterance, hearts: hearts})
+
+      // Niceness: how positive the word is for the listener. Map utterance index to a 0-1 scale.
+      // terrible=0, bad=1, okay=2, good=3, amazing=4 -> normalize to 0-1
+      var utterance_index = _.indexOf(utterances, utterance)
+      var niceness_utility = utterance_index / 4
+
+      // Meanness: how negative the word is for the listener. Inverse of niceness.
+      var meanness_utility = 1 - (utterance_index / 4)
+
+      // Combined utility weighted by goals
+      return weights.honesty * honesty_utility + 
+             weights.niceness * niceness_utility + 
+             weights.meanness * meanness_utility
+    }
+
+    // Speaker rationality parameter
+    var alpha = 5
+
+    // The distribution over what James could say, given his true feeling and goal weights.
+    // He chooses the utterance with probability proportional to exp(alpha * utility).
+    var utteranceDistribution = function({movie_owner, person}) {
+      var utilities = map(function(u) {
+        return alpha * utteranceUtility({movie_owner: movie_owner, person: person, utterance: u})
+      }, utterances)
+      return categorical({vs: utterances, ps: utilities})
+    }
+
+    // James's true feeling about the movie (the query variable).
+    var jamesFeltAboutMovie = function({movie_owner}) {
+      return feltAboutMovie({movie_owner: movie_owner})
+    }
+
+    // CONDITIONS
+    // James wanted to be honest.
+    condition(wantedToBeHonest({person: 'james'}))
+    // "Your movie was okay," James said to Kyle.
+    observe(utteranceDistribution({movie_owner: 'kyle', person: 'james'}), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think James actually felt about Kyle's movie?
+    return {
+      query1: jamesFeltAboutMovie({movie_owner: 'kyle'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

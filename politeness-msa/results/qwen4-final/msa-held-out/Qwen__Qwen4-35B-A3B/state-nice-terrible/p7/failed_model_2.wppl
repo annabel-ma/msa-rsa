@@ -1,0 +1,75 @@
+/* ERROR:
+ReferenceError: wanted_to_be_nice is not defined
+    at /tmp/tmp4y0arfsx.wppl:93
+
+92|   // "Your recital performance was terrible," Sarah said to Lucy.
+93|   observe(said({person: 'sarah', hearts: hearts}), "terrible")
+    ----------^
+94|
+*/
+<START_WEBPPL_MODEL>
+// FUNCTIONS
+
+var heartsPrior = function() {
+  // Prior over Sarah's true feeling about the recital: 1 to 5 hearts
+  // Slightly positive prior since she attended the recital voluntarily
+  return categorical({ps: [0.1, 0.15, 0.25, 0.25, 0.25], vs: [1, 2, 3, 4, 5]})
+}
+
+var nicenessPrior = function() {
+  // Disposition toward being nice: most people have some tendency toward niceness
+  return flip(0.7)
+}
+
+var effectiveHearts = function(hearts, niceness) {
+  // When someone wants to be nice, they mentally inflate their rating before speaking.
+  // A nice person shifts their perceived quality upward by 1.5 hearts.
+  // If not nice, effective hearts equals true hearts.
+  var shift = niceness ? 1.5 : 0
+  return Math.min(5, hearts + shift)
+}
+
+var said = function({person, hearts}) {
+  // Speaker model: given true hearts and niceness, choose a word.
+  // Niceness inflates the effective hearts used for word selection.
+  var niceness = wanted_to_be_nice(person)
+  var eff = effectiveHearts(hearts, niceness)
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: eff})
+  }, words)
+  // Add a small floor so no probability is exactly zero (required by categorical)
+  var flooredProbs = map(function(p) { return p + 0.001 }, probs)
+  var total = sum(flooredProbs)
+  var normProbs = map(function(p) { return p / total }, flooredProbs)
+  return categorical({ps: normProbs, vs: words})
+}
+
+var wanted_to_be_nice = cache(function(person) {
+  // Returns whether this person has a disposition to be nice
+  return nicenessPrior()
+})
+
+// MODEL
+
+var model = function() {
+  var hearts = mem(heartsPrior())
+
+  // CONDITIONS
+  // Sarah wanted to be nice.
+  condition(wanted_to_be_nice('sarah'))
+
+  // "Your recital performance was terrible," Sarah said to Lucy.
+  observe(said({person: 'sarah', hearts: hearts}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's recital performance?
+  return {
+    query1: hearts
+  }
+}
+
+var posterior = Infer({model: model, method: "enumerate"})
+viz(posterior)
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

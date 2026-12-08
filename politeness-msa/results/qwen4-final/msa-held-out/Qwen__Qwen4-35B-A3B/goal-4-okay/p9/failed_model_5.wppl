@@ -1,0 +1,86 @@
+/* ERROR:
+ReferenceError: categoricalDistribution is not defined
+    at /tmp/tmpdduhh480.wppl:87
+
+86| var speaker_said = function(hearts, goal) {
+87|   return speaker_said_distribution(hearts, goal)
+    ---------^
+88| }
+*/
+<START_WEBPPL_MODEL>
+// Helper: map a word to its heart-level index (1=terrible, 2=bad, 3=okay, 4=good, 5=amazing)
+var word_to_hearts = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  return _.indexOf(words, word) + 1
+}
+
+// The set of possible utterances
+var utterance_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over Peter's true feeling (hearts 1-5), uniform before conditioning
+var peter_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over Peter's communicative goal
+var peter_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given true hearts and a goal, compute the probability distribution over utterances.
+// Honest: proportional to literal_meaning at the true hearts level.
+// Nice: shifted toward more positive words (bonus for higher-rated words).
+// Mean: shifted toward more negative words (bonus for lower-rated words).
+var speaker_said_distribution = function(hearts, goal) {
+  // Compute log-probabilities for each word using ternary expressions
+  var log_probs = map(function(word) {
+    var lm = literal_meaning({word: word, hearts: hearts})
+    var base_log = Math.log(lm + 0.001) // avoid log(0)
+    var shift_bonus = goal === 'nice' ? 0.5 * (word_to_hearts(word) - hearts) :
+                      goal === 'mean' ? 0.5 * (hearts - word_to_hearts(word)) :
+                                        0
+    return base_log + shift_bonus
+  }, utterance_words)
+
+  // Normalize to get probabilities
+  var max_lp = max(function(w) {return w}, log_probs)
+  var probs = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+  var total = sum(probs)
+  var normalized = map(function(p) { return p / total }, probs)
+
+  // Use categoricalDistribution so that observe() can call .score() on it
+  return categoricalDistribution({vs: utterance_words, ps: normalized})
+}
+
+// Returns a distribution over what Peter could say given his true hearts and goal
+var speaker_said = function(hearts, goal) {
+  return speaker_said_distribution(hearts, goal)
+}
+
+var model = function() {
+  // Draw Peter's true feeling and goal
+  var peter_hearts_val = mem(function(person) { return peter_hearts_prior() })
+  var peter_goal_val = mem(function(person) { return peter_goal_prior() })
+
+  // CONDITIONS
+  // Peter actually felt that Ed's cookie deserved 4 out of 5 hearts.
+  condition(peter_hearts_val('peter') == 4)
+  // "Your cookie was okay," Peter said to Ed.
+  observe(speaker_said(peter_hearts_val('peter'), peter_goal_val('peter')), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: peter_goal_val('peter') == 'honest',
+    query2: peter_goal_val('peter') == 'nice',
+    query3: peter_goal_val('peter') == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

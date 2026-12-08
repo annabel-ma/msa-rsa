@@ -1,0 +1,80 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmp4myudl1t.wppl:89
+
+88|   // John wanted to be mean.
+89|   condition(wanted_to_be_mean(weights))
+    --^
+90|   // "Your painting was good," John said to Bob.
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman, RSA model of politeness (literal_meaning helper provided)
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var heart_levels = [1, 2, 3, 4, 5]
+
+// Prior over how John genuinely felt about the painting (1-5 hearts)
+var feelingPrior = function() {
+  return uniformDraw(heart_levels)
+}
+
+// Goal weights vary by person and situation.
+// Weights represent relative importance of honesty, niceness, and meanness.
+// Each weight is drawn from a uniform distribution on (0,1), then normalized.
+var goalWeights = function() {
+  var raw_honesty = uniform(0.01, 1)
+  var raw_niceness = uniform(0.01, 1)
+  var raw_meanness = uniform(0.01, 1)
+  var total = raw_honesty + raw_niceness + raw_meanness
+  return {honesty: raw_honesty / total, niceness: raw_niceness / total, meanness: raw_meanness / total}
+}
+
+// Whether a person's meanness weight is especially high (> 0.3)
+var wanted_to_be_mean = function(weights) {
+  return weights.meanness > 0.3
+}
+
+// Probability of each utterance given John's feeling and goal weights
+// Uses literal_meaning to measure how well each word matches a given heart level
+var utteranceProb = function(feeling, weights) {
+  var log_probs = map(function(utt) {
+    var honesty_score = literal_meaning({word: utt, hearts: feeling})
+    var niceness_score = literal_meaning({word: utt, hearts: 5})
+    var meanness_score = literal_meaning({word: utt, hearts: 1})
+    return weights.honesty * honesty_score +
+           weights.niceness * niceness_score +
+           weights.meanness * meanness_score
+  }, utterances)
+  var total = sum(log_probs)
+  return map(function(lp) { return Math.exp(lp - total) }, log_probs)
+}
+
+var model = function() {
+  // Draw shared latent variables with mem so they are consistent across uses
+  var feeling = mem(function() { return feelingPrior() })
+  var weights = mem(function() { return goalWeights() })
+
+  // CONDITIONS
+  // John wanted to be mean.
+  condition(wanted_to_be_mean(weights))
+  // "Your painting was good," John said to Bob.
+  observe(categorical({vs: utterances, ps: utteranceProb(feeling, weights)}), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's painting?
+  return {
+    query1: feeling
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

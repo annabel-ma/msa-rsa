@@ -1,0 +1,103 @@
+# score: 9.0
+<START_SCRATCHPAD>
+Emma baked cookies and wants to know how they taste. She asks Wendy, who has just tasted a cookie. The situation involves two key hidden variables: what Wendy actually felt about the cookie, and whether Wendy decided to be mean in her response.
+
+Wendy's actual feeling about the cookie is represented on a scale from 1 heart (worst) to 5 hearts (best). This reflects her genuine, private assessment of the cookie's taste. It is drawn from some prior distribution over these five levels, reflecting that Emma's baking could range from bad to excellent.
+
+Wendy has a dispositional tendency toward meanness. In this scenario, we are told she wanted to be mean — this is conditioned as evidence. Whether someone wants to be mean is a latent trait that influences how they choose to communicate their true feelings. A person who wants to be mean is more likely to exaggerate negativity or misrepresent their true opinion when speaking.
+
+Given Wendy's true feeling (in hearts) and her decision to be mean, she produces an utterance from among five possible words: "terrible," "bad," "okay," "good," or "amazing." The mapping from hearts to words is guided by the literal meaning function: each word has a natural association with a certain number of hearts (e.g., "terrible" maps to roughly 1 heart, "amazing" to roughly 5 hearts). However, a mean speaker may strategically shift their utterance downward relative to their true feeling — for instance, saying "terrible" even if the cookie was actually "good" or "okay." The probability of choosing each word depends on both the literal fit between the word and the true feeling, and the degree of meanness, which biases the speaker toward more negative utterances regardless of truth.
+
+Emma does not know Wendy's internal state. When Wendy says something, a listener must reason backward: given that Wendy said "terrible," how likely is it that she truly felt the cookie was terrible versus feeling it was fine but wanting to be mean? The listener knows that Wendy wanted to be mean (conditioned), so they should infer that her utterance may not reflect her true feelings accurately. The pragmatic inference accounts for the possibility that a mean person would say something harsher than what they genuinely think.
+
+The query asks us to recover Wendy's true feeling (1–5 hearts) after observing her utterance of "terrible," taking into account that she wanted to be mean. Because meanness introduces a bias toward negative utterances, hearing "terrible" provides less evidence that the cookie was actually bad compared to if a non-mean person had said it.
+
+Concept trace:
+- wendys_feeling (prior over 1–5 hearts)
+- wanted_to_be_mean (binary disposition, conditioned as true)
+- what_wendy_said (depends on wendys_feeling, wanted_to_be_mean)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- wendys_feeling
+
+- wanted_to_be_mean
+
+- what_wendy_said
+  - depends on: wendys_feeling, wanted_to_be_mean
+</END_CONCEPT_TRACE>
+
+Now I will write the WebPPL model based on this description.
+
+```webppl
+// Helper: the literal meaning of each word at each heart level
+// literal_meaning({word: 'terrible', hearts: h}) gives how well 'terrible' describes h hearts
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Wendy's true feeling about the cookie: uniform prior over 1-5 hearts
+var wendys_feeling = function() {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+// Whether Wendy wanted to be mean
+var wanted_to_be_mean = function(name) {
+  return mem(function() {
+    // Prior: most people don't want to be mean, but some do
+    return flip(0.3);
+  })();
+};
+
+// What Wendy said, given her true feeling and whether she wanted to be mean
+var what_wendy_said = function() {
+  var feeling = wendys_feeling();
+  var mean = wanted_to_be_mean('wendy');
+  
+  // Compute scores for each word based on literal meaning and meanness
+  var scores = map(function(word) {
+    var lm = literal_meaning({word: word, hearts: feeling});
+    // If mean, boost the probability of negative words
+    // Negative words: terrible, bad; positive: good, amazing; neutral: okay
+    var meanBonus = 0;
+    if (mean) {
+      if (word === 'terrible') meanBonus = 3.0;
+      else if (word === 'bad') meanBonus = 1.5;
+      else if (word === 'okay') meanBonus = 0.0;
+      else if (word === 'good') meanBonus = -2.0;
+      else if (word === 'amazing') meanBonus = -3.0;
+    }
+    return lm + meanBonus;
+  }, words);
+  
+  // Convert scores to probabilities via softmax-like normalization
+  var maxScore = max(function(w) { return 0; }, scores); // dummy
+  var total = sum(map(function(s) { return Math.exp(s); }, scores));
+  var probs = map(function(s) { return Math.exp(s) / total; }, scores);
+  
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // Draw latent variables
+  wendys_feeling();
+  wanted_to_be_mean('wendy');
+  
+  // CONDITIONS
+  // Wendy wanted to be mean.
+  condition(wanted_to_be_mean('wendy'));
+  
+  // "Your cookie was terrible," Wendy said to Emma.
+  observe(what_wendy_said(), 'terrible');
+  
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Wendy actually felt?
+  return {
+    wendys_feeling: wendys_feeling()
+  };
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

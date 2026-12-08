@@ -1,0 +1,79 @@
+/* ERROR:
+TypeError: t is not a function
+    at original-msa-replication/node_modules/webppl/src/util.js:44
+
+43|       while (t) {
+44|         t = t()
+    ------------^
+45|       }
+
+    at /tmp/tmpi5_nblql.wppl:65
+
+64|     var speaker = mem(function(person, listener) {
+65|       return Infer({method: 'enumerate', model: function() {
+    -------------^
+66|         var utterance = uniformDraw(['terrible', 'bad', 'okay', 'good', 'amazing'])
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Prior distribution over heart ratings (1=worst to 5=best), centered around 3 with some spread.
+    var felt_hearts_prior = function({person}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    }
+
+    // Whether a given person wants to be nice in their evaluation.
+    var wanted_to_be_nice = function(person) {
+      return flip(0.5)
+    }
+
+    // Maps each utterance to the heart level it literally describes.
+    var utterance_meaning = function(utterance) {
+      var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var hearts = [1, 2, 3, 4, 5]
+      return _.includes(utterances, utterance) ? hearts[utterances.indexOf(utterance)] : 3
+    }
+
+    // A pragmatic speaker chooses an utterance based on how well it matches their true feelings,
+    // adjusted by whether they want to be nice. When wanting to be nice, the effective feeling is
+    // inflated toward positive, making positive utterances more likely and negative ones less likely.
+    var speaker = cache(function(person, listener) {
+      return Infer({method: 'enumerate', model: function() {
+        var utterance = uniformDraw(['terrible', 'bad', 'okay', 'good', 'amazing'])
+        var true_hearts = felt_hearts_prior({person: person})
+        var word_hearts = utterance_meaning(utterance)
+        var nice = wanted_to_be_nice(person)
+
+        // When being nice, inflate the perceived feeling so that saying something
+        // more positive than one truly feels becomes more attractive.
+        var effective_hearts = nice ? Math.min(true_hearts + 1.5, 5) : true_hearts
+
+        // Use literal_meaning to get how well the word describes the (possibly inflated) feeling.
+        var raw_fit = literal_meaning({word: utterance, hearts: effective_hearts})
+
+        // Ensure fit is a valid number before using it as a factor.
+        var fit = (!_.isNumber(raw_fit) || isNaN(raw_fit)) ? 0.001 : Math.max(raw_fit, 0.001)
+
+        factor(fit)
+        return utterance
+      }})
+    })
+
+    // CONDITIONS
+    // Patrick wanted to be nice.
+    condition(wanted_to_be_nice('patrick'))
+    // "Your solo was okay," Patrick said to Nathan.
+    observe(speaker('patrick', 'nathan'), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Patrick actually felt about Nathan's solo?
+    return {
+      query1: felt_hearts_prior({person: 'patrick'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,104 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpw9sc9rlr.wppl:111
+
+110|     // "Your solo was terrible," Mika said to Hailey.
+111|     observe(mika_says('mika'), "terrible")
+     ----^
+112|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Mika's internal evaluation of the solo on a 1-5 heart scale (1=worst, 5=best)
+    var mika_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Mika's relative importance of each communicative goal, drawn independently per person/situation
+    // Each weight is between 0 and 1, representing how much that goal matters
+    var goal_weights = mem(function(person) {
+        return {
+            honest: gaussian(0.5, 0.3),
+            nice: gaussian(0.5, 0.3),
+            mean: gaussian(0.5, 0.3)
+        }
+    })
+
+    // The dominant goal Mika pursues when choosing words, based on normalized goal weights
+    var mika_goal = function(person) {
+        var weights = goal_weights(person)
+        var w_honest = Math.max(weights.honest, 0.01)
+        var w_nice = Math.max(weights.nice, 0.01)
+        var w_mean = Math.max(weights.mean, 0.01)
+        var total = w_honest + w_nice + w_mean
+        var p_honest = w_honest / total
+        var p_nice = w_nice / total
+        var p_mean = w_mean / total
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [p_honest, p_nice, p_mean]})
+    }
+
+    // Maps each possible word to its typical heart value (how many hearts it usually describes)
+    var word_typical_hearts = function(word) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var hearts = [1, 2, 3, 4, 5]
+        return hearts[words.indexOf(word)]
+    }
+
+    // The distribution over words Mika could say, determined by her hearts and active goal
+    // Uses literal_meaning to measure how well each word matches Mika's true feeling,
+    // then modulates by goal direction:
+    //   honest → pick word closest to true feeling
+    //   nice   → shift toward positive-sounding words
+    //   mean   → shift toward negative-sounding words
+    var mika_says = function(person) {
+        var hearts = mika_hearts(person)
+        var goal = mika_goal(person)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var base_probs = map(function(word) {
+            var fit = literal_meaning({word: word, hearts: hearts})
+            if (goal == 'honest') {
+                // Honest: probability proportional to how well the word matches true feeling
+                return Math.pow(fit, 3) + 0.01
+            } else if (goal == 'nice') {
+                // Nice: probability increases with how positive the word sounds
+                var positivity = word_typical_hearts(word) / 5
+                return Math.pow(positivity, 2) * 0.7 + fit * 0.3 + 0.01
+            } else {
+                // Mean: probability increases with how negative the word sounds
+                var negativity = 1 - (word_typical_hearts(word) - 1) / 4
+                return Math.pow(negativity, 2) * 0.7 + fit * 0.3 + 0.01
+            }
+        }, words)
+        return categorical({vs: words, ps: base_probs})
+    }
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's solo deserved 5 out of 5 hearts.
+    condition(mika_hearts('mika') == 5)
+    // "Your solo was terrible," Mika said to Hailey.
+    observe(mika_says('mika'), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: mika_goal('mika') == 'honest',
+        query2: mika_goal('mika') == 'nice',
+        query3: mika_goal('mika') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

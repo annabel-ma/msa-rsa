@@ -1,0 +1,107 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Barbara played a cello solo at a concert. Stephanie heard the solo and formed a genuine internal evaluation of it, represented as a number of hearts from 1 (worst) to 5 (best). This true feeling is drawn from some prior distribution over how people generally rate musical performances — most performances are decent, so the prior is centered around 3 hearts with spread across all five levels.
+
+Stephanie also has a social disposition: she wanted to be nice. This means that when reporting her opinion to Barbara, she is motivated to say something positive or at least not hurtful, rather than reporting her honest assessment. Her niceness creates a gap between what she truly felt and what she communicated.
+
+When Stephanie speaks, she chooses among five possible utterances: "terrible," "bad," "okay," "good," or "amazing." Each utterance maps to a heart level via literal_meaning: terrible=1, bad=2, okay=3, good=4, amazing=5. A fully honest speaker would choose the utterance closest to their true feeling. But because Stephanie wanted to be nice, she biases her choice upward — she is more likely to pick a more positive word than her true feeling warrants, and less likely to pick a negative one. The degree of this bias depends on how much she values being nice: the stronger the niceness motivation, the more she inflates her rating relative to her true belief.
+
+We model Stephanie's utterance choice as a pragmatic decision: she considers each possible utterance and assigns it a probability based on a combination of (a) how well the utterance matches her true feeling (via literal_meaning) and (b) how much the utterance flatters Barbara by being more positive than the truth. The niceness factor adds extra log-probability to utterances that are more positive than her true hearts level, and penalizes utterances that are more negative. The balance between honesty and niceness determines the final distribution over utterances.
+
+Barbara observes Stephanie's utterance. We condition on Stephanie having said "good" (which corresponds to 4 hearts via literal_meaning). Given this observation, we reason backward: if Stephanie was biased toward positivity due to wanting to be nice, then her true feeling was likely lower than 4 hearts. The query asks for Stephanie's actual hearts (1-5), which is inferred by conditioning on both her niceness and her utterance.
+
+Key causal chain:
+1. True feeling (hearts) is drawn first, independently.
+2. Niceness is a known trait (conditioned on).
+3. Utterance is chosen based on true feeling modulated by niceness.
+4. We observe the utterance and infer the true feeling.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- stephanie_hearts_prior
+
+- stephanie_hearts
+  - depends on: stephanie_hearts_prior
+
+- wanted_to_be_nice
+  - depends on: none (conditioned externally)
+
+- utterance_options
+  - depends on: none
+
+- stephanie_said
+  - depends on: stephanie_hearts, wanted_to_be_nice, utterance_options, literal_meaning
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper: map utterance words to heart levels
+var utterance_to_hearts = function(word) {
+    var mapping = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+    return mapping[word];
+};
+
+// Prior over Stephanie's true feeling (1-5 hearts)
+var stephanie_hearts_prior = function() {
+    // Most performances are decent; slight left skew since people tend to be harsher critics
+    return categorical([0.1, 0.15, 0.3, 0.25, 0.2], [1, 2, 3, 4, 5]);
+};
+
+// Whether Stephanie wants to be nice (boolean, conditioned externally)
+var wanted_to_be_nice = function(name) {
+    return mem(function() {
+        return flip(0.7); // base rate: most people want to be somewhat nice
+    })();
+};
+
+// The set of possible utterances
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Stephanie's utterance given her true hearts and niceness
+var stephanie_said = function(observed_utterance) {
+    var true_hearts = mem(stephanie_hearts_prior);
+    var nice = mem(wanted_to_be_nice('stephanie'));
+
+    var dist = Infer({method: 'enumerate', model: function() {
+        var said = uniformDraw(utterance_options);
+        var said_hearts = utterance_to_hearts(said);
+
+        // How well does this utterance match her true feeling?
+        var match_score = literal_meaning({word: said, hearts: true_hearts});
+
+        // Log-prob from matching: higher match = more likely
+        var log_p = Math.exp(match_score * 4.0);
+
+        // Niceness bias: boost utterances that are more positive than true feeling
+        var niceness_bonus = 1.0;
+        if (nice) {
+            var delta = said_hearts - true_hearts;
+            if (delta > 0) {
+                // She says something better than she feels: bonus proportional to inflation
+                niceness_bonus = Math.exp(delta * 1.5);
+            } else if (delta < 0) {
+                // She says something worse than she feels: penalty
+                niceness_bonus = Math.exp(delta * 2.0);
+            }
+        }
+
+        factor(Math.log(log_p * niceness_bonus));
+        return said;
+    }});
+
+    observe(dist, observed_utterance);
+    return true_hearts;
+};
+
+var model = function() {
+    // CONDITIONS
+    condition(wanted_to_be_nice('stephanie'));
+    observe(stephanie_said, "good");
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt about Barbara's solo?
+    return stephanie_said.result; // returns true_hearts
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

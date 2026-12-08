@@ -1,0 +1,130 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmprcgte6l9.wppl:131
+
+130|   // "Your cake was amazing," Chris said to Sean.
+131|   observe(said(), "amazing")
+     --^
+132|
+*/
+<START_WEBPPL_MODEL>
+// Helper: literal_meaning({word, hearts}) returns how well a word describes a feeling (0-1)
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The five possible utterances Chris could use
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Chris's true feeling about the cake on a scale of 1 heart (worst) to 5 hearts (best).
+  // Prior is uniform over the five levels.
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights: how much Chris prioritizes being honest, nice, or mean.
+  // These vary by person and situation. We draw them from a Dirichlet-like distribution.
+  var goal_weights = mem(function() {
+    // Each weight is drawn independently from a gamma-like prior; we normalize.
+    var raw_honest = Math.exp(gaussian(0, 1))
+    var raw_nice   = Math.exp(gaussian(0, 1))
+    var raw_mean   = Math.exp(gaussian(0, 1))
+    var total = raw_honest + raw_nice + raw_mean
+    return {honest: raw_honest / total, nice: raw_nice / total, mean: raw_mean / total}
+  })
+
+  // The dominant goal is whichever weight is highest.
+  var dominant_goal = function() {
+    var w = goal_weights()
+    var goals = ['honest', 'nice', 'mean']
+    var weights = [w.honest, w.nice, w.mean]
+    return argMax(function(i) { return weights[i] }, [0, 1, 2]) === 0 ? 'honest' :
+           argMax(function(i) { return weights[i] }, [0, 1, 2]) === 1 ? 'nice' : 'mean'
+  }
+
+  // How well each word matches the true feeling (literal meaning), using the provided helper.
+  // literal_meaning({word: 'good', hearts: 4}) returns a value between 0 and 1.
+  var word_fit = function(word, h) {
+    return literal_meaning({word: word, hearts: h})
+  }
+
+  // For each word, compute a "shifted hearts" target that reflects what the speaker wants Sean to believe.
+  // Under honesty: shift = 0 (say what you feel).
+  // Under niceness: shift toward 5 (make Sean feel better).
+  // Under meanness: shift toward 1 (make Sean feel worse).
+  var shifted_hearts_for_goal = function(h, goal) {
+    if (goal === 'honest') return h
+    if (goal === 'nice')   return Math.min(5, h + 2)
+    if (goal === 'mean')   return Math.max(1, h - 2)
+  }
+
+  // The utterance distribution given hearts and goal weights.
+  // For each word, the probability is a mixture over goals weighted by goal importance.
+  // Under each goal, the word probability is proportional to how well it matches the shifted feeling.
+  var utterance_distribution = function() {
+    var h = hearts()
+    var w = goal_weights()
+    var goals = ['honest', 'nice', 'mean']
+    var goal_ps = [w.honest, w.nice, w.mean]
+
+    // For each word, compute the mixture probability across goals.
+    var ps = map(function(word) {
+      // For each goal, compute how well this word fits the shifted feeling.
+      var fit_per_goal = map(function(goal) {
+        var shifted = shifted_hearts_for_goal(h, goal)
+        // Use literal_meaning with the shifted hearts value.
+        // Since literal_meaning expects integer hearts, we round.
+        var rounded_shifted = Math.round(shifted)
+        return Math.pow(word_fit(word, rounded_shifted), 2) + 0.001 // small floor to avoid zeros
+      }, goals)
+      // Mixture: weighted average of fit scores across goals.
+      return sum(mapIndexed(function(i, fp) { return goal_ps[i] * fp }, fit_per_goal))
+    }, words)
+
+    // Normalize probabilities.
+    var total_p = sum(ps)
+    var normalized_ps = map(function(p) { return p / total_p }, ps)
+
+    return categorical({vs: words, ps: normalized_ps})
+  }
+
+  // The actual utterance Chris said.
+  var said = function() {
+    return utterance_distribution()
+  }
+
+  // CONDITIONS
+  // Chris actually felt that Sean's cake deserved 2 out of 5 hearts.
+  condition(hearts() === 2)
+
+  // "Your cake was amazing," Chris said to Sean.
+  observe(said(), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var w = goal_weights()
+  var goal_is_honest = w.honest >= w.nice && w.honest >= w.mean
+  var goal_is_nice = w.nice >= w.honest && w.nice >= w.mean
+  var goal_is_mean = w.mean >= w.honest && w.mean >= w.nice
+
+  return {
+    query1: goal_is_honest,
+    query2: goal_is_nice,
+    query3: goal_is_mean
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

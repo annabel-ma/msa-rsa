@@ -1,0 +1,115 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    
+    // The set of possible utterances for describing a performance
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The set of possible communicative goals when giving feedback
+    var goals = ['honest', 'nice', 'mean']
+
+    // Prior over goals: each person may prioritize honesty, niceness, or meanness differently
+    var goalPrior = mem(function() {
+        return uniformDraw(goals)
+    })
+
+    // How Jasmine actually felt about the recital performance, on a scale from 1 heart (worst) to 5 hearts (best)
+    var hearts_felt = mem(function(person) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Distribution over what Jasmine could say to Victoria, given her feeling and goal.
+    // An honest speaker picks words that match their true feeling (literal meaning).
+    // A nice speaker upgrades language to make the listener feel good (prefers more positive words).
+    // A mean speaker downgrades language to make the listener feel bad (prefers more negative words).
+    // There is noise so speakers don't always perfectly execute their goal.
+    var jasmine_said = function(person) {
+        return Infer({method: 'enumerate', model: function() {
+            var h = hearts_felt(person)
+            var g = goalPrior()
+            var utt = uniformDraw(utterances)
+
+            // Honest: prefer words that literally match the true feeling
+            var score_honest = literal_meaning({word: utt, hearts: h})
+
+            // Nice: prefer words more positive than warranted (upward bias by 2 hearts)
+            var nice_hearts = Math.min(h + 2, 5)
+            var score_nice = literal_meaning({word: utt, hearts: nice_hearts})
+
+            // Mean: prefer words more negative than warranted (downward bias by 2 hearts)
+            var mean_hearts = Math.max(h - 2, 1)
+            var score_mean = literal_meaning({word: utt, hearts: mean_hearts})
+
+            var score = g === 'honest' ? 8 * score_honest :
+                        g === 'nice' ? 6 * score_nice :
+                                       6 * score_mean
+
+            factor(score)
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Jasmine actually felt that Victoria's recital performance deserved 2 out of 5 hearts.
+    condition(hearts_felt('jasmine') == 2)
+    // "Your recital performance was good," Jasmine said to Victoria.
+    observe(jasmine_said('victoria'), 'good')
+
+    // QUERIES
+    // Query 1: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var g = goalPrior()
+    return {
+        query1: g == 'honest',
+        query2: g == 'nice',
+        query3: g == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

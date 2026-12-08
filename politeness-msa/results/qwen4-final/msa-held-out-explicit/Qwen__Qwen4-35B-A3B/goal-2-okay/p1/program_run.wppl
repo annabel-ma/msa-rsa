@@ -1,0 +1,131 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Franke & Jäger (2016), Probabilistic Pragmatics, and the RSA framework for politeness/honesty.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The set of possible utterances Kevin could use to describe the movie.
+  var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+  // The valence of each word on a scale from -1 (very negative) to +1 (very positive).
+  // This represents how positive/negative a word is regardless of truth — used by the "nice" and "mean" goals.
+  var wordValence = {
+    "terrible": -1.0,
+    "bad": -0.5,
+    "okay": 0.0,
+    "good": 0.5,
+    "amazing": 1.0
+  }
+
+  // How well each word literally describes a given hearts level (1-5), using the provided helper.
+  // literal_meaning({word: 'good', hearts: 4}) returns how well a word describes a feeling, between 0 and 1.
+  var literalMeaning = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // Prior over hearts (1-5), uniform since we have no prior info before conditioning.
+  var heartsPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  }
+
+  // Kevin's dominant communication goal: honest, nice, or mean.
+  // Each equally likely a priori.
+  var goalPrior = function() {
+    return uniformDraw(["honest", "nice", "mean"])
+  }
+
+  // Utility of saying a given word under a particular goal.
+  // - Honest: how well the word literally matches the true feeling (hearts).
+  // - Nice: how positive the word is (makes the listener feel good).
+  // - Mean: how negative the word is (makes the listener feel bad).
+  var utilityForGoal = function(word, hearts, goal) {
+    if (goal === "honest") {
+      return literalMeaning(word, hearts)
+    } else if (goal === "nice") {
+      return (wordValence[word] + 1) / 2  // maps [-1,1] to [0,1]
+    } else {
+      return (1 - wordValence[word]) / 2  // maps [-1,1] to [0,1], inverted
+    }
+  }
+
+  // Softmax helper: converts utilities to probabilities with a temperature parameter.
+  var softmax = function(utilities, temperature) {
+    var expUtilities = map(function(u) {return Math.exp(u / temperature)}, utilities)
+    var sumExp = sum(expUtilities)
+    return map(function(eu) {return eu / sumExp}, expUtilities)
+  }
+
+  // Pragmatic speaker: Kevin chooses a word based on his true feeling and dominant goal.
+  // Uses noisy utility maximization via softmax with temperature parameter.
+  var saidDistribution = function(hearts, goal) {
+    var utilities = map(function(w) {return utilityForGoal(w, hearts, goal)}, utterances)
+    var probs = softmax(utilities, 5) // temperature ~5
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // CONDITIONS
+  // Kevin actually felt that Jake's movie deserved 2 out of 5 hearts.
+  var hearts = heartsPrior()
+  condition(hearts == 2)
+
+  // "Your movie was okay," Kevin said to Jake.
+  var goal = goalPrior()
+  observe(Infer({model: function() { return saidDistribution(hearts, goal) }}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

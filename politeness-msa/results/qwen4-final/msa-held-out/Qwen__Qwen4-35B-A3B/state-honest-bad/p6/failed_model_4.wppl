@@ -1,0 +1,199 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 126: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 4420,
+  lineNumber: 126,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: the five possible utterances Henry could use, ordered from worst to best.
+var utterance_labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The five heart levels, 1 (worst) to 5 (best).
+var heart_levels = [1, 2, 3, 4, 5]
+
+// Prior over how many hearts Henry actually felt about the poem.
+// We assume a uniform prior over the five levels before hearing anything.
+var heartsPrior = function() {
+  return uniformDraw(heart_levels)
+}
+
+// Prior probability that a given person wants to be honest when giving feedback.
+var honestyPrior = function() {
+  return flip(0.7) // most people generally want to be honest
+}
+
+// How well each word literally describes a given heart level, between 0 and 1.
+// Uses the provided literal_meaning helper.
+var wordFit = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Softmax temperature controlling how strongly an honest speaker prefers
+// the most literally accurate word. Higher = more randomness.
+var softmax_temperature = 2
+
+// An honest speaker chooses an utterance proportional to exp(literalMeaning / temperature).
+// Returns a distribution object (not a sampled value).
+var honestSpeakerDist = function(hearts) {
+  var ps = map(function(w) {
+    return Math.exp(wordFit(w, hearts) / softmax_temperature)
+  }, utterance_labels)
+  // Normalize
+  var total = sum(ps)
+  var normalized_ps = map(function(p) { return p / total }, ps)
+  return categorical({vs: utterance_labels, ps: normalized_ps})
+}
+
+// A non-honest (polite/strategic) speaker shifts toward more positive words.
+// They still have some sensitivity to their true feeling but bias upward.
+// Returns a distribution object (not a sampled value).
+var dishonestSpeakerDist = function(hearts) {
+  // Shift the effective hearts upward by 2 (they "punch up" their rating)
+  var shifted_hearts = Math.min(hearts + 2, 5)
+  var ps = map(function(w) {
+    return Math.exp(wordFit(w, shifted_hearts) / softmax_temperature)
+  }, utterance_labels)
+  var total = sum(ps)
+  var normalized_ps = map(function(p) { return p / total }, ps)
+  return categorical({vs: utterance_labels, ps: normalized_ps})
+}
+
+// Check whether a person is honest.
+var honest = cache(function(person) {
+  return honestyPrior()
+})
+
+// Speaker returns a DISTRIBUTION over what they would say given hearts and honesty.
+// This must return a distribution (not a sample) so that observe() can call .score().
+var speaker = cache(function(person, listener) {
+  var h = heartsPrior()
+  var is_honest = honest(person)
+  return is_honest ? honestSpeakerDist(h) : dishonestSpeakerDist(h)
+})
+
+var model = function() {
+  // Draw Henry's true feeling about the poem (1-5 hearts).
+  var henry_hearts = heartsPrior()
+
+  // CONDITIONS
+  // Henry wanted to be honest.
+  condition(honest('henry'))
+  // "Your poem was bad," Henry said to George.
+  observe(speaker('henry', 'george'), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Henry actually felt about George's poem?
+  return {
+    query1: henry_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — I need to re-examine the problem. The issue is that `observe()` requires its first argument to be a **distribution** (an object with a `.score` method), but in the original code, `speaker` was returning the result of calling `honestSpeakerDist(h)` or `dishonestSpeakerDist(h)`, which already calls `categorical(...)` — and `categorical(...)` **samples** and returns a value, not a distribution.
+
+The fix is to make `honestSpeakerDist` and `dishonestSpeakerDist` return distributions (using `DiscreteDistribution`) rather than sampling from them. Let me rewrite properly:
+
+<START_WEBPPL_MODEL>
+// Helper: the five possible utterances Henry could use, ordered from worst to best.
+var utterance_labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The five heart levels, 1 (worst) to 5 (best).
+var heart_levels = [1, 2, 3, 4, 5]
+
+// Prior over how many hearts Henry actually felt about the poem.
+// Uniform prior over the five levels.
+var heartsPrior = function() {
+  return uniformDraw(heart_levels)
+}
+
+// Prior probability that a given person wants to be honest when giving feedback.
+var honestyPrior = function() {
+  return flip(0.7) // most people generally want to be honest
+}
+
+// How well each word literally describes a given heart level, between 0 and 1.
+var wordFit = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Softmax temperature controlling how strongly a speaker prefers
+// the most literally accurate word. Higher = more randomness.
+var softmax_temperature = 2
+
+// Compute normalized probabilities for an honest speaker given hearts.
+var honestSpeakerProbs = function(hearts) {
+  var ps = map(function(w) {
+    return Math.exp(wordFit(w, hearts) / softmax_temperature)
+  }, utterance_labels)
+  var total = sum(ps)
+  return map(function(p) { return p / total }, ps)
+}
+
+// Compute normalized probabilities for a dishonest (polite) speaker given hearts.
+// They shift their effective rating upward by 2 (punch up).
+var dishonestSpeakerProbs = function(hearts) {
+  var shifted_hearts = Math.min(hearts + 2, 5)
+  var ps = map(function(w) {
+    return Math.exp(wordFit(w, shifted_hearts) / softmax_temperature)
+  }, utterance_labels)
+  var total = sum(ps)
+  return map(function(p) { return p / total }, ps)
+}
+
+// Check whether a person is honest.
+var honest = cache(function(person) {
+  return honestyPrior()
+})
+
+// Speaker returns a DISTRIBUTION over what they would say.
+// This uses Infer to produce a proper distribution object with .score().
+var speaker = cache(function(person, listener) {
+  return Infer({method: 'enumerate', model: function() {
+    var h = heartsPrior()
+    var is_honest = honest(person)
+    var probs = is_honest ? honestSpeakerProbs(h) : dishonestSpeakerProbs(h)
+    var utt = categorical({vs: utterance_labels, ps: probs})
+    return utt
+  }})
+})
+
+var model = function() {
+  // Draw Henry's true feeling about the poem (1-5 hearts).
+  var henry_hearts = heartsPrior()
+
+  // CONDITIONS
+  // Henry wanted to be honest.
+  condition(honest('henry'))
+  // "Your poem was bad," Henry said to George.
+  observe(speaker('henry', 'george'), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Henry actually felt about George's poem?
+  return {
+    query1: henry_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

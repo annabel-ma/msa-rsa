@@ -1,0 +1,149 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 94: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3485,
+  lineNumber: 94,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The five possible words Ann could use to describe the review
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Ann's actual feeling about Diana's review, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We use a uniform prior since we have no information about how good or bad the review actually was.
+    var ann_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Ann wanted to be honest when expressing her opinion.
+    // Most people generally want to be honest when asked directly for their opinion.
+    var ann_wanted_to_be_honest = mem(function() {
+        return flip(0.8)
+    })
+
+    // What Ann said to Diana, determined by her true feeling and whether she wanted to be honest.
+    // If honest, Ann picks a word probabilistically in proportion to how well it matches her true feeling.
+    // If not honest, Ann may strategically misrepresent her feelings.
+    var ann_said = function() {
+        var hearts = ann_hearts()
+        var honest = ann_wanted_to_be_honest()
+        if (honest) {
+            // Honest speaker: choose word proportional to literal meaning match with true feeling
+            var ps = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: hearts}), 3) + 0.01
+            }, words)
+            return categorical({vs: words, ps: ps})
+        } else {
+            // Dishonest speaker: tends to pick a word that doesn't match true feeling
+            var ps = map(function(word) {
+                return Math.pow(1 - literal_meaning({word: word, hearts: hearts}), 2) + 0.01
+            }, words)
+            return categorical({vs: words, ps: ps})
+        }
+    }
+
+    // CONDITIONS
+    // Ann wanted to be honest.
+    condition(ann_wanted_to_be_honest())
+    // "Your review was terrible," Ann said to Diana.
+    observe(ann_said(), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's review?
+    return {
+        query1: ann_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — let me re-examine the error. The issue is that `observe` expects a distribution as its first argument, but `ann_said()` returns a distribution object. Let me check more carefully...
+
+Actually, looking at the code again, `ann_said()` does return a distribution (from `categorical`). The problem might be that `observe` needs the distribution to be constructed differently, or there's an issue with how `mem` interacts with `observe`.
+
+Let me reconsider. The `observe(dist, value)` function requires `dist` to be a distribution object. `categorical({vs: words, ps: ps})` should return a distribution. But perhaps the issue is that `literal_meaning` returns something unexpected that makes `ps` invalid, causing `categorical` to fail silently and not return a proper distribution.
+
+Actually, the most likely issue is that `ann_said` is defined as a plain function (not wrapped in `mem`), and when called inside `observe`, the `mem` calls inside it (`ann_hearts()` and `ann_wanted_to_be_honest()`) work fine. But wait — `condition(ann_wanted_to_be_honest())` is called before `observe(ann_said(), "terrible")`. Since `ann_wanted_to_be_honest` uses `mem`, once conditioned, subsequent calls within the same trace should return the same value. That should be fine.
+
+Let me look more carefully at the `literal_meaning` function signature. It takes `{word: 'good', hearts: 4}` and returns a number between 0 and 1. So `Math.pow(literal_meaning(...), 3) + 0.01` should give a small positive number. Then `categorical({vs: words, ps: ps})` should work.
+
+Hmm, but what if `literal_meaning` isn't available or returns undefined? No, the problem statement says it's already defined.
+
+Wait — I think the real issue might be simpler. Let me look at the `observe` call pattern in the examples. In the examples, `observe(speaker(obj), "blue")` works because `speaker` returns an `Infer` result which is a distribution. But `categorical` also returns a distribution. 
+
+Actually, I think the problem might be that `ann_said` is not returning a distribution properly because of how `if/else` works in WebPPL. In WebPPL, both branches of an if-else are evaluated during enumeration! So both `categorical` calls get executed, and the last one's result might not be what we expect.
+
+No wait, in WebPPL, `if/else` with a deterministic condition (like `honest` being true/false after conditioning) should only take one branch. But during inference/enumeration, `honest` might not be fixed yet when `ann_said` is first called... Actually, `condition(ann_wanted_to_be_honest())` comes before `observe(ann_said(), ...)`, so `honest` should be fixed.
+
+Let me try a different approach — make `ann_said` return the distribution directly without the intermediate variable assignment issues:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The five possible words Ann could use to describe the review
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Ann's actual feeling about Diana's review, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We use a uniform prior since we have no information about how good or bad the review actually was.
+    var ann_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Ann wanted to be honest when expressing her opinion.
+    // Most people generally want to be honest when asked directly for their opinion.
+    var ann_wanted_to_be_honest = mem(function() {
+        return flip(0.8)
+    })
+
+    // What Ann said to Diana, determined by her true feeling and whether she wanted to be honest.
+    // If honest, Ann picks a word probabilistically in proportion to how well it matches her true feeling.
+    // If not honest, Ann may strategically misrepresent her feelings.
+    var ann_said = function() {
+        var hearts = ann_hearts()
+        var honest = ann_wanted_to_be_honest()
+        var ps = honest ? 
+            map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: hearts}), 3) + 0.01
+            }, words) :
+            map(function(word) {
+                return Math.pow(1 - literal_meaning({word: word, hearts: hearts}), 2) + 0.01
+            }, words)
+        return categorical({vs: words, ps: ps})
+    }
+
+    // CONDITIONS
+    // Ann wanted to be honest.
+    condition(ann_wanted_to_be_honest())
+    // "Your review was terrible," Ann said to Diana.
+    observe(ann_said(), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's review?
+    return {
+        query1: ann_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,81 @@
+/* ERROR:
+TypeError: _result8.score is not a function
+    at /tmp/tmp5be8lm9x.wppl:95
+
+94|     // "Your painting was bad," Fiona said to Yvonne.
+95|     factor(Math.log(fiona_said().score("bad")))
+    ---------------------------------^
+96|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Fiona's true feeling about Yvonne's painting: 1 heart (worst) to 5 hearts (best), uniform prior.
+    var fiona_hearts = mem(function(artist) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Fiona's communicative goal when speaking: honest, nice, or mean, roughly equal prior.
+    var fiona_goal = mem(function() {
+        return categorical({ps: [1/3, 1/3, 1/3], vs: ["honest", "nice", "mean"]})
+    })
+
+    // The set of words Fiona could use to describe the painting.
+    var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // How many hearts each word represents on average.
+    var word_hearts = {"terrible": 1, "bad": 2, "okay": 3, "good": 4, "amazing": 5}
+
+    // Given Fiona's true feeling and communicative goal, what word does she say?
+    // Uses literal_meaning for alignment with true feeling, modulated by goal-specific bias.
+    var fiona_said = function() {
+        var hearts = fiona_hearts('yvonne')
+        var goal = fiona_goal()
+
+        // Compute unnormalized log-probabilities for each word given goal and hearts.
+        var log_ps = map(function(word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+            var wh = word_hearts[word]
+            var positivity = (wh - 1) / 4   // 0 for terrible, 1 for amazing
+            var negativity = (5 - wh) / 4   // 1 for terrible, 0 for amazing
+
+            // Honest: speak according to true feeling; closer words are more likely.
+            var lp_honest = Math.pow(lm, 3) + 0.01
+            // Nice: tend toward positive words regardless of true feeling.
+            var lp_nice = lm * Math.pow(positivity, 2) + 0.01
+            // Mean: tend toward negative words regardless of true feeling.
+            var lp_mean = lm * Math.pow(negativity, 2) + 0.01
+
+            // Select based on goal using ternary (no if/else in WebPPL).
+            goal == "honest" ? lp_honest :
+            goal == "nice" ? lp_nice :
+            lp_mean
+        }, words)
+
+        // Normalize to get probabilities.
+        var total = sum(log_ps)
+        var ps = map(function(lp) { return lp / total }, log_ps)
+
+        return categorical({vs: words, ps: ps})
+    }
+
+    // CONDITIONS
+    // Fiona actually felt that Yvonne's painting deserved 5 out of 5 hearts.
+    condition(fiona_hearts('yvonne') == 5)
+    // "Your painting was bad," Fiona said to Yvonne.
+    factor(Math.log(fiona_said().score("bad")))
+
+    // QUERIES
+    // Query 1: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: fiona_goal() == "honest",
+        query2: fiona_goal() == "nice",
+        query3: fiona_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

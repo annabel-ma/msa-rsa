@@ -1,0 +1,111 @@
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework
+// A pragmatic-speaker model of how goals (honesty, niceness, meanness) shape word choice.
+
+// The five possible utterances Justine could use to describe the presentation.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: given a word and a hearts level (1 = worst ... 5 = best), return how well
+// that word describes the feeling, between 0 and 1. Measured by showing people how many
+// hearts someone felt something deserved and asking whether they thought it was
+// 'terrible', 'bad', 'okay', 'good', or 'amazing'.
+var literalMeaningForWord = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Compute normalized probability weights for each utterance given a hearts level.
+// Returns an array of probabilities summing to 1, in the same order as utterances.
+var utteranceWeightsFromHearts = function(hearts) {
+  var rawWeights = map(function(w) { return literalMeaningForWord(w, hearts) }, utterances)
+  var total = sum(rawWeights)
+  return map(function(w) { return w / total }, rawWeights)
+}
+
+// Honest speaker: chooses the word that best matches the true feeling.
+var honestUtteranceDistribution = function(hearts) {
+  var ps = utteranceWeightsFromHearts(hearts)
+  return categorical({vs: utterances, ps: ps})
+}
+
+// Nice speaker: inflates the perceived quality (shifts the feeling up by 2 hearts), then picks the best-matching word.
+var niceUtteranceDistribution = function(hearts) {
+  var inflated_hearts = Math.min(hearts + 2, 5)
+  var ps = utteranceWeightsFromHearts(inflated_hearts)
+  return categorical({vs: utterances, ps: ps})
+}
+
+// Mean speaker: deflates the perceived quality (shifts the feeling down by 2 hearts), then picks the best-matching word.
+var meanUtteranceDistribution = function(hearts) {
+  var deflated_hearts = Math.max(hearts - 2, 1)
+  var ps = utteranceWeightsFromHearts(deflated_hearts)
+  return categorical({vs: utterances, ps: ps})
+}
+
+// Prior over which goal dominates the speaker's decision. How much each goal matters differs
+// from person to person and situation to situation.
+var goalPrior = function() {
+  return uniformDraw(['honest', 'nice', 'mean'])
+}
+
+// Given a goal and the true feeling, return the utterance this goal would produce.
+var utteranceGivenGoal = function(goal, hearts) {
+  if (goal === 'honest') {
+    return honestUtteranceDistribution(hearts)
+  } else if (goal === 'nice') {
+    return niceUtteranceDistribution(hearts)
+  } else {
+    return meanUtteranceDistribution(hearts)
+  }
+}
+
+// Get the probability weight for a specific utterance under a specific goal and hearts level.
+// This avoids calling .score() on a plain string returned by categorical().
+var utteranceProbability = function(goal, hearts, utt) {
+  var inflated_or_deflated = goal === 'nice' ? Math.min(hearts + 2, 5) :
+                              goal === 'mean' ? Math.max(hearts - 2, 1) :
+                              hearts
+  var rawWeights = map(function(w) { return literalMeaningForWord(w, inflated_or_deflated) }, utterances)
+  var total = sum(rawWeights)
+  var index = _.indexOf(utterances, utt)
+  return rawWeights[index] / total
+}
+
+// The speaker model: draws a dominant goal from the prior, then says an utterance according to
+// that goal's strategy. Returns a distribution over what the speaker would say given the true feeling.
+var speaker_said = function(hearts) {
+  return Infer({method: 'enumerate', model: function() {
+    var goal = goalPrior()
+    return utteranceGivenGoal(goal, hearts)
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Justine actually felt that Kelly's presentation deserved 2 out of 5 hearts.
+  var justine_hearts = mem(function() { return 2 })
+  condition(justine_hearts() === 2)
+
+  // "Your presentation was terrible," Justine said to Kelly.
+  observe(speaker_said(justine_hearts()), 'terrible')
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = mem(function() {
+    var g = goalPrior()
+    factor(Math.log(utteranceProbability(g, justine_hearts(), 'terrible')))
+    return g
+  })
+
+  return {
+    query1: goal() === 'honest',
+    query2: goal() === 'nice',
+    query3: goal() === 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

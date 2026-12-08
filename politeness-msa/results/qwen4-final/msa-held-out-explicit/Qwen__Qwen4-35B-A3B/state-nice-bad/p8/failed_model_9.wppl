@@ -1,0 +1,111 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmphw3ifwcc.wppl:122
+
+121|   // "Your movie was bad," Matt said to Larry.
+122|   observe(speaker_said({person: 'matt', hearts: hearts, weights: weights}), "bad")
+     --^
+123|
+*/
+<START_WEBPPL_MODEL>
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var heartLevels = [1, 2, 3, 4, 5]
+
+// Prior over movie quality in hearts (1 = worst, 5 = best)
+var movieQualityPrior = function() {
+  return uniformDraw(heartLevels)
+}
+
+// Matt's true feeling about the movie: correlated with quality but with person-specific noise
+var mattTrueFeeling = function(movie_quality) {
+  var offset = categorical([0.2, 0.6, 0.2], [-1, 0, 1])
+  return Math.max(1, Math.min(5, movie_quality + offset))
+}
+
+// Goal profile: determines which goal dominates (honesty, niceness, or meanness)
+// Returns an object with honesty, niceness, and meanness weights that sum to 1
+var goalProfileDist = function() {
+  var profile = categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.35, 0.25]})
+  // Primary goal gets a high weight between 0.5 and 0.8
+  var primaryWeight = 0.5 + beta(2, 5) * 0.3
+  var remaining = 1 - primaryWeight
+  // Split remaining weight between two secondary goals
+  var secFrac = beta(2, 2)
+  var sec1 = remaining * secFrac
+  var sec2 = remaining - sec1
+  var honesty_w = profile === 'honest' ? primaryWeight : sec1
+  var niceness_w = profile === 'nice' ? primaryWeight : sec1
+  var meanness_w = profile === 'mean' ? primaryWeight : sec2
+  return {honesty: honesty_w, niceness: niceness_w, meanness: meanness_w}
+}
+
+// Whether niceness is the dominant goal among the three
+var wanted_to_be_nice = function(weights) {
+  return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+}
+
+// How Matt chooses a word given his true feeling and goal weights
+// Balances honesty (word matches feeling), niceness (inflate perception), and meanness (deflate perception)
+var speaker_said = function(params) {
+  var hearts = params.hearts
+  var weights = params.weights
+
+  // Compute utility of each word under the three goals
+  var utilities = map(function(w) {
+    // How well the word literally describes the feeling (0 to 1)
+    var lm = literal_meaning({word: w, hearts: hearts})
+
+    // How much the word inflates or deflates relative to true feeling
+    var wordIndex = _.findIndex(words, function(word) { return word === w })
+    var inflation = (heartLevels[wordIndex] - hearts) / 4.0
+
+    // Combined utility: honesty rewards accuracy, niceness rewards inflation, meanness rewards deflation
+    return weights.honesty * lm +
+           weights.niceness * Math.max(0, inflation) +
+           weights.meanness * Math.max(0, -inflation)
+  }, words)
+
+  // Manual softmax computation for numerical stability
+  var maxU = max(function(x) { return x }, utilities)
+  var expUtilities = map(function(u) { return Math.exp(u - maxU) }, utilities)
+  var sumExp = sum(expUtilities)
+  var probs = map(function(eu) { return eu / sumExp }, expUtilities)
+
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Movie quality: uniform over 1-5 hearts
+  var movie_quality = movieQualityPrior()
+
+  // Matt's true feeling: noisy function of movie quality
+  var hearts = mattTrueFeeling(movie_quality)
+
+  // Matt's goal weights for this situation
+  var weights = goalProfileDist()
+
+  // CONDITIONS
+  // Matt wanted to be nice.
+  condition(wanted_to_be_nice(weights))
+
+  // "Your movie was bad," Matt said to Larry.
+  observe(speaker_said({person: 'matt', hearts: hearts, weights: weights}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's movie?
+  return {
+    query1: hearts
+  }
+}
+
+var posterior = Infer({model: model, method: "rejection", samples: 10000})
+viz(posterior)
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

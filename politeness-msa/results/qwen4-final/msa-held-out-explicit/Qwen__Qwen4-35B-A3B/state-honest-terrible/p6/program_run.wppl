@@ -1,0 +1,124 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model: Ann's feedback to Diana about her review, with communicative goals (honesty, niceness, meanness)
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances and their corresponding heart levels.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts = [1, 2, 3, 4, 5]
+
+    // Ann's actual feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Uniform prior since we have no information about the review quality.
+    var actual_feeling = mem(function(who) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goal intensities, each drawn independently from 0 (not active) to 4 (very strong).
+    // Honesty: desire to choose words that accurately reflect one's true feeling.
+    var honesty_level = mem(function(who) {
+        return uniformDraw([0, 1, 2, 3, 4])
+    })
+
+    // Niceness: desire to choose words that make the recipient feel good (pushes utterance upward).
+    var niceness_level = mem(function(who) {
+        return uniformDraw([0, 1, 2, 3, 4])
+    })
+
+    // Meanness: desire to choose words that make the recipient feel bad (pushes utterance downward).
+    var meanness_level = mem(function(who) {
+        return uniformDraw([0, 1, 2, 3, 4])
+    })
+
+    // wanted_to_be_honest is true when Ann's honesty level is high (>= 3 out of 0-4).
+    var wanted_to_be_honest = function(who) {
+        return honesty_level(who) >= 3
+    }
+
+    // Given the actual feeling and the three goal strengths, compute the probability of each utterance.
+    // For each candidate utterance (heart level h):
+    //   - Honesty penalizes deviation from the true feeling: -honesty * |h - true|
+    //   - Niceness rewards making the recipient feel better than truth: +niceness * (h - true)
+    //   - Meanness rewards making the recipient feel worse than truth: +meanness * (true - h)
+    // A softmax over these scores gives the categorical distribution.
+    // Returns a distribution (so that observe() can call .score() on it).
+    var what_said = function(who) {
+        return Infer({method: 'enumerate', model: function() {
+            var feeling = actual_feeling(who)
+            var honest = honesty_level(who)
+            var nice = niceness_level(who)
+            var mean_val = meanness_level(who)
+
+            var chosen_utt = uniformDraw(utterances)
+            var h = utterance_hearts[_.indexOf(utterances, chosen_utt)]
+            var deviation = Math.abs(h - feeling)
+            var upward = h - feeling
+            var downward = feeling - h
+            var score = honest * (-deviation) + nice * upward + mean_val * downward
+            factor(score)
+
+            return chosen_utt
+        }})
+    }
+
+    // CONDITIONS
+    // Ann wanted to be honest.
+    condition(wanted_to_be_honest('ann'))
+
+    // "Your review was terrible," Ann said to Diana.
+    observe(what_said('ann'), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's review?
+    return {
+        query1: actual_feeling('ann')
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

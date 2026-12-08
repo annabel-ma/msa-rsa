@@ -1,0 +1,121 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank et al. RSA models of politeness and speaker meaning
+
+var model = function() {
+    // Mika's actual feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var mika_hearts = mem(function({person}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+    })
+
+    // Mika's prior over communicative goals before considering context.
+    var mika_goal_prior = function({person}) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    }
+
+    // Mika's goal depends on her prior tendency.
+    var mika_goal = mem(function({person}) {
+      return mika_goal_prior({person: person})
+    })
+
+    // Available utterances Mika could use to describe the solo.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How Mika chooses what to say given her true feeling and her goal.
+    // An honest speaker says the word matching their feeling.
+    // A nice speaker inflates toward positive words (especially when truth might hurt).
+    // A mean speaker deflates toward negative words (especially when truth might help).
+    var mika_says_distribution = function({person}) {
+      var hearts = mika_hearts({person: person})
+      var goal = mika_goal({person: person})
+      var raw_probs = map(function(utt) {
+        var lm = literal_meaning({word: utt, hearts: hearts})
+        if (goal == 'honest') {
+          // Honest: say the word that best matches true feeling
+          return Math.pow(lm, 5) + 0.001
+        } else if (goal == 'nice') {
+          // Nice: inflate toward positive words; less distortion when truth is already positive
+          var inflation = (hearts - 1) / 4 * 0.7 + 0.3
+          return Math.pow(lm, 5 * inflation) + 0.001
+        } else {
+          // Mean: deflate toward negative words; more distortion when truth is positive
+          var deflation = (hearts - 1) / 4 * 0.5 + 0.5
+          return Math.pow(lm, 5 * deflation) + 0.001
+        }
+      }, utterances)
+      // Normalize probabilities so they sum to 1
+      var total = sum(raw_probs)
+      var normalized = map(function(p) { return p / total }, raw_probs)
+      return categorical({vs: utterances, ps: normalized})
+    }
+
+    // What Mika actually says depends on her feeling and goal.
+    // Returns a distribution so that observe() can be used on it.
+    var mika_says = function({person}) {
+      return Infer({method: 'enumerate', model: function() {
+        return mika_says_distribution({person: person})
+      }})
+    }
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's solo deserved 5 out of 5 hearts.
+    condition(mika_hearts({person: 'mika'}) == 5)
+    // "Your solo was terrible," Mika said to Hailey.
+    observe(mika_says({person: 'mika'}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: mika_goal({person: 'mika'}) == 'honest',
+        query2: mika_goal({person: 'mika'}) == 'nice',
+        query3: mika_goal({person: 'mika'}) == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

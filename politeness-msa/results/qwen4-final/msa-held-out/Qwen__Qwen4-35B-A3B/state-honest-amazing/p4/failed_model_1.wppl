@@ -1,0 +1,158 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 104: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3572,
+  lineNumber: 104,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Fiona's true feeling about the presentation, and her utterance to Yvonne.
+
+// Prior over how many hearts (1-5) Fiona actually felt about the presentation.
+var fiona_hearts_prior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Fiona's honesty level: a continuous value from 0 to 1.
+// Higher means she reports her true feeling more accurately.
+var honesty_level = mem(function(speaker) {
+  return uniform(0, 1)
+})
+
+// The set of possible utterances Fiona could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given Fiona's true hearts and her honesty level, compute the probability
+// distribution over which word she would say.
+// With high honesty, she picks the word that best matches her true feeling.
+// With low honesty, her choice is noisier (more spread out).
+var speaker_utterance = function({speaker, hearts}) {
+  var h = hearts()
+  var honesty = honesty_level(speaker)
+
+  // For each candidate utterance, compute how well it matches the true feeling.
+  var match_probs = map(function(utt) {
+    return literal_meaning({word: utt, hearts: h})
+  }, utterances)
+
+  // Blend between the honest mapping and a uniform distribution based on dishonesty.
+  // honesty=1 -> pure literal meaning; honesty=0 -> uniform across all words.
+  var noise = 1 - honesty
+  var uniform_prob = 1 / utterances.length
+  var blended = map(function(p) {
+    return honesty * p + noise * uniform_prob
+  }, match_probs)
+
+  // Normalize so they sum to 1.
+  var total = sum(blended)
+  var normalized = map(function(p) { return p / total }, blended)
+
+  return categorical({vs: utterances, ps: normalized})
+}
+
+var model = function() {
+  // Fiona's true feeling about the presentation (1-5 hearts).
+  var fiona_hearts = fiona_hearts_prior()
+
+  // CONDITIONS
+  // Fiona wanted to be honest.
+  condition(honesty_level('fiona') >= 0.8)
+  // "Your presentation was amazing," Fiona said to Yvonne.
+  observe(speaker_utterance({speaker: 'fiona', hearts: mem(function() { return uniformDraw([1,2,3,4,5]) })}), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Fiona actually felt about Yvonne's presentation?
+  return {
+    query1: fiona_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — I realize there's still a problem. The `observe` line uses `mem(function() { return uniformDraw([1,2,3,4,5]) })` for hearts, but this creates a *separate* random draw from `fiona_hearts`. They need to be the same variable. The `mem` inside `observe` will cache within the model, but `fiona_hearts` is drawn separately. Let me re-read the parse carefully...
+
+The parse says the condition should be exactly:
+```
+observe(speaker_utterance({speaker: 'fiona', hearts: mem(function() { return uniformDraw([1,2,3,4,5]) })}), "amazing")
+```
+
+And the query returns `fiona_hearts`. So `fiona_hearts` must be the same as what `mem(...)` returns. Since `mem` caches within a single model execution, if I make `fiona_hearts` equal to that same `mem(...)` call, they'll share the same cached value. Let me fix this properly:
+
+<START_WEBPPL_MODEL>
+// Fiona's true feeling about the presentation, and her utterance to Yvonne.
+
+// Fiona's honesty level: a continuous value from 0 to 1.
+// Higher means she reports her true feeling more accurately.
+var honesty_level = mem(function(speaker) {
+  return uniform(0, 1)
+})
+
+// The set of possible utterances Fiona could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given Fiona's true hearts and her honesty level, compute the probability
+// distribution over which word she would say.
+// With high honesty, she picks the word that best matches her true feeling.
+// With low honesty, her choice is noisier (more spread out).
+var speaker_utterance = function({speaker, hearts}) {
+  var h = hearts()
+  var honesty = honesty_level(speaker)
+
+  // For each candidate utterance, compute how well it matches the true feeling.
+  var match_probs = map(function(utt) {
+    return literal_meaning({word: utt, hearts: h})
+  }, utterances)
+
+  // Blend between the honest mapping and a uniform distribution based on dishonesty.
+  // honesty=1 -> pure literal meaning; honesty=0 -> uniform across all words.
+  var noise = 1 - honesty
+  var uniform_prob = 1 / utterances.length
+  var blended = map(function(p) {
+    return honesty * p + noise * uniform_prob
+  }, match_probs)
+
+  // Normalize so they sum to 1.
+  var total = sum(blended)
+  var normalized = map(function(p) { return p / total }, blended)
+
+  return categorical({vs: utterances, ps: normalized})
+}
+
+var model = function() {
+  // Fiona's true feeling about the presentation (1-5 hearts).
+  var fiona_hearts = mem(function() { return uniformDraw([1,2,3,4,5]) })
+
+  // CONDITIONS
+  // Fiona wanted to be honest.
+  condition(honesty_level('fiona') >= 0.8)
+  // "Your presentation was amazing," Fiona said to Yvonne.
+  observe(speaker_utterance({speaker: 'fiona', hearts: mem(function() { return uniformDraw([1,2,3,4,5]) })}), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Fiona actually felt about Yvonne's presentation?
+  return {
+    query1: fiona_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

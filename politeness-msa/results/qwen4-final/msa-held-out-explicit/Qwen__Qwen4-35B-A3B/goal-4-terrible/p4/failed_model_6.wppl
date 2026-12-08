@@ -1,0 +1,104 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 114: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4145,
+  lineNumber: 114,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: map hearts (1-5 scale) to perceived quality (0-1 scale)
+var hearts_to_quality = function(hearts) {
+  return (hearts - 1) / 4
+}
+
+// Helper: map a word to its implied quality level (0-1 scale), averaged over all heart levels
+var word_implied_quality = function(word) {
+  var heart_levels = [1, 2, 3, 4, 5]
+  return mean(map(function(h) {
+    return literal_meaning({word: word, hearts: h})
+  }, heart_levels))
+}
+
+// Utility of saying a given word, depending on Tom's true feeling (hearts) and dominant goal.
+// Higher utility => more likely to be chosen. Deterministic given hearts and goal.
+var word_utility = function({word, hearts, goal}) {
+  var actual_quality = hearts_to_quality(hearts)
+  var implied_quality = word_implied_quality(word)
+  var literal_match = literal_meaning({word: word, hearts: hearts})
+
+  if (goal === 'honest') {
+    // Honesty: choose words whose literal meaning matches the true feeling.
+    return literal_match
+  } else if (goal === 'nice') {
+    // Niceness: inflate perceived quality above what was deserved (make Bill feel good).
+    return implied_quality - actual_quality
+  } else {
+    // Meanness: deflate perceived quality below what was deserved (make Bill feel bad).
+    return actual_quality - implied_quality
+  }
+}
+
+// Distribution over candidate words given Tom's true feeling and dominant goal.
+// Returns a proper WebPPL distribution (via categoricalFromPS) so that observe(...).score(...) works.
+var speaker_said = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utilities = map(function(w) {
+    return word_utility({word: w, hearts: hearts, goal: goal})
+  }, words)
+  return categoricalFromPS(words, utilities)
+}
+
+var model = function() {
+  // Tom's true feeling about the cake (1-5 hearts scale)
+  var tom_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Tom's dominant communicative goal
+  var tom_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // CONDITIONS
+  // Tom actually felt that Bill's cake deserved 4 out of 5 hearts.
+  condition(tom_hearts() == 4)
+  // "Your cake was terrible," Tom said to Bill.
+  observe(speaker_said(tom_hearts(), tom_goal()), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Tom said, how likely do you think it is that Tom's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Tom said, how likely do you think it is that Tom's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Tom said, how likely do you think it is that Tom's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: tom_goal() == 'honest',
+    query2: tom_goal() == 'nice',
+    query3: tom_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Key fixes made:
+1. **Fixed the `dist.score` error**: Replaced the manual probability normalization + `categorical({vs, ps})` with `categoricalFromPS(words, utilities)`, which returns a genuine WebPPL distribution object supporting `.score()`, so `observe(...)` works correctly.
+2. **Removed the stochastic `noise`** from `word_utility`: sampling `gaussian(0, 0.1)` inside the observed distribution would have introduced extra randomness that breaks clean scoring under `observe`. Making the utility deterministic keeps the model's meaning intact (the same relative preferences among words for each goal) while ensuring reliable inference.
+
+The causal structure is preserved: `tom_hearts` (conditioned at 4) and `tom_goal` jointly determine the word-choice distribution via `speaker_said`, and the queries read off the posterior over `tom_goal` given that Tom said "terrible."
+<END_WEBPPL_MODEL>

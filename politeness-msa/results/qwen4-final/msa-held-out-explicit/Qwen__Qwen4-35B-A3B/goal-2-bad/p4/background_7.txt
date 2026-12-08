@@ -1,0 +1,88 @@
+# score: 5.0
+<START_SCRATCHPAD>
+
+In this scenario, John composed a song and asked Bob for feedback. Bob had just heard the song and formed a genuine feeling about it, which can be represented on a hearts scale from 1 (worst) to 5 (best). This true feeling is independent of any communicative goals Bob might have.
+
+When Bob responds to John's question, he chooses among five possible utterances: "terrible," "bad," "okay," "good," or "amazing." His choice depends on two things: his actual feeling (how many hearts the song deserved) and his communicative goals. Each person has varying degrees of three goals that influence their word choice: being honest (wanting to accurately convey how good the work truly was), being nice (wanting to make the person feel good regardless of the truth), and being mean (wanting to make the person feel bad). These goal weights vary from person to person and situation to situation.
+
+The probability that Bob chose a particular word depends on how well each word matches his true feeling (via literal meaning, which maps words to hearts levels) weighted by his honesty goal, plus how much saying that word would make John feel good or bad weighted by his niceness or meanness goals, respectively. A word like "bad" literally corresponds to a low number of hearts, so it aligns with honesty when the true feeling is low. But if Bob's niceness goal is high, he might still avoid saying "bad" even for a mediocre song; conversely, if his meanness goal is high, he might exaggerate negativity.
+
+Given that we observe both Bob's true feeling (2 hearts) and his utterance ("bad"), we want to reason backward about which goals were most likely driving his communication. If Bob's true feeling was already quite low (2 hearts), then saying "bad" could reflect either honesty (the word matches the low rating) or meanness (he wanted to be harsh). It is less likely to reflect niceness, since "bad" does not make John feel good. The relative probabilities of each goal depend on how predictive each goal is of choosing the observed word given the known hearts level.
+
+<START_CONCEPT_TRACE>
+- bobs_hearts
+
+- bobs_goal_weights
+
+- bobs_speech
+  - depends on: bobs_hearts, bobs_goal_weights, literal_meaning
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// How well each word maps to each hearts level (1-5)
+// literal_meaning({word: w, hearts: h}) returns a value between 0 and 1
+
+var bobs_hearts = function() {
+  return mem(function() {
+    // Conditioned externally to 2
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+var bobs_goal_weights = function() {
+  return mem(function() {
+    var honest = Beta(2, 2)();
+    var nice = Beta(2, 2)();
+    var mean = Beta(2, 2)();
+    return {honest: honest, nice: nice, mean: mean};
+  })();
+};
+
+var bobs_speech = function() {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = bobs_hearts();
+    var goals = bobs_goal_weights();
+    
+    // Compute utility for each word
+    var utilities = map(function(word) {
+      var lm = literal_meaning({word: word, hearts: hearts});
+      // Honesty: how well the word matches the true feeling
+      var honest_util = lm * goals.honest;
+      // Niceness: how much the word makes John feel good
+      // A word feels nicer if it's positive relative to the true feeling
+      var nice_util = (1 - lm) * goals.nice;
+      // Meanness: how much the word makes John feel bad
+      var mean_util = lm * goals.mean;
+      
+      var total = honest_util + nice_util + mean_util;
+      return factor(total, word);
+    }, words);
+    
+    return categorical(map(function(u) { return Math.exp(u); }, utilities), words);
+  }});
+};
+
+// CONDITIONS
+condition(bobs_hearts() == 2);
+observe(bobs_speech(), "bad");
+
+// QUERIES
+Query 1: Based on what Bob said, how likely do you think it is that Bob's goal was to be honest?
+  var post_goals = Infer({method: 'rejection', samples: 1000, model: function() {
+    condition(bobs_hearts() == 2);
+    observe(bobs_speech(), "bad");
+    return bobs_goal_weights();
+  }});
+  expectation(post_goals, function(g) { return g.honest > mean([g.honest, g.nice, g.mean]) ? 1 : 0; });
+
+Query 2: Based on what Bob said, how likely do you think it is that Bob's goal was to be nice?
+  expectation(post_goals, function(g) { return g.nice > mean([g.honest, g.nice, g.mean]) ? 1 : 0; });
+
+Query 3: Based on what Bob said, how likely do you think it is that Bob's goal was to be mean?
+  expectation(post_goals, function(g) { return g.mean > mean([g.honest, g.nice, g.mean]) ? 1 : 0; });
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,83 @@
+/* ERROR:
+exit code 0
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Jake's tap dance has some latent quality on a scale from 0 (terrible) to 100 (excellent).
+    var dance_quality = mem(function() {
+        return gaussian(50, 20)
+    })
+
+    // Kevin's genuine feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best),
+    // is determined by the dance quality. Higher quality → more hearts.
+    var kevin_hearts = mem(function() {
+        var quality = Math.max(0, Math.min(100, dance_quality()))
+        // Map quality [0,100] linearly to hearts [1,5], then round to nearest integer heart
+        var raw_hearts = 1 + (quality / 100) * 4
+        return Math.max(1, Math.min(5, Math.round(raw_hearts)))
+    })
+
+    // Whether Kevin wants to be nice to Jake (a general disposition).
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.7)
+    })
+
+    // How Kevin chooses his words given his true feeling and whether he wants to be nice.
+    // If not nice, he reports honestly using literal meanings of each word.
+    // If nice, he inflates his report upward to please Jake.
+    var what_kevin_said = mem(function() {
+        var hearts = kevin_hearts()
+        var nice = wanted_to_be_nice('kevin')
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var raw_probs = mapIndexed(function(i, word) {
+            var word_hearts = i + 1
+            if (!nice) {
+                // Honest speaker: use literal_meaning to get how well the word matches true feeling
+                var p = literal_meaning({word: word, hearts: hearts})
+                // Clamp to avoid zero; add small floor
+                return Math.max(p, 0.01)
+            } else {
+                // Nice speaker: inflate toward positive words.
+                // Use literal_meaning as base, then boost words that are above true feeling.
+                var base = literal_meaning({word: word, hearts: hearts})
+                // Exponential boost based on how much the word exceeds true feeling
+                var inflation = Math.exp(Math.max(0, (word_hearts - hearts)) * 0.8)
+                var combined = Math.max(base, 0.01) * inflation
+                // Clamp to reasonable range to avoid overflow/NaN
+                return Math.min(combined, 1e6)
+            }
+        }, words)
+        // Normalize to valid probability distribution
+        var total = sum(raw_probs)
+        // Guard against total being 0 or non-finite
+        var safe_total = (total > 0 && isFinite(total)) ? total : 1.0
+        var final_probs = map(function(p) {
+            var normalized = p / safe_total
+            // Ensure each probability is strictly positive and finite
+            return (isFinite(normalized) && normalized > 0) ? normalized : 1e-6
+        }, raw_probs)
+        // Re-normalize after flooring
+        var final_total = sum(final_probs)
+        var renormalized = map(function(p) { return p / final_total }, final_probs)
+        return categorical({ps: renormalized, vs: words})
+    })
+
+    // CONDITIONS
+    // Kevin wanted to be nice.
+    condition(wanted_to_be_nice('kevin'))
+    // "Your dance was amazing," Kevin said to Jake.
+    observe(what_kevin_said(), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's dance?
+    return {
+        query1: kevin_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

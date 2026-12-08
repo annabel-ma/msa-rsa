@@ -1,0 +1,129 @@
+/* ERROR:
+dist { params: { a: 2, b: 2 } }
+*/
+<START_WEBPPL_MODEL>
+// Model of Sean communicating his true feeling about Chris's app, balancing honesty, niceness, and meanness.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Sean's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    var sean_hearts = mem(function(who) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // The five possible words Sean could use, each with a valence representing how positive it is.
+    // Valences range from 0 (most negative) to 1 (most positive).
+    var word_valences = {
+        terrible: 0.0,
+        bad: 0.25,
+        okay: 0.5,
+        good: 0.75,
+        amazing: 1.0
+    }
+
+    // The list of words for iteration.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Sean's goal weights: how much he cares about being honest, nice, or mean in this situation.
+    // Each weight is drawn independently from a Beta-like distribution on [0, 1].
+    var goal_weights = mem(function() {
+        return {
+            honest: beta(2, 2),
+            nice: beta(2, 2),
+            mean: beta(2, 2)
+        }
+    })
+
+    // Determine which goal is dominant (the one with the highest weight).
+    var dominant_goal = function() {
+        var gw = goal_weights()
+        var goals = ['honest', 'nice', 'mean']
+        var weights = [gw.honest, gw.nice, gw.mean]
+        return argMax(function(i) { return i }, mapIndexed(function(i, w) { return w }, weights))
+    }
+
+    // Sean chooses a word based on his true feeling (hearts) and his goal weights.
+    // For each candidate word, we compute a score that reflects how well it satisfies
+    // each of Sean's goals, weighted by the strength of each goal.
+    // - Honesty: the word whose valence best matches the true feeling (using literal_meaning).
+    // - Niceness: the word whose valence is higher than the true feeling (makes Chris feel better).
+    // - Meanness: the word whose valence is lower than the true feeling (makes Chris feel worse).
+    var sean_said = function({hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var gw = goal_weights()
+            var true_valence = (hearts - 1) / 4  // Map hearts 1-5 to valence 0-1.
+
+            // Score each word under each goal.
+            var word_scores = map(function(word) {
+                var valence = word_valences[word]
+
+                // How literally accurate is this word? (honesty score)
+                var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+                // How much does this word inflate the truth? (niceness score)
+                // Higher valence than truth = nicer. Use a soft threshold.
+                var niceness_score = Math.max(0, valence - true_valence + 0.1)
+
+                // How much does this word deflate the truth? (meanness score)
+                // Lower valence than truth = meaner. Use a soft threshold.
+                var meanness_score = Math.max(0, true_valence - valence + 0.1)
+
+                // Combine scores weighted by goal strengths.
+                var combined_score = gw.honest * honesty_score +
+                                     gw.nice * niceness_score +
+                                     gw.mean * meanness_score
+
+                return {word: word, score: combined_score}
+            }, words)
+
+            // Convert scores to probabilities via softmax-like weighting.
+            var total_score = sum(map(function(ws) { return ws.score }, word_scores))
+            var chosen_word = categorical({
+                ps: map(function(ws) { return ws.score }, word_scores),
+                vs: words
+            })
+
+            return chosen_word
+        }})
+    }
+
+    // Compute the posterior probability that each goal was dominant, given what Sean said.
+    // We re-run inference conditioning on the observed utterance and check the dominant goal.
+    var probability_of_goal = function(goal_name) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = sean_hearts('chris_app')
+            condition(hearts == 1)
+
+            var gw = goal_weights()
+            var goals = ['honest', 'nice', 'mean']
+            var weights = [gw.honest, gw.nice, gw.mean]
+            var dom_goal = argMax(function(i) { return i }, weights)
+
+            observe(sean_said({hearts: hearts}), "bad")
+
+            return dom_goal == goal_name ? 1 : 0
+        }}).mean()
+    }
+
+    // CONDITIONS
+    // Sean actually felt that Chris's app deserved 1 out of 5 hearts.
+    condition(sean_hearts('chris_app') == 1)
+    // "Your app was bad," Sean said to Chris.
+    observe(sean_said({hearts: sean_hearts('chris_app')}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

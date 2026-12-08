@@ -1,0 +1,116 @@
+/* ERROR:
+Error: sample() expected a distribution but received ""okay"".
+    at original-msa-replication/node_modules/webppl/src/header.js:87
+
+86|     if (!dists.isDist(dist)) {
+87|       throw new Error('sample() expected a distribution but received \"' + JSON.stringify(dist) + '\".');
+    ------------^
+88|     }
+
+    at /tmp/tmpc5ikuhlf.wppl:110
+
+109|   var goal = kyle_goal()
+110|   return sample(utteranceDistribution(goal, h))
+     ---------^
+111| }
+*/
+<START_WEBPPL_MODEL>
+// Model: Kyle's communicative goal inference given their true feeling and utterance
+
+// Kyle's true feeling about the presentation (1-5 hearts scale)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Kyle's communicative goal prior (roughly equal)
+var goalPrior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// The set of possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given a goal and true hearts, compute the probability distribution over utterances.
+// An honest speaker picks words proportional to how well they match the true feeling.
+// A nice speaker shifts toward more positive words (upward bias).
+// A mean speaker shifts toward more negative words (downward bias).
+var utteranceDistribution = function(goal, hearts) {
+  // Get literal meaning scores for each utterance given the true hearts
+  var baseScores = map(function(utt) {
+    return literal_meaning({word: utt, hearts: hearts})
+  }, utterances)
+
+  if (goal == 'honest') {
+    // Honest speaker: use literal meanings directly as probabilities
+    // Normalize to get a proper distribution
+    var total = sum(baseScores) + 0.001 // small epsilon to avoid division by zero
+    var probs = map(function(s) { return s / total }, baseScores)
+    return categorical({vs: utterances, ps: probs})
+  } else if (goal == 'nice') {
+    // Nice speaker: shift weights toward more positive words
+    // Multiply each word's score by a bonus that increases with positivity
+    // terrible=0, bad=1, okay=2, good=3, amazing=4 (index-based positivity)
+    var positivityBonus = mapIndexed(function(i, s) {
+      // Bonus multiplier: more positive words get boosted
+      return s * Math.exp(0.5 * i)
+    }, baseScores)
+    var totalNice = sum(positivityBonus) + 0.001
+    var probsNice = map(function(s) { return s / totalNice }, positivityBonus)
+    return categorical({vs: utterances, ps: probsNice})
+  } else {
+    // Mean speaker: shift weights toward more negative words
+    // Downward bias: boost negative words, suppress positive ones
+    var negativityBonus = mapIndexed(function(i, s) {
+      // Less positive words get boosted (reverse direction)
+      return s * Math.exp(0.5 * (4 - i))
+    }, baseScores)
+    var totalMean = sum(negativityBonus) + 0.001
+    var probsMean = map(function(s) { return s / totalMean }, negativityBonus)
+    return categorical({vs: utterances, ps: probsMean})
+  }
+}
+
+// Kyle's true feeling (hearts)
+var hearts = mem(function(name) {
+  return heartsPrior()
+})
+
+// Kyle's communicative goal
+var kyle_goal = mem(function() {
+  return goalPrior()
+})
+
+// What Kyle actually said, given their goal and true feelings
+var kyle_said = function() {
+  var h = hearts('kyle')
+  var goal = kyle_goal()
+  return sample(utteranceDistribution(goal, h))
+}
+
+var model = function() {
+  // Draw Kyle's true feeling and goal
+  var h = hearts('kyle')
+  var goal = kyle_goal()
+
+  // CONDITIONS
+  // Kyle actually felt that James's presentation deserved 4 out of 5 hearts.
+  condition(hearts('kyle') == 4)
+  // "Your presentation was okay," Kyle said to James.
+  observe(kyle_said(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: kyle_goal() == 'honest',
+    query2: kyle_goal() == 'nice',
+    query3: kyle_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

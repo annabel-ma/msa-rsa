@@ -1,0 +1,120 @@
+# score: 6.0
+<START_SCRATCHPAD>
+Jake wrote a book review. Kevin read the review and Jake asked Kevin what he thought of it. Kevin's true feeling about the review is modeled as a number of hearts from 1 (terrible) to 5 (amazing), drawn from some prior distribution over how people feel about creative work — most reviews land somewhere in the middle, with fewer extreme reactions.
+
+Kevin then chooses an utterance from the set {terrible, bad, okay, good, amazing}. The choice depends on two things: Kevin's actual feeling (hearts) and Kevin's communicative goals. In this scenario, Kevin wanted to be nice, which means his utterance is biased toward positive words regardless of his true feeling. Being nice means preferring words that are more positive than what the literal meaning of his feeling would suggest. However, even a nice speaker doesn't always say something completely absurd — niceness shifts the distribution toward positive words but may still allow some honest signal.
+
+The mapping from hearts to word appropriateness uses the literal_meaning function: given a word and a heart rating, it returns how well that word describes that feeling (between 0 and 1). A pragmatic, nice speaker weights both the literal accuracy of each word for their true feeling and the degree of positivity/niceness they want to convey. The higher the niceness goal, the more weight is placed on choosing positive-sounding words rather than literally accurate ones.
+
+The listener (Jake) would reason backward: given that Kevin said "good" and knowing Kevin wanted to be nice, Jake infers Kevin's true feeling by considering which heart levels could have led a nice person to choose the word "good." If Kevin had felt much better (e.g., 4 or 5 hearts), a nice person might have said "amazing" instead. If Kevin had felt worse (e.g., 1 or 2 hearts), even a nice person might not say "good" — they might soften it to "okay" at most. So hearing "good" from someone who wanted to be nice suggests Kevin's true feeling was moderate — perhaps around 2-3 hearts — because a nicer speaker with higher feelings would have used stronger praise, and a less impressed speaker might not have reached "good" even with niceness bias.
+
+Key causal structure:
+- Kevin's true feeling (hearts) is drawn independently.
+- Kevin's desire to be nice is a condition (given).
+- Kevin's utterance depends on both his true feeling and his niceness goal, mediated through a pragmatic speaker model that balances literal accuracy against the desire to be nice.
+- The query asks us to infer Kevin's true feeling given the observed utterance and the knowledge that Kevin wanted to be nice.
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- kevin_felt_about_review
+  - depends on: nothing (prior draw)
+
+- literal_accuracy
+  - depends on: kevin_felt_about_review, word
+
+- niceness_weight
+  - depends on: nothing (person/situation parameter)
+
+- speaker_utility
+  - depends on: literal_accuracy, niceness_weight, word, kevin_felt_about_review
+
+- what_kevin_said
+  - depends on: speaker_utility, kevin_felt_about_review
+
+- wanted_to_be_nice
+  - depends on: nothing (condition)
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: map hearts to a positivity score for each word option
+var word_positivity = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var pos = {'terrible': 0, 'bad': 1, 'okay': 2, 'good': 3, 'amazing': 4}
+  return pos[word]
+}
+
+// Prior over Kevin's true feeling (1-5 hearts)
+var kevin_felt_about_review = function() {
+  // Most reviews get middling ratings; bell-shaped-ish prior
+  return categorical([0.05, 0.15, 0.35, 0.25, 0.20], [1, 2, 3, 4, 5])
+}
+
+// How well a word matches a given heart level using literal_meaning
+var literal_accuracy = function(hearts, word) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Niceness weight: how much Kevin prioritizes being nice vs honest
+// Since we condition on Kevin wanting to be nice, we draw a niceness level
+var niceness_weight = function() {
+  // Beta-like distribution favoring moderate-to-high niceness
+  return sample(Beta(3, 2))
+}
+
+// Speaker utility for saying a particular word given hearts and niceness
+var speaker_utility = function(hearts, word, nice_wt) {
+  var lit = literal_accuracy(hearts, word)
+  var positivity = word_positivity(word) / 4.0  // normalize to 0-1
+  // Weighted combination: honesty + niceness
+  return (1 - nice_wt) * lit + nice_wt * positivity
+}
+
+// What Kevin says: softmax over utilities
+var what_kevin_said = function(params) {
+  var hearts = kevin_felt_about_review()
+  var nice_wt = niceness_weight()
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utilities = map(function(w) { return speaker_utility(hearts, w, nice_wt) }, words)
+  // Softmax with temperature
+  var temp = 0.5
+  var maxU = max(function(x){return x}, utilities)
+  var expUtils = map(function(u) { return Math.exp((u - maxU) / temp) }, utilities)
+  var sumExp = sum(expUtils)
+  var probs = map(function(e) { return e / sumExp }, expUtils)
+  return categorical(probs, words)
+}
+
+var wanted_to_be_nice = function(person) {
+  // This is a condition - Kevin wanted to be nice
+  // We model it as: the niceness weight is high
+  // Actually, we handle this via conditioning on niceness_weight being high
+  // Let's use a different approach: condition that niceness weight > threshold
+  return true // placeholder, handled in model
+}
+
+var model = function() {
+  var hearts = mem(kevin_felt_about_review())
+  var nice_wt = mem(niceness_weight())
+  
+  // Condition: Kevin wanted to be nice (high niceness weight)
+  condition(nice_wt > 0.5)
+  
+  // Observe: Kevin said "good"
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utilities = map(function(w) { return speaker_utility(hearts, w, nice_wt) }, words)
+  var temp = 0.5
+  var maxU = max(function(x){return x}, utilities)
+  var expUtils = map(function(u) { return Math.exp((u - maxU) / temp) }, utilities)
+  var sumExp = sum(expUtils)
+  var probs = map(function(e) { return e / sumExp }, expUtils)
+  observe(categorical(probs, words), 'good')
+  
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt?
+  return {kevin_felt_about_review: hearts}
+}
+
+Infer({method: 'rejection', samples: 5000, model: model})
+```
+<END_SCRATCHPAD>

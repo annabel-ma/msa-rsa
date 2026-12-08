@@ -1,0 +1,116 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model: Hailey's communicative goal inference given her true feeling and utterance.
+
+// The word options Hailey could use, ordered from worst to best.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Map hearts (1-5) to soft probabilities over words using literal_meaning.
+var wordProbsFromHearts = function(true_hearts) {
+  var raw_probs = map(function(w) {
+    return literal_meaning({word: w, hearts: true_hearts})
+  }, words)
+  // Guard against NaN or zero values
+  var safe_probs = map(function(p) {
+    return (_.isNumber(p) && !_.isNaN(p) && p > 0) ? p : 0.001
+  }, raw_probs)
+  var total = sum(safe_probs)
+  return map(function(p) { return p / total }, safe_probs)
+}
+
+// Speaker model: given a goal and true hearts, returns a distribution over what word to say.
+// Wrapped in Infer so that observe() can call .score() on the result.
+var speaker_said_dist = function(goal, true_hearts) {
+  return Infer({method: 'enumerate', model: function() {
+    // Honest speaker says the word matching her true feeling.
+    // Nice speaker inflates by 1 heart level to be encouraging.
+    // Mean speaker deflates by 1 heart level to be harsh.
+    var effective_hearts = goal === 'nice' ? Math.min(true_hearts + 1, 5) :
+                           goal === 'mean' ? Math.max(true_hearts - 1, 1) :
+                           true_hearts
+
+    var probs = wordProbsFromHearts(effective_hearts)
+    return categorical({vs: words, ps: probs})
+  }})
+}
+
+var model = function() {
+  // Hailey's true feeling about the painting on a scale of 1 to 5 hearts.
+  var hailey_hearts = mem(function(who) {
+    // Prior over how someone might feel about a painting; uniform over 1-5.
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Hailey's communicative goal when answering Mika.
+  var haileys_goal = mem(function(speaker) {
+    // Equal prior over honest, nice, and mean goals.
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Sample the relevant variables
+  var true_hearts = hailey_hearts('hailey')
+  var goal = haileys_goal('hailey')
+
+  // "Your painting was amazing," Hailey said to Mika.
+  observe(speaker_said_dist(goal, true_hearts), "amazing")
+
+  // CONDITIONS
+  // Hailey actually felt that Mika's painting deserved 4 out of 5 hearts.
+  condition(true_hearts == 4)
+
+  // QUERIES
+  // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,100 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 114: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4130,
+  lineNumber: 114,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Prior over how many hearts someone feels about something (1-5 scale)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over a speaker's communicative goal
+var goalPrior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given a goal and true feeling, compute the probability of each word
+var wordDistribution = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Map each word to its literal meaning score for the given hearts level
+  var lmScores = map(function(word) { return literal_meaning({word: word, hearts: hearts}) }, words)
+
+  // Adjust scores based on goal
+  var adjustedScores = mapIndexed(function(i, score) {
+    if (goal === 'honest') {
+      // Honest: use literal meaning directly
+      return Math.max(score, 0.01)
+    } else if (goal === 'nice') {
+      // Nice: inflate by shifting toward higher-hearts interpretation
+      var inflatedHearts = Math.min(hearts + 3, 5)
+      var inflatedScore = literal_meaning({word: words[i], hearts: inflatedHearts})
+      // Blend original and inflated (mostly inflated)
+      return Math.max(0.6 * inflatedScore + 0.4 * score, 0.01)
+    } else {
+      // Mean: deflate by shifting toward lower-hearts interpretation
+      var deflatedHearts = Math.max(hearts - 3, 1)
+      var deflatedScore = literal_meaning({word: words[i], hearts: deflatedHearts})
+      // Blend original and deflated (mostly deflated)
+      return Math.max(0.6 * deflatedScore + 0.4 * score, 0.01)
+    }
+  }, lmScores)
+
+  // Normalize to get a proper distribution
+  var total = sum(adjustedScores)
+  var probs = map(function(s) { return s / total }, adjustedScores)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Bill's true feeling about the cookie (1-5 hearts)
+  var bill_hearts = mem(function(person) {
+    return heartsPrior()
+  })
+
+  // Bill's communicative goal
+  var bill_goal = mem(function() {
+    return goalPrior()
+  })
+
+  // CONDITIONS
+  // Bill actually felt that Tom's cookie deserved 1 out of 5 hearts.
+  condition(bill_hearts('bill') == 1)
+  // "Your cookie was good," Bill said to Tom.
+  observe(wordDistribution(bill_hearts('bill'), bill_goal()), "good")
+
+  // QUERIES
+  // Query 1: Based on what Bill said, how likely do you think it is that Bill's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Bill said, how likely do you think it is that Bill's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Bill said, how likely do you think it is that Bill's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: bill_goal() == "honest",
+    query2: bill_goal() == "nice",
+    query3: bill_goal() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fix:** Changed `wordProbabilities` to `wordDistribution` and made it return `categorical({vs: words, ps: probs})` (an actual distribution object) instead of returning a plain `{vs: words, ps: probs}` object. Then in the model, `observe(wordDistribution(...), "good")` passes a proper distribution to `observe`, which resolves the `dist.score is not a function` error.
+<END_WEBPPL_MODEL>

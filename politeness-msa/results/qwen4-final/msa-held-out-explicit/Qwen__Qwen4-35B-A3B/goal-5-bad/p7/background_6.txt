@@ -1,0 +1,140 @@
+# score: 5.0
+<START_SCRATCHPAD>
+The set of states is the speaker's true feeling about the quality of the work, measured in hearts from 1 (worst) to 5 (best). The prior over hearts is uniform across the five levels.
+
+Each person has three goal weights — honesty, niceness, and meanness — drawn independently from a Dirichlet distribution so they sum to one. These determine how much each communicative goal matters to that person in this situation.
+
+A literal listener interprets a word by mapping it to the heart level it best describes: terrible maps to 1 heart, bad to 2, okay to 3, good to 4, and amazing to 5. The literal meaning of each word is computed via the literal_meaning function, which returns how well that word describes a given heart level.
+
+A pragmatic speaker chooses a word by weighing each candidate word according to how well it serves each of their goals. For each word, the utility under the honesty goal is how literally accurate the word is given the true heart level (i.e., the literal meaning score). The utility under the niceness goal is how positive the word feels regardless of truth (using a fixed positivity ranking: terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1). The utility under the meanness goal is the inverse of niceness. The speaker picks the word with probability proportional to the weighted sum of these utilities raised to some temperature, or equivalently samples from a softmax over the combined utility.
+
+A pragmatic listener (Jenny) does not know Karen's goals or exact feelings. She reasons backwards: given what Karen said, she infers which combination of goals and true feelings would most likely have led Karen to produce that utterance. Since we are told Karen's actual hearts (conditioned), the listener inference simplifies to reasoning about which goals are consistent with the observed utterance given the known heart level.
+
+- heartsPrior
+- goalWeights
+- literalListener
+  - depends on: heartsPrior
+- speaker
+  - depends on: literalListener, goalWeights
+- karen_hearts
+  - depends on: heartsPrior
+- karen_goal
+  - depends on: goalWeights
+- karen_said
+  - depends on: speaker, karen_hearts, karen_goal
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// FUNCTIONS
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartLevels = [1, 2, 3, 4, 5];
+
+// Positivity ranking for niceness goal
+var positivity = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1};
+
+// Hearts prior: uniform over 1-5
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], heartLevels);
+};
+
+// Goal weights: drawn from Dirichlet(1,1,1) which is uniform over simplex
+var goalWeights = function() {
+  var w = dirichlet([1, 1, 1]);
+  return {honest: w[0], nice: w[1], mean: w[2]};
+};
+
+// Utility of a word under the honesty goal: how literally accurate it is
+var honestyUtility = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts});
+};
+
+// Utility of a word under the niceness goal: how positive the word is
+var nicenessUtility = function(word) {
+  return positivity[word];
+};
+
+// Utility of a word under the meanness goal: inverse of niceness
+var meannessUtility = function(word) {
+  return 1 - positivity[word];
+};
+
+// Speaker model: choose word based on goals and true feeling
+var speaker = function(hearts, goals) {
+  var temperatures = [1.0, 1.0, 1.0]; // scale factors for each utility component
+  
+  var logProbs = map(function(word) {
+    var hUtil = honestyUtility(word, hearts);
+    var nUtil = nicenessUtility(word);
+    var mUtil = meannessUtility(word);
+    
+    var combinedUtility = goals.honest * hUtil + goals.nice * nUtil + goals.mean * mUtil;
+    return combinedUtility;
+  }, words);
+  
+  // Softmax selection
+  var maxLogit = max(function(x){return x}, logProbs);
+  var exps = map(function(lp) { return Math.exp(lp * 5) }, logProbs); // scale factor of 5 for sharper choices
+  var totalExp = sum(exps);
+  var probs = map(function(e) { return e / totalExp }, exps);
+  
+  return categorical(probs, words);
+};
+
+// MODEL
+var model = function() {
+  var karen_hearts_val = mem('karen_hearts', heartsPrior());
+  var karen_goals = mem('karen_goals', goalWeights());
+  
+  var karen_said_dist = speaker(karen_hearts_val, karen_goals);
+  
+  // CONDITIONS
+  // Karen actually felt that Jenny's cookie deserved 5 out of 5 hearts.
+  condition(karen_hearts_val == 5);
+  
+  // "Your cookie was bad," Karen said to Jenny.
+  observe(karen_said_dist, "bad");
+  
+  // QUERIES
+  var result = {
+    honest_prob: karen_goals.honest > 1/3 ? 1 : 0, // placeholder - need proper query
+    nice_prob: 0,
+    mean_prob: 0
+  };
+  
+  return result;
+};
+
+// Actually, let me restructure to properly answer the queries
+// The queries ask about the posterior probability of each goal being dominant
+
+var model2 = function() {
+  var karen_hearts_val = mem('karen_hearts', heartsPrior());
+  var karen_goals = mem('karen_goals', goalWeights());
+  
+  var karen_said_dist = speaker(karen_hearts_val, karen_goals);
+  
+  // CONDITIONS
+  condition(karen_hearts_val == 5);
+  observe(karen_said_dist, "bad");
+  
+  // Determine which goal is dominant (has highest weight)
+  var dominantGoal = argMax(function(g) { return karen_goals[g] }, ['honest', 'nice', 'mean']);
+  
+  return {dominantGoal: dominantGoal};
+};
+
+var samples = Infer({method: 'rejection', samples: 10000, model: model2});
+
+var honestCount = filter(function(s) { return s.dominantGoal === 'honest' }, samples).length;
+var niceCount = filter(function(s) { return s.dominantGoal === 'nice' }, samples).length;
+var meanCount = filter(function(s) { return s.dominantGoal === 'mean' }, samples).length;
+var total = samples.length;
+
+display("Honest goal likelihood:", honestCount / total);
+display("Nice goal likelihood:", niceCount / total);
+display("Mean goal likelihood:", meanCount / total);
+```
+<END_SCRATCHPAD>

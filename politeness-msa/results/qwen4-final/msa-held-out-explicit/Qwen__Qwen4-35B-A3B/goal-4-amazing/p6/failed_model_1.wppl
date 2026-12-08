@@ -1,0 +1,99 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at /tmp/tmp10fp3rzf.wppl:105
+
+104|       })
+105|       factor(dist.score(words[0]))
+     ------------------^
+106|       return dominant_goal
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Cake quality on a 0-100 scale; higher means better cake.
+    var cake_quality = mem(function() {
+      return uniform(0, 100)
+    })
+
+    // Jasmine's genuine feeling about the cake, in hearts (1=worst to 5=best).
+    // Maps cake quality to hearts via a noisy linear mapping.
+    var jasmine_hearts = mem(function({cake}) {
+      var expected_hearts = 1 + 4 * (cake_quality() / 100)
+      var raw = gaussian(expected_hearts, 0.5)
+      return Math.min(Math.max(Math.round(raw), 1), 5)
+    })
+
+    // Goal weights for honesty, niceness, and meanness.
+    // Each drawn independently from an exponential distribution (mean 1).
+    // Higher weight means that goal more strongly influences word choice.
+    var goal_weights = mem(function() {
+      return {
+        honest: exponential(1),
+        nice: exponential(1),
+        mean: exponential(1)
+      }
+    })
+
+    // The five possible utterances, ordered from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Manual softmax: converts scores to probabilities summing to 1.
+    var my_softmax = function(scores) {
+      var max_score = max(function(x){return x}, scores)
+      var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+      var total = sum(exp_scores)
+      return map(function(s) { return s / total }, exp_scores)
+    }
+
+    // Distribution over what Jasmine might say, given her true feeling and goals.
+    // Uses a softmax over three additive components:
+    //   - Honesty: weighted by how literally accurate the word is for the true hearts
+    //   - Niceness: weighted by how much the word inflates above the truth
+    //   - Meanness: weighted by how much the word deflates below the truth
+    var utterance_distribution = function({speaker, hearts}) {
+      var w = goal_weights()
+      var scores = map(function(word) {
+        var lm = literal_meaning({word: word, hearts: hearts})
+        var honesty_score = w.honest * lm
+        var niceness_score = w.nice * Math.pow(lm, 3)
+        var meanness_score = w.mean * Math.pow(1 - lm, 3)
+        return honesty_score + niceness_score + meanness_score
+      }, words)
+      return my_softmax(scores)
+    }
+
+    // What Jasmine actually said (distribution over possible utterances).
+    // Also draws the dominant goal inside so that inference updates it
+    // based on the observed utterance.
+    var speaker_said = function({speaker, words}) {
+      var hearts = jasmine_hearts({cake: 'cake'})
+      var w = goal_weights()
+      var dist = utterance_distribution({speaker: speaker, hearts: hearts})
+      var dominant_goal = categorical({
+        vs: ['honest', 'nice', 'mean'],
+        ps: [w.honest, w.nice, w.mean]
+      })
+      factor(dist.score(words[0]))
+      return dominant_goal
+    }
+
+  // CONDITIONS
+  // Jasmine actually felt that Victoria's cake deserved 4 out of 5 hearts.
+  condition(jasmine_hearts({cake: 'cake'}) == 4)
+  // "Your cake was amazing," Jasmine said to Victoria.
+  observe(speaker_said({speaker: 'jasmine', words: ['amazing']}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jasmine said, how likely do you think it is that Jasmine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: jasmine_goal == "honest",
+    query2: jasmine_goal == "nice",
+    query3: jasmine_goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

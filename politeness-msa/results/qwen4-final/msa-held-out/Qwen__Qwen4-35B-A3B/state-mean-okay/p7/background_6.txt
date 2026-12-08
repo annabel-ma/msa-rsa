@@ -1,0 +1,87 @@
+# score: 5.0
+<START_SCRATCHPAD>
+James filmed a movie and wants to know what people think of it. He asks Kyle, who has seen the movie, for their opinion.
+
+Kyle's true feeling about the movie is represented on a scale from 1 heart (terrible) to 5 hearts (amazing). This is drawn from a prior distribution over these five levels before any social considerations.
+
+Kyle also has a disposition or mood regarding how they want to come across in this interaction. Their "spirits" can be characterized as mean or kind. The condition tells us Kyle wanted to be mean, meaning Kyle is motivated to give a worse assessment than they might otherwise give.
+
+Given Kyle's true feeling and their spirits (mean vs. kind), Kyle chooses an utterance from the set {terrible, bad, okay, good, amazing}. A pragmatic speaker model determines this choice: Kyle selects a word that reflects their true feeling but is distorted by their spirits. When mean, Kyle is more likely to use words that are lower on the hearts scale than their true feeling warrants. When kind, Kyle is more likely to use words that are higher on the scale. The mapping from feelings to word probabilities uses the literal_meaning function, which gives the probability that a given word describes a feeling at a given heart level. The spirits modulate this: a mean speaker shifts the effective hearts toward the lower end when choosing words, while a kind speaker shifts toward the upper end.
+
+A listener (us) observes Kyle's utterance and knows Kyle wanted to be mean. We must infer Kyle's true feeling by reasoning backwards: given that Kyle wanted to be mean and said "okay," what true feeling would most likely lead a mean person to say "okay"? Since a mean person exaggerates negativity, saying "okay" (a middling response) actually suggests the true feeling may have been better than "okay" — perhaps good or even amazing — because even someone trying to be harsh only managed a lukewarm assessment. Conversely, if the true feeling were terrible, a mean person would likely have said "terrible."
+
+The key causal chain is: kyle_feeling (true hearts) → combined with mean_spirits → utterance chosen via pragmatic speaker model. We observe the utterance and the spirits, and query the feeling.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- kylePrior
+  - uniform over [1, 2, 3, 4, 5]
+
+- speakerDistribution
+  - depends on: kyle_feeling, mean_spirits, literal_meaning
+
+- speaker
+  - depends on: speakerDistribution
+
+- kyle_feeling
+  - depends on: kylePrior
+
+- mean_spirits
+  - fixed by condition
+
+- wanted_to_be_mean
+  - sets mean_spirits to true
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: literal_meaning is provided by the environment.
+
+var kylePrior = function() {
+    return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+};
+
+var speakerDistribution = function(kyle_feeling, mean_spirits) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var wordHearts = [1, 2, 3, 4, 5]
+    // If mean, shift the effective feeling down; if kind, shift up.
+    // Mean spirits: subtract ~1.5 hearts from true feeling (clamped to 1..5)
+    // Kind spirits: add ~1.5 hearts (clamped to 1..5)
+    var effective_hearts = mean_spirits ? 
+        Math.max(1, Math.min(5, kyle_feeling - 1.5)) : 
+        Math.min(5, Math.max(1, kyle_feeling + 1.5))
+    // Probability of each word based on literal meaning of the effective feeling
+    var probs = map(function(w) {
+        return literal_meaning({word: w, hearts: effective_hearts})
+    }, words)
+    // Normalize
+    var total = sum(probs)
+    var norm_probs = map(function(p) { return p / total }, probs)
+    return categorical(norm_probs, words)
+};
+
+var speaker = function(kyle_feeling, mean_spirits) {
+    return Infer({method: 'enumerate', model: function() {
+        return speakerDistribution(kyle_feeling, mean_spirits)
+    }})
+};
+
+var model = function() {
+    // CONDITIONS
+    // Kyle wanted to be mean.
+    var mean_spirits = true
+    condition(mean_spirits === true)
+
+    // Kyle's true feeling
+    var kyle_feeling = mem(kylePrior())
+
+    // "Your movie was okay," Kyle said to James.
+    observe(speaker(kyle_feeling, mean_spirits), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kyle actually felt?
+    return {kyle_feeling: kyle_feeling}
+};
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

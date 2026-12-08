@@ -1,0 +1,81 @@
+/* ERROR:
+Error: Parameter "alpha" missing from Dirichlet distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmp3mlfmkbd.wppl:50
+
+49|     var goal_weights = mem(function() {
+50|         var w = dirichlet({ps: [1, 1, 1]})
+    ----------------^
+51|         return {honest: w[0], nice: w[1], mean: w[2]}
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Kyle's actual feeling about the cake: 1 heart (worst) to 5 hearts (best)
+    var kyle_hearts = mem(function({cake}) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Kyle's goal weights in this situation: how much he cares about being honest, nice, or mean
+    // Drawn from a Dirichlet so they sum to 1 and vary across people/situations
+    var goal_weights = mem(function() {
+        var w = dirichlet({ps: [1, 1, 1]})
+        return {honest: w[0], nice: w[1], mean: w[2]}
+    })
+
+    // Kyle chooses what to say to James based on his true feeling and goal weights.
+    // For each candidate word, compute combined utility across all three goals:
+    //   - Honest: how well the word matches the true feeling (via literal_meaning)
+    //   - Nice: how positive the word is (makes James feel good)
+    //   - Mean: how negative the word is (makes James feel bad)
+    // Then sample from a softmax over utilities with temperature beta.
+    var kyle_said_to_james = function() {
+        var hearts = kyle_hearts({cake: 'cake'})
+        var weights = goal_weights()
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var beta = 5 // inverse temperature controlling rationality of word choice
+
+        var utilities = map(function(word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+            return weights.honest * lm + weights.nice * lm + weights.mean * (1 - lm)
+        }, words)
+
+        return categorical({
+            ps: map(function(u) { return Math.exp(beta * u) }, utilities),
+            vs: words
+        })
+    }
+
+    // Compute the probability that a given goal was dominant (had the highest weight)
+    var probability_of_goal = function({goal}) {
+        var weights = goal_weights()
+        var other_goals = filter(function(g) { return g != goal }, ['honest', 'nice', 'mean'])
+        return all(map(function(other) { return weights[goal] > weights[other] }, other_goals))
+    }
+
+    // CONDITIONS
+    // Kyle actually felt that James's cake deserved 5 out of 5 hearts.
+    condition(kyle_hearts('cake') == 5)
+    // "Your cake was good," Kyle said to James.
+    observe(kyle_said_to_james(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal({goal: 'honest'}),
+        query2: probability_of_goal({goal: 'nice'}),
+        query3: probability_of_goal({goal: 'mean'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

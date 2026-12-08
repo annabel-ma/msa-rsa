@@ -1,0 +1,125 @@
+# score: 3.0
+<START_SCRATCHPAD>
+Colin baked a cake and has no idea how people think about it. Colin asks Greg, who has already tasted the cake, "How did my cake taste?" Greg must decide what to say based on his true feelings and his communicative goal.
+
+Greg's true feeling about the cake is represented as a number of hearts from 1 (worst) to 5 (best). This is drawn from some prior distribution over hearts, representing Greg's genuine assessment of the cake's quality.
+
+Greg has a communicative goal that influences what he says. His possible goals are: honest (to accurately report his true opinion), nice (to be kind and spare Colin's feelings, especially since Colin put effort into baking), or mean (to deliberately mislead or hurt Colin's feelings). Each goal is drawn from a prior distribution over goals. The prior likelihood of each goal may depend on general social tendencies — most people tend toward being nice or honest rather than mean when asked about someone's cooking.
+
+Given Greg's goal and his true hearts value, Greg chooses a word to say. The available words are: terrible, bad, okay, good, amazing — corresponding roughly to 1 through 5 hearts. The mapping from hearts to words depends on the goal:
+
+- If Greg's goal is honest, he picks the word whose heart rating best matches his true hearts using the literal_meaning function, with some noise (he might occasionally pick an adjacent word due to imprecision in language).
+- If Greg's goal is nice, he tends to pick a word more positive than his true feeling — inflating the rating to be kinder. For example, if he truly felt 2 hearts but wants to be nice, he might say "okay" or "good."
+- If Greg's goal is mean, he tends to pick a word more negative than his true feeling — deflating the rating to be harsher.
+
+The key reasoning challenge here is that Greg said "okay" (roughly 3 hearts) but actually felt 5 hearts (amazing). This mismatch suggests Greg was not being fully honest (since honesty would lead him to say "amazing" or "good"), and was not being mean (since meanness would lead him to say something worse). Instead, it could suggest he was being nice — perhaps downplaying his praise because he didn't want to seem like a sycophant, or there is uncertainty about which goal leads to which utterance pattern.
+
+Actually, reconsidering: saying "okay" when the cake deserved 5 hearts is an understatement. Being "nice" typically means overstating positively, while being "mean" means understating negatively. Saying "okay" for a 5-heart cake is neither clearly nice nor clearly mean — it's an understatement. An honest person would say "amazing" or "good." A mean person would say "bad" or "terrible." A nice person might also say "good" or "amazing." So saying "okay" is somewhat inconsistent with all three goals, but least inconsistent with... this requires careful modeling.
+
+Let me reconsider the model. Perhaps "nice" means Greg wants Colin to feel good, so he inflates. "Mean" means Greg wants to bring Colin down, so he deflates. "Honest" means he reports accurately. Saying "okay" (3 hearts) when truth is 5 hearts is a deflation — consistent with being mean, or possibly just noisy honesty. But we need to model this carefully with the literal_meaning function and noise parameters.
+
+The model structure:
+
+1. greg_hearts: Greg's true feeling, 1-5 hearts (conditioned to be 5).
+2. greg_goal: Greg's communicative goal, categorical over {honest, nice, mean}.
+3. greg_said_to_colin: Given greg_hearts and greg_goal, Greg produces an utterance. This is modeled as a distribution over words, where the probability of each word depends on how well it matches the true feeling adjusted by the goal direction.
+
+For the speaker model:
+- Honest: word probabilities centered on true hearts, using literal_meaning to map hearts to word likelihoods, with some smoothing/noise.
+- Nice: word probabilities shifted upward (toward better words) relative to true hearts.
+- Mean: word probabilities shifted downward (toward worse words) relative to true hearts.
+
+A pragmatic listener (Colin) hears the word and reasons about which goal and which true feeling would have led Greg to say that word. Since we condition on greg_hearts == 5, the listener knows the true feeling and uses it to infer the goal.
+
+Concept dependencies:
+- greg_hearts_prior: prior over Greg's true hearts (1-5)
+- greg_goal_prior: prior over Greg's goal
+- greg_said_to_colin: Greg's utterance given hearts and goal
+- greg_goal: posterior inference about Greg's goal given observation
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- greg_hearts_prior
+- greg_goal_prior
+- greg_said_to_colin
+  - depends on: greg_hearts_prior, greg_goal_prior
+- greg_hearts
+  - depends on: greg_hearts_prior
+- greg_goal
+  - depends on: greg_goal_prior, greg_said_to_colin, greg_hearts_prior
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: prior over Greg's true hearts (uniform over 1-5 before conditioning)
+var greg_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Prior over Greg's communicative goal
+var greg_goal_prior = function() {
+  var goals = ['honest', 'nice', 'mean'];
+  var probs = [0.4, 0.4, 0.2]; // Most people aren't mean; honest and nice are equally common
+  return categorical(probs, goals);
+};
+
+// Model of what Greg says given his true hearts and goal
+// Returns a distribution over words
+var greg_said_to_colin = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heart_values = [1, 2, 3, 4, 5];
+
+  // For each word, compute how well it matches the (adjusted) hearts value
+  // The adjustment depends on the goal:
+  //   honest: use true hearts directly
+  //   nice: shift hearts up by 1 (inflate positivity)
+  //   mean: shift hearts down by 1 (deflate positivity)
+  var effective_hearts = goal === 'honest' ? hearts :
+                         goal === 'nice' ? Math.min(5, hearts + 1) :
+                         goal === 'mean' ? Math.max(1, hearts - 1) : hearts;
+
+  // Use literal_meaning to get how well each word describes the effective feeling
+  var word_probs = map(function(w) {
+    return literal_meaning({word: w, hearts: effective_hearts});
+  }, words);
+
+  // Add smoothing so no word has zero probability (accounts for noise/imprecision)
+  var smoothed = map(function(p) {
+    return p * 0.8 + 0.05;
+  }, word_probs);
+
+  // Normalize
+  var total = sum(smoothed);
+  var normalized = map(function(p) { return p / total; }, smoothed);
+
+  return categorical(normalized, words);
+};
+
+var model = function() {
+  // Draw Greg's true feeling
+  var hearts = mem(greg_hearts_prior());
+
+  // Draw Greg's goal
+  var goal = mem(greg_goal_prior());
+
+  // Greg's utterance
+  observe(greg_said_to_colin(hearts, goal), 'okay');
+
+  // Condition on Greg's actual feeling
+  condition(hearts === 5);
+
+  // Return queries
+  return {
+    greg_goal: goal
+  };
+};
+
+// Query 1: How likely is it that Greg's goal was to be honest?
+Infer({
+  method: 'rejection',
+  samples: 5000,
+  model: model
+});
+```
+<END_SCRATCHPAD>

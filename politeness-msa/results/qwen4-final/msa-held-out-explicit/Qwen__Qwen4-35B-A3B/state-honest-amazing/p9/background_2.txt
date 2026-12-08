@@ -1,0 +1,170 @@
+# score: 8.0
+<START_SCRATCHPAD>
+In this scenario, Larry performed a cello solo and asked Matt for his opinion. We need to model how Matt's internal feeling translates into an utterance, given that we know he prioritized honesty.
+
+**Causal Structure:**
+
+1.  **Base Quality of the Solo**: The quality of Larry's performance is drawn from a distribution (e.g., a normal distribution centered around a neutral rating). This represents the objective reality Matt is reacting to.
+
+2.  **Matt's Internal Feeling**: Matt's actual feeling about the solo is determined by the base quality of the solo. While generally correlated with the quality, individual taste varies, so Matt's feeling includes some noise or deviation from the "objective" quality. This is represented on a scale of 1 to 5 hearts.
+
+3.  **Speaker Goals (Pragmatics)**: When speaking, Matt balances three goals:
+    *   **Honesty**: The desire to accurately convey his true feeling.
+    *   **Niceness**: The desire to make Larry feel good (often leading to overestimation).
+    *   **Meanness**: The desire to make Larry feel bad (leading to underestimation).
+    
+    The prompt specifies that "Matt wanted to be honest." In our model, this condition implies that the weight of the Honesty goal is significantly higher than the others, or effectively dominates the decision process.
+
+4.  **Utterance Selection**: Matt chooses a word ("terrible", "bad", "okay", "good", "amazing") based on his feeling and his active goals.
+    *   If driven by **Honesty**, he selects the word that best matches his heart rating (using a probabilistic mapping where high hearts map to positive words).
+    *   If driven by **Niceness**, he shifts the selection toward more positive words than his feeling warrants.
+    *   If driven by **Meanness**, he shifts toward negative words.
+    
+    Since we condition on him wanting to be honest, the probability of selecting a word is primarily determined by the alignment between his feeling (hearts) and the word's meaning.
+
+**Concept Trace:**
+
+- base_quality
+- felt_about_solo
+  - depends on: base_quality
+- speaker_goals
+  - depends on: person
+- said
+  - depends on: felt_about_solo, speaker_goals
+- wanted_to_be_honest
+  - depends on: speaker_goals
+</START_SCRATCHPAD>
+
+```WebPPL
+// Helper definitions
+var argMax = function(f, ar){ return maxWith(f, ar)[0] };
+var max = function(f, ar){ return maxWith(f, ar)[1] };
+var mean = function(ar){ return sum(ar) / ar.length };
+
+// Model definition
+var model = function() {
+  
+  // 1. Base Quality
+  // The objective quality of the solo, roughly normally distributed. 
+  // Range approx 0 to 10, centered at 5.
+  var base_quality = sample("base_quality", Normal(5, 2));
+
+  // 2. Matt's Feeling
+  // Matt's feeling correlates with quality but has individual variance.
+  // Scale 1 to 5 hearts.
+  var raw_feeling = base_quality + sample("feeling_noise", Normal(0, 1));
+  var felt_about_solo_val = Math.max(1, Math.min(5, Math.round(raw_feeling)));
+  memoize("felt_about_solo", felt_about_solo_val);
+
+  // 3. Speaker Goals
+  // We model the weights of different goals. 
+  // 'honesty', 'niceness', 'meanness'.
+  // Conditioned later to ensure 'honesty' is dominant.
+  var goals = memoize("speaker_goals", categorical([0.6, 0.2, 0.2], ['honest', 'nice', 'mean']));
+
+  // 4. Utterance Generation
+  // Mapping feeling to words.
+  var options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  // Hearts: 1, 2, 3, 4, 5
+  
+  var generate_utterance = function(hearts, goal) {
+    // Calculate probabilities for each word based on hearts and goal
+    
+    // Base likelihood: Gaussian kernel around the hearts value
+    // Standard deviation controls how fuzzy the mapping is (e.g. does 4 hearts allow 'bad'?)
+    var sigma = 1.0; 
+    
+    var probs = mapRange(options, function(word, i) {
+      var word_hearts = i + 1; // terrible=1 ... amazing=5
+      
+      // Likelihood of saying this word if being strictly honest
+      var p_honest = Gaussian(word_hearts, hearts, sigma);
+      
+      // Adjustments for other goals
+      var final_p = p_honest;
+      
+      if (goal === 'nice') {
+        // Shift towards positive words (higher index)
+        // Multiply prob by a factor that increases with word positivity
+        // e.g. amazing gets boosted, terrible gets penalized
+        final_p = p_honest * (1 + (word_hearts - hearts) * 0.5);
+      } else if (goal === 'mean') {
+        // Shift towards negative words
+        final_p = p_honest * (1 + (hearts - word_hearts) * 0.5);
+      }
+      
+      return Math.max(0.001, final_p); // Floor to avoid zero
+    });
+    
+    // Normalize
+    var total = sum(probs);
+    var normalized_probs = map(probs, function(p) { return p / total });
+    
+    return categorical(normalized_probs, options);
+  };
+
+  var utterance = sample("said", generate_utterance(felt_about_solo_val, goals));
+  
+  return {
+    felt_about_solo: felt_about_solo_val,
+    said: utterance
+  };
+};
+
+// Conditions
+// "Matt wanted to be honest."
+// We enforce this by filtering samples where the goal was 'honest' or heavily weighting it.
+// Given the prompt phrasing, we treat it as a hard constraint on the latent goal variable.
+condition(function() {
+   var m = Infer({method: 'rejection', model: model}); // Dummy infer to check structure? No, use standard conditioning.
+   return true; 
+});
+// Correct approach for specific variable conditioning in WebPPL inside the main flow:
+// We can't easily condition inside the model function without redefining it or using score.
+// Instead, we will define the query logic below which handles the conditioning implicitly 
+// by running inference on the model and applying the observation.
+
+// However, to follow the "Conditioning statements should always begin with condition(...)" rule 
+// and handle the "wanted_to_be_honest" constraint cleanly:
+
+var constrained_model = function() {
+  // Re-run the sampling logic but explicitly check the goal
+  var base_quality = sample("base_quality", Normal(5, 2));
+  var raw_feeling = base_quality + sample("feeling_noise", Normal(0, 1));
+  var felt_about_solo_val = Math.max(1, Math.min(5, Math.round(raw_feeling)));
+  memoize("felt_about_solo", felt_about_solo_val);
+
+  var goals = memoize("speaker_goals", categorical([0.8, 0.1, 0.1], ['honest', 'nice', 'mean']));
+  
+  // Condition: Matt wanted to be honest
+  condition(goals === 'honest');
+
+  var options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var sigma = 1.0;
+  
+  // Logic for Honest Speaker
+  var probs = mapRange(options, function(word, i) {
+    var word_hearts = i + 1;
+    return Gaussian(word_hearts, felt_about_solo_val, sigma);
+  });
+  
+  var total = sum(probs);
+  var normalized_probs = map(probs, function(p) { return p / total });
+  
+  var utterance = sample("said", categorical(normalized_probs, options));
+};
+
+// Run Inference
+// We observe the utterance "amazing"
+var posterior = Infer({method: 'rejection', model: function() {
+  constrained_model();
+  observe("said", "amazing");
+}});
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's solo?
+// We extract the 'felt_about_solo' from the posterior
+var result = posterior.felt_about_solo; 
+
+display(mean(result));
+```
+<END_SCRATCHPAD>

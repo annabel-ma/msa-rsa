@@ -1,0 +1,85 @@
+/* ERROR:
+ReferenceError: felt_hearts is not defined
+    at /tmp/tmpk813y8d9.wppl:90
+
+89|     var said = function({speaker, listener}) {
+90|       var utils = speaker_utility({speaker: speaker, listener: listener})
+    ------------------^
+91|       return softmax(utils, beta_rationality)
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Prior over how good presentations generally are (1 heart = worst, 5 hearts = best).
+    // Most presentations are okay or good, with fewer being terrible or amazing.
+    var felt_hearts_prior = function({person}) {
+      categorical({ps: [0.1, 0.15, 0.3, 0.3, 0.15], vs: [1, 2, 3, 4, 5]})
+    }
+
+    // Goal weights for each person, drawn independently.
+    // Each weight is between 0 and 1, representing how much that goal matters.
+    var goal_weights = mem(function({person}) {
+      return {
+        honesty: beta(2, 2),   // centered around 0.5
+        niceness: beta(2, 2),  // centered around 0.5
+        meanness: beta(1, 3)   // most people are not very mean; skewed low
+      }
+    })
+
+    // Whether honesty is the dominant communicative goal for this person.
+    var wanted_to_be_honest = function({person}) {
+      var w = goal_weights({person: person})
+      return w.honesty > w.niceness && w.honesty > w.meanness
+    }
+
+    // The five possible words and their corresponding heart values.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = [1, 2, 3, 4, 5]
+
+    // Softmax temperature controlling rationality of word choice.
+    var beta_rationality = 5
+
+    // Utility of saying each candidate word, given the speaker's true feeling and goal weights.
+    // Uses literal_meaning to evaluate how well each word describes the actual feeling.
+    var speaker_utility = function({speaker, listener}) {
+      var hearts = felt_hearts({person: speaker})
+      var w = goal_weights({person: speaker})
+      return map(function(word) {
+        var lm = literal_meaning({word: word, hearts: hearts})
+        // Honesty: reward words whose meaning matches the true feeling
+        var honesty_util = w.honesty * lm
+        // Niceness: reward positive-sounding words (higher heart value = nicer)
+        var niceness_util = w.niceness * (literal_meaning({word: word, hearts: 5}))
+        // Meanness: reward negative-sounding words (lower heart value = meaner)
+        var meanness_util = w.meanness * (1 - literal_meaning({word: word, hearts: 1}))
+        return honesty_util + niceness_util + meanness_util
+      }, words)
+    }
+
+    // Distribution over what a speaker says, based on softmax of utilities.
+    var said = function({speaker, listener}) {
+      var utils = speaker_utility({speaker: speaker, listener: listener})
+      return softmax(utils, beta_rationality)
+    }
+
+    // Bill's actual feeling about the presentation (1 to 5 hearts).
+    var felt_hearts = mem(function({person}) {
+      return felt_hearts_prior({person: person})
+    })
+
+    // CONDITIONS
+    // Bill wanted to be honest.
+    condition(wanted_to_be_honest('bill'))
+    // "Your presentation was terrible," Bill said to Tom.
+    observe(said({speaker: 'bill', listener: 'tom'}), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's presentation?
+    return {
+      query1: felt_hearts({person: 'bill'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

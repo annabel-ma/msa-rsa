@@ -1,0 +1,102 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpttxs1j0a.wppl:109
+
+108|     // "Your solo was terrible," Kelly said to Justine.
+109|     observe(kelly_said_distribution(kelly_hearts()), "terrible")
+     ----^
+110|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    
+    // Available utterances on a scale from terrible to amazing
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word describes a feeling of a given hearts rating (0-1 scale)
+    // Measured by showing people how many hearts someone felt something deserved
+    // and asking whether they thought it was terrible, bad, okay, good, or amazing.
+    var utterance_meaning = cache(function(hearts) {
+        return map(function(u) {
+            return literal_meaning({word: u, hearts: hearts})
+        }, utterances)
+    })
+
+    // Goal strengths for honesty, niceness, and meanness.
+    // These vary from person to person and situation to situation.
+    // Each is drawn independently from a Beta distribution over [0, 1].
+    var honesty_goal_strength = mem(function() {
+        return beta(2, 2)
+    })
+    var niceness_goal_strength = mem(function() {
+        return beta(2, 2)
+    })
+    var meanness_goal_strength = mem(function() {
+        return beta(2, 2)
+    })
+
+    // Given Kelly's hearts rating and her goal strengths, compute the probability
+    // of each utterance. Honesty favors words matching the true feeling;
+    // niceness favors words making the listener feel better than the truth;
+    // meanness favors words making the listener feel worse than the truth.
+    var kelly_said_distribution = function(hearts) {
+        var meanings = utterance_meaning(hearts)
+        var honesty = honesty_goal_strength()
+        var niceness = niceness_goal_strength()
+        var meanness = meanness_goal_strength()
+
+        // For each utterance, compute how much it serves each goal
+        var ps = map(function(i) {
+            var m = meanings[i]
+            // Honesty: word matches the true feeling
+            var honest_score = Math.pow(m + 0.01, 3)
+            // Niceness: word makes listener feel better than the truth
+            var nice_score = Math.pow(Math.max(0, m - hearts / 5) + 0.01, 3)
+            // Meanness: word makes listener feel worse than the truth
+            var mean_score = Math.pow(Math.max(0, (4 - hearts) / 5 - m) + 0.01, 3)
+            // Weighted combination with small uniform baseline
+            return 0.01 + honesty * honest_score + niceness * nice_score + meanness * mean_score
+        }, _.range(utterances.length))
+
+        // Normalize probabilities
+        var total = sum(ps)
+        var normalized_ps = map(function(p) { return p / total }, ps)
+
+        return categorical({vs: utterances, ps: normalized_ps})
+    }
+
+    // Draw Kelly's actual feeling (1-5 hearts)
+    var kelly_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // CONDITIONS
+    // Kelly actually felt that Justine's solo deserved 1 out of 5 hearts.
+    condition(kelly_hearts() == 1)
+
+    // "Your solo was terrible," Kelly said to Justine.
+    observe(kelly_said_distribution(kelly_hearts()), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honesty_goal_strength(),
+        query2: niceness_goal_strength(),
+        query3: meanness_goal_strength()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

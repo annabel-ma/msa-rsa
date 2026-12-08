@@ -1,0 +1,102 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp11xomhss.wppl:108
+
+107|     // "Your presentation was okay," Hailey said to Mika.
+108|     observe(said('hailey'), "okay")
+     ----^
+109|
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by Frank et al. RSA models of politeness and indirect speech acts.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Available words and their corresponding heart values on a 1-5 scale
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts_map = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Hailey's internal assessment of the presentation (1 heart = worst, 5 hearts = best)
+    var hearts = mem(function(person) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // How much each communicative goal matters to the speaker.
+    // Sample three positive weights from a uniform distribution and normalize to sum to 1.
+    var goal_weights = mem(function(person) {
+        var raw = mapN(function(x) { return uniform(0.01, 1) }, 3)
+        var total = sum(raw)
+        return map(function(r) { return r / total }, raw)
+    })
+
+    // Speaker model: chooses a word based on hearts and goal weights
+    // For each goal, computes a distribution over words, then mixes by goal weights
+    var said = function(person) {
+        var h = hearts(person)
+        var w = goal_weights(person)
+
+        // Honest utility: how well each word matches the true feeling via literal_meaning
+        var honest_utils = map(function(word) {
+            return literal_meaning({word: word, hearts: h})
+        }, words)
+
+        // Nice utility: prefer saying something better than the truth (shift hearts upward)
+        var nice_shifted_hearts = Math.min(h + 2, 5)
+        var nice_utils = map(function(word) {
+            return literal_meaning({word: word, hearts: nice_shifted_hearts})
+        }, words)
+
+        // Mean utility: prefer saying something worse than the truth (shift hearts downward)
+        var mean_shifted_hearts = Math.max(h - 2, 1)
+        var mean_utils = map(function(word) {
+            return literal_meaning({word: word, hearts: mean_shifted_hearts})
+        }, words)
+
+        // Convert utilities to unnormalized probabilities using softmax-like scaling
+        var normalize = function(utils) {
+            var scaled = map(function(u) { return Math.exp(u * 6.0) }, utils)
+            var total = sum(scaled)
+            return map(function(s) { return s / total }, scaled)
+        }
+
+        var p_honest = normalize(honest_utils)
+        var p_nice = normalize(nice_utils)
+        var p_mean = normalize(mean_utils)
+
+        // Mixture distribution: P(word) = w_honest * P(word|honest) + w_nice * P(word|nice) + w_mean * P(word|mean)
+        var mixture_probs = mapIndexed(function(i, word) {
+            return w[0] * p_honest[i] + w[1] * p_nice[i] + w[2] * p_mean[i]
+        }, words)
+
+        return categorical({vs: words, ps: mixture_probs})
+    }
+
+    // CONDITIONS
+    // Hailey actually felt that Mika's presentation deserved 3 out of 5 hearts.
+    condition(hearts('hailey') == 3)
+    // "Your presentation was okay," Hailey said to Mika.
+    observe(said('hailey'), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var w = goal_weights('hailey')
+    return {
+        query1: w[0],
+        query2: w[1],
+        query3: w[2]
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "REJS", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

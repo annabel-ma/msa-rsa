@@ -1,0 +1,80 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmp8bcwpvjz.wppl:85
+
+84|   // Steven actually felt that Zack's solo deserved 2 out of 5 hearts.
+85|   condition(hearts == 2)
+    --^
+86|   // "Your solo was okay," Steven said to Zack.
+*/
+<START_WEBPPL_MODEL>
+// Helper: valence of each utterance word on a 1-5 scale matching hearts
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_valences = [1, 2, 3, 4, 5]
+
+// goalPrior: Steven's communicative goal is equally likely to be honest, nice, or mean.
+var goalPrior = function() {
+  return uniformDraw(['honest', 'nice', 'mean'])
+}
+
+// speaker: Given hearts (Steven's true feeling) and goal, returns a distribution over utterances.
+// Under 'honest': picks words proportional to their literal meaning for the true hearts value.
+// Under 'nice': biases toward more positive words (inflates assessment).
+// Under 'mean': biases toward more negative words (deflates assessment).
+var speaker = cache(function(hearts, goal) {
+  var ps = mapIndexed(function(i, utt) {
+    var lm = literal_meaning({word: utt, hearts: hearts})
+    if (goal === 'honest') {
+      // Pick proportionally to literal meaning, with a small floor
+      return lm + 0.05
+    } else if (goal === 'nice') {
+      // Bias toward positive words: boost words with higher valence
+      var bias = Math.exp((utterance_valences[i] - hearts) * 0.5)
+      return (lm + 0.05) * bias + 0.01
+    } else { // mean
+      // Bias toward negative words: boost words with lower valence
+      var bias = Math.exp((hearts - utterance_valences[i]) * 0.5)
+      return (lm + 0.05) * bias + 0.01
+    }
+  }, utterances)
+  return categorical({vs: utterances, ps: ps})
+})
+
+var model = function() {
+  // Hearts: Steven's true feeling about the solo (1-5 scale).
+  // Draw from uniform prior over 1-5; condition will select only hearts==2.
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal: Steven's communicative intent.
+  var goal = mem(goalPrior)
+
+  // CONDITIONS
+  // Steven actually felt that Zack's solo deserved 2 out of 5 hearts.
+  condition(hearts == 2)
+  // "Your solo was okay," Steven said to Zack.
+  observe(speaker(hearts, goal), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

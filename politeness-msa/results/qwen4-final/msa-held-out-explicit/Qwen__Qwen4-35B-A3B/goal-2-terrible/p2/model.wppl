@@ -1,0 +1,89 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Patrick's goals are continuous intensities drawn from a prior.
+  // Each goal intensity is between 0 (goal not active at all) and 1 (goal dominates).
+  var honesty = mem(function() { return beta(2, 3) })   // Mean ~0.4: honesty is moderate on average
+  var niceness = mem(function() { return beta(2, 3) })  // Mean ~0.4: niceness is moderate on average
+  var meanness = mem(function() { return beta(2, 3) })  // Mean ~0.4: meanness is moderate on average
+
+  // The set of possible utterances Patrick could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // For each word, compute how well it matches the true feeling (honesty alignment),
+  // how much it would make Nathan feel good (niceness pull), and how much it would
+  // make Nathan feel bad (meanness pull).
+  //
+  // Honesty alignment: literal_meaning(word, actual_hearts) — how accurately the word
+  //   describes what Patrick actually felt.
+  // Niceness pull: literal_meaning(word, 5) — how positive/feel-good the word is.
+  // Meanness pull: literal_meaning(word, 1) — how negative/feel-bad the word is.
+  //
+  // The speaker utility for each word combines these three pulls weighted by goal intensities,
+  // plus a small noise term so that no word has exactly zero probability.
+  var speakerUtility = function({word, actual_hearts}) {
+    var h = honesty()
+    var n = niceness()
+    var m = meanness()
+
+    // How well this word literally describes the true feeling (0 to 1)
+    var honestAlignment = literal_meaning({word: word, hearts: actual_hearts})
+
+    // How positive the word is as a standalone descriptor (niceness appeal)
+    var nicenessAppeal = literal_meaning({word: word, hearts: 5})
+
+    // How negative the word is as a standalone descriptor (meanness appeal)
+    var meannessAppeal = literal_meaning({word: word, hearts: 1})
+
+    // Combined utility: weighted sum of the three goal-driven components
+    var totalWeight = h + n + m + 0.01  // small constant to avoid division by zero
+    var utility = (h * honestAlignment + n * nicenessAppeal + m * meannessAppeal) / totalWeight
+
+    // Add a small floor so every word has nonzero probability
+    return Math.max(utility, 0.01)
+  }
+
+  // Pragmatic speaker: chooses an utterance in proportion to its utility given goals and feeling.
+  var speaker = cache(function(honesty, niceness, meanness, actual_hearts) {
+    return Infer({method: 'enumerate', model: function() {
+      var word = uniformDraw(utterances)
+      var util = speakerUtility({word: word, actual_hearts: actual_hearts})
+      factor(util)
+      return word
+    }})
+  })
+
+  // CONDITIONS
+  // Patrick actually felt that Nathan's movie deserved 2 out of 5 hearts.
+  var actual_hearts = 2
+  condition(actual_hearts == 2)
+
+  // "Your movie was terrible," Patrick said to Nathan.
+  observe(speaker(honesty(), niceness(), meanness(), actual_hearts), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  //
+  // We define "the goal was dominant" as having the highest intensity among the three goals.
+  var h = honesty()
+  var n = niceness()
+  var m = meanness()
+  var honestyDominant = h > n && h > m
+  var nicenessDominant = n > h && n > m
+  var meannessDominant = m > h && m > n
+
+  return {
+    query1: honestyDominant,
+    query2: nicenessDominant,
+    query3: meannessDominant
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

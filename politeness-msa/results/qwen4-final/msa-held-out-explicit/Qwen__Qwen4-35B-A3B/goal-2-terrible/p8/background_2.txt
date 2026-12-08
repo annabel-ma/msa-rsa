@@ -1,0 +1,93 @@
+# score: 2.0
+<START_SCRATCHPAD>
+
+The model describes a single communicative event: Grace baked a cake and asked Heather for her opinion. Heather has an internal feeling about the cake, measured on a hearts scale from 1 (worst) to 5 (best). When choosing what to say, Heather balances three goals — honesty (reporting the truth), niceness (making Grace feel good), and meanness (making Grace feel bad). Each goal has a weight that varies by person and situation. Given her true feeling and these goal weights, Heather selects one of five possible utterances: terrible, bad, okay, good, or amazing. The probability of each utterance is determined by how well it matches the truth (honesty), how positive or negative it is relative to the truth (niceness vs. meanness), weighted by the respective goal strengths. A listener who hears "terrible" when the true rating was 2 hearts would reason that this utterance is much more negative than warranted, which strongly suggests the meanness goal was dominant rather than honesty or niceness.
+
+- hearts
+- goal_weights
+  - depends on: nothing (drawn independently)
+- literal_meaning
+  - depends on: nothing (built-in helper)
+- what_heather_said
+  - depends on: hearts, goal_weights, literal_meaning
+- goal
+  - depends on: goal_weights
+
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map from hearts to utterance labels
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Map utterance labels to their valence position (-2 to +2)
+var utteranceValence = function(u) {
+    var vals = {'terrible': -2, 'bad': -1, 'okay': 0, 'good': 1, 'amazing': 2};
+    return vals[u];
+};
+
+// Model Heather's goal weights (honesty, niceness, meanness)
+var goalWeights = function() {
+    // Each goal weight is drawn from an exponential-like distribution
+    var honest = gamma(2, 1/3);
+    var nice = gamma(2, 1/3);
+    var mean = gamma(2, 1/3);
+    return {honest: honest, nice: nice, mean: mean};
+};
+
+// Compute probability of each utterance given hearts and goal weights
+var utteranceDist = function(hearts, weights) {
+    var scores = map(function(u) {
+        var uVal = utteranceValence(u);
+        // Hearts center: 1 heart -> -2, 5 hearts -> +2
+        var trueVal = hearts - 3;
+        
+        // Honesty: how close the utterance valence is to the true feeling
+        var honestyScore = Math.exp(-Math.pow(uVal - trueVal, 2) / 2.0);
+        
+        // Niceness: prefer positive words (make the person feel good)
+        var nicenessScore = Math.exp(Math.max(0, uVal));
+        
+        // Meanness: prefer negative words (make the person feel bad)
+        var meannessScore = Math.exp(Math.max(0, -uVal));
+        
+        return weights.honest * honestyScore + weights.nice * nicenessScore + weights.mean * meannessScore;
+    }, utterances);
+    
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    return categorical(probs, utterances);
+};
+
+var model = function() {
+    // Heather's actual feeling about the cake
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+    
+    // Heather's goal weights
+    var weights = mem(goalWeights);
+    
+    // What Heather says
+    var said = mem(function() {
+        return observe(utteranceDist(hearts(), weights), undefined);
+    });
+    
+    // CONDITION: Heather actually felt that Grace's cake deserved 2 out of 5 hearts.
+    condition(hearts() == 2);
+    
+    // CONDITION: "Your cake was terrible," Heather said to Grace.
+    observe(utteranceDist(hearts(), weights), "terrible");
+    
+    // QUERIES
+    var result = {};
+    result.goal_honest = weights.honest > weights.nice && weights.honest > weights.mean;
+    result.goal_nice = weights.nice > weights.honest && weights.nice > weights.mean;
+    result.goal_mean = weights.mean > weights.honest && weights.mean > weights.nice;
+    return result;
+};
+
+Infer({method: 'rejection', samples: 5000, trace: true, model: model});
+```
+<END_SCRATCHPAD>

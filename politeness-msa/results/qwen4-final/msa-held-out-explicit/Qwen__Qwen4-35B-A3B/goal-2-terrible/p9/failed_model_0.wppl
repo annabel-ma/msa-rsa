@@ -1,0 +1,91 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmp9lwxdvsc.wppl:89
+
+88|   // "Your painting was terrible," Kevin said to Jake.
+89|   observe(speaker_said({hearts: hearts()}), "terrible")
+    --^
+90|
+*/
+<START_WEBPPL_MODEL>
+// Model: Kevin evaluates Jake's painting and communicates with a goal (honest, nice, or mean).
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The utterance options available to the speaker.
+  var utteranceOptions = ["terrible", "bad", "okay", "good", "amazing"]
+
+  // Prior over communicative goals: uniform over honest, nice, mean.
+  var goalPrior = function() {
+    return categorical({vs: ["honest", "nice", "mean"], ps: [1/3, 1/3, 1/3]})
+  }
+
+  // Given hearts (1-5) and a goal, choose an utterance stochastically.
+  // Under honesty: probability proportional to how well the word matches the feeling.
+  // Under niceness: probability weighted toward positive words.
+  // Under meanness: probability weighted toward negative words.
+  var speaker_said = cache(function({hearts}) {
+    return Infer({method: "enumerate", model: function() {
+      var goal = goalPrior()
+      var utterance = uniformDraw(utteranceOptions)
+
+      if (goal === "honest") {
+        // Probability proportional to literal meaning match, plus small noise floor.
+        var score = literal_meaning({word: utterance, hearts: hearts})
+        factor(Math.log(score + 0.01))
+      } else if (goal === "nice") {
+        // Weight toward positive-sounding words regardless of true feeling.
+        // Map utterances to positivity weights: terrible=0.02, bad=0.1, okay=0.4, good=0.8, amazing=0.95
+        var niceWeights = {"terrible": 0.02, "bad": 0.1, "okay": 0.4, "good": 0.8, "amazing": 0.95}
+        factor(Math.log(niceWeights[utterance]))
+      } else { // goal === "mean"
+        // Weight toward negative-sounding words regardless of true feeling.
+        // Map utterances to negativity weights: terrible=0.95, bad=0.8, okay=0.4, good=0.1, amazing=0.02
+        var meanWeights = {"terrible": 0.95, "bad": 0.8, "okay": 0.4, "good": 0.1, "amazing": 0.02}
+        factor(Math.log(meanWeights[utterance]))
+      }
+
+      return {goal: goal, utterance: utterance}
+    }})
+  })
+
+  // CONDITIONS
+  // Kevin actually felt that Jake's painting deserved 2 out of 5 hearts.
+  var hearts = mem(function() { return 2 })
+  condition(hearts() == 2)
+
+  // "Your painting was terrible," Kevin said to Jake.
+  observe(speaker_said({hearts: hearts()}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var posteriorGoal = Infer({model: function() {
+    var h = hearts()
+    condition(h == 2)
+    var result = sample(speaker_said({hearts: h}))
+    observe(speaker_said({hearts: h}), "terrible")
+    return result.goal
+  }, method: "rejection"})
+
+  return {
+    query1: posteriorGoal.score("honest"),
+    query2: posteriorGoal.score("nice"),
+    query3: posteriorGoal.score("mean")
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

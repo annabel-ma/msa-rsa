@@ -1,0 +1,76 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 80: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3054,
+  lineNumber: 80,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: compute the utility of saying a given word under a given goal
+var word_utility = function(word, hearts, goal) {
+  var implied_hearts = literal_meaning({word: word, hearts: hearts}) * 4 + 1 // Maps [0,1] → [1,5] heart scale
+  return goal === 'honest' ? -Math.abs(implied_hearts - hearts) :
+         goal === 'nice'   ? implied_hearts :
+                             -implied_hearts
+}
+
+// Speaker model: given hearts and a goal, choose a word via softmax over utilities
+var speaker_said = Infer({method: 'enumerate', model: function() {
+  var goal = goalPrior()
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utilities = map(function(w) { return word_utility(w, hearts, goal) }, words)
+  var max_u = max(function(w) { return word_utility(w, hearts, goal) }, words)
+  var weights = map(function(u) { return Math.exp(2 * (u - max_u)) }, utilities)
+  return categorical({vs: words, ps: weights})
+}})
+
+var model = function() {
+  // CONDITIONS
+  // Victoria actually felt that Jasmine's poem deserved 3 out of 5 hearts.
+  condition(hearts == 3)
+  // "Your poem was amazing," Victoria said to Jasmine.
+  observe(speaker_said, "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+
+**Key modeling decisions:**
+
+- **`goalPrior()`**: Equal prior (1/3 each) over honest, nice, and mean goals — no reason to favor any before seeing evidence.
+- **`word_utility`**: For each candidate word, computes its implied heart level via `literal_meaning`, then scores it according to the active goal:
+  - **Honest**: maximize accuracy → penalize deviation between implied and actual hearts
+  - **Nice**: maximize positivity → prefer words implying higher hearts  
+  - **Mean**: minimize positivity → prefer words implying lower hearts
+- **Softmax with temperature 2**: Produces a rational-but-noisy speaker; strong goals reliably select optimal words, but weaker ones allow occasional suboptimal choices.
+- **Inference**: Observing "amazing" for a 3-heart poem strongly favors the nice goal (since only a niceness-driven speaker would inflate so much), while being nearly impossible under the mean goal.
+<END_WEBPPL_MODEL>

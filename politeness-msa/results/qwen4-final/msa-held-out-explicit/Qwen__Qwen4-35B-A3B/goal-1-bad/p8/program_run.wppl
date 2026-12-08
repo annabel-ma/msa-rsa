@@ -1,0 +1,108 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // Jenny's actual feeling about Karen's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Each communicative goal has an independent weight drawn from a Beta distribution over positive values.
+    // Higher weight means that goal mattered more to Jenny in this situation.
+    var goal_weights = mem(function() {
+        return {
+            honest: beta({a: 2, b: 5}),   // mean ~0.29, mostly low but sometimes high
+            nice: beta({a: 2, b: 5}),      // mean ~0.29
+            mean: beta({a: 2, b: 5})       // mean ~0.29
+        }
+    })
+
+    // Jenny selects one of five possible utterances by maximizing a utility function
+    // that combines how well each word matches her true feeling (honesty),
+    // how much it makes Karen feel better than the truth (niceness),
+    // and how much it makes Karen feel worse than the truth (meanness).
+    // Returns a distribution over utterances with log-probabilities proportional to utility.
+    var speaker_said = function({person, hearts}) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var target_hearts = [1, 2, 3, 4, 5]
+        var gw = goal_weights()
+
+        return Infer({method: 'enumerate', model: function() {
+            var w = categorical({vs: words, ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+            var i = _.indexOf(words, w)
+            var t = target_hearts[i]
+            var lm = literal_meaning({word: w, hearts: hearts})
+            // Utility combines all three weighted goals:
+            //   Honesty: how accurately the word reflects Jenny's true feeling
+            //   Niceness: how much the word upgrades Karen's perceived quality above the truth
+            //   Meanness: how much the word downgrades Karen's perceived quality below the truth
+            var utility = gw.honest * lm + gw.nice * (t - hearts) / 4 + gw.mean * (hearts - t) / 4
+            factor(utility)
+            return w
+        }})
+    }
+
+    // CONDITIONS
+    // Jenny actually felt that Karen's solo deserved 1 out of 5 hearts.
+    condition(hearts('jenny') == 1)
+    // "Your solo was bad," Jenny said to Karen.
+    observe(speaker_said({person: 'jenny', hearts: hearts('jenny')}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    // A goal is considered "active" if its weight exceeds the average of all three goal weights.
+    var gw = goal_weights()
+    var avg_weight = (gw.honest + gw.nice + gw.mean) / 3
+    return {
+        query1: gw.honest > avg_weight,
+        query2: gw.nice > avg_weight,
+        query3: gw.mean > avg_weight
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

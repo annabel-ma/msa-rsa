@@ -1,0 +1,106 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpvqjsx40w.wppl:91
+
+90|         var probs = utterance_probability(h, g)
+91|         return categorical(words, probs)
+    ---------------^
+92|     }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Justine's actual feeling about the review: 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Justine's communicative goal: honest, nice, or mean (roughly equally likely a priori).
+    var goal = mem(function(person) {
+        return categorical([0.33, 0.34, 0.33], ['honest', 'nice', 'mean'])
+    })
+
+    // The set of words Justine could use to describe the review.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word describes a given feeling level (measured via hearts ratings).
+    var literal_meaning_scores = function(hearts_val) {
+        return map(function(word) {
+            return literal_meaning({word: word, hearts: hearts_val})
+        }, words)
+    }
+
+    // Probability of each word given hearts and goal.
+    // - Honest: choose in proportion to how well each word matches the true feeling.
+    // - Nice: lean toward positive words regardless of true feeling.
+    // - Mean: lean toward negative words regardless of true feeling.
+    var utterance_probability = function(hearts_val, goal_val) {
+        var lm = literal_meaning_scores(hearts_val)
+        var ps = mapIndexed(function(i, p) {
+            if (goal_val === 'honest') {
+                // Follow the truth: probability proportional to literal meaning match.
+                return Math.max(p, 0.01)
+            } else if (goal_val === 'nice') {
+                // Lean positive: boost positive words, dampen negative ones.
+                return Math.max(p * (i >= 3 ? 3 : i === 2 ? 1.5 : 0.1), 0.01)
+            } else {
+                // Mean: lean negative: boost negative words, dampen positive ones.
+                return Math.max(p * (i <= 1 ? 3 : i === 2 ? 1.5 : 0.1), 0.01)
+            }
+        }, lm)
+        var total = sum(ps)
+        return map(function(p) { return p / total }, ps)
+    }
+
+    // Speaker model: Justine chooses an utterance based on her true feeling and goal.
+    var justine_said = function() {
+        var h = hearts('justine')
+        var g = goal('justine')
+        var probs = utterance_probability(h, g)
+        return categorical(words, probs)
+    }
+
+    // CONDITIONS
+    // Justine actually felt that Kelly's review deserved 5 out of 5 hearts.
+    condition(hearts('justine') == 5)
+    // "Your review was good," Justine said to Kelly.
+    observe(justine_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    var query1 = Infer({method: 'enumerate', model: function() {
+        var g = goal('justine')
+        return g == 'honest'
+    }})
+
+    // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    var query2 = Infer({method: 'enumerate', model: function() {
+        var g = goal('justine')
+        return g == 'nice'
+    }})
+
+    // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var query3 = Infer({method: 'enumerate', model: function() {
+        var g = goal('justine')
+        return g == 'mean'
+    }})
+
+    return {
+        query1: query1,
+        query2: query2,
+        query3: query3
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

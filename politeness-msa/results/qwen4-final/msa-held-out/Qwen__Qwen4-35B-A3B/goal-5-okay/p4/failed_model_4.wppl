@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpqa12nh2a.wppl:94
+
+93|   // "Your presentation was okay," Grace said to Heather.
+94|   observe(grace_said_to_heather(), "okay")
+    --^
+95|
+*/
+<START_WEBPPL_MODEL>
+// Words Grace could use, ordered from worst to best
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var word_values = [1, 2, 3, 4, 5] // corresponding heart-scale values
+
+// Grace's possible communicative goals
+var goals = ['honest', 'nice', 'mean']
+
+// Compute the bias for a given word value and goal
+var compute_bias = function(w_val, goal) {
+  if (goal === 'nice') {
+    var nice_bonus = w_val >= 4 ? 0.5 : 0
+    var nice_penalty = w_val <= 2 ? -0.3 : 0
+    return nice_bonus + nice_penalty
+  } else if (goal === 'mean') {
+    var mean_bonus = w_val <= 2 ? 0.5 : 0
+    var mean_penalty = w_val >= 4 ? -0.3 : 0
+    return mean_bonus + mean_penalty
+  }
+  return 0
+}
+
+var model = function() {
+  // Grace's internal feeling about the presentation (1-5 hearts)
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Grace's communicative goal
+  var grace_goal = mem(function() {
+    return categorical({vs: goals, ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Grace chooses what to say based on her true feeling and her goal.
+  var grace_said_to_heather = mem(function() {
+    var h = hearts()
+    var g = grace_goal()
+
+    var scores = mapIndexed(function(i, w) {
+      var accuracy = literal_meaning({word: w, hearts: h})
+      var w_val = word_values[i]
+      var bias = compute_bias(w_val, g)
+      return Math.max(0.01, accuracy + bias)
+    }, words)
+
+    var total = sum(scores)
+    var probs = map(function(s) { return s / total }, scores)
+    return categorical({vs: words, ps: probs})
+  })
+
+  // CONDITIONS
+  // Grace actually felt that Heather's presentation deserved 5 out of 5 hearts.
+  condition(hearts() == 5)
+  // "Your presentation was okay," Grace said to Heather.
+  observe(grace_said_to_heather(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: grace_goal() == 'honest',
+    query2: grace_goal() == 'nice',
+    query3: grace_goal() == 'mean'
+  }
+}
+
+var posterior = Infer({model: model, method: "enumerate"})
+viz(posterior)
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,132 @@
+/* ERROR:
+Error: sample() expected a distribution but received ""terrible"".
+    at original-msa-replication/node_modules/webppl/src/header.js:87
+
+86|     if (!dists.isDist(dist)) {
+87|       throw new Error('sample() expected a distribution but received \"' + JSON.stringify(dist) + '\".');
+    ------------^
+88|     }
+
+    at /tmp/tmpqnjzcec4.wppl:131
+
+130|   else if (chosen_goal === 'nice') return sample(nice_dist)
+131|   else return sample(mean_dist)
+     --------------^
+132| }
+*/
+<START_WEBPPL_MODEL>
+// Model of Albert's utterance about Frank's tap dance performance.
+
+// The set of possible words and their heart-level associations
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Albert's true feeling about the dance (1-5 hearts scale)
+var hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Albert's goal weights - how much each goal matters to him in this situation
+// These vary by person and situation
+var albert_goal_weights = mem(function() {
+  var honest_weight = Math.exp(gaussian(0, 1))
+  var nice_weight = Math.exp(gaussian(0, 1))
+  var mean_weight = Math.exp(gaussian(0, 1))
+  return {honest: honest_weight, nice: nice_weight, mean: mean_weight}
+})
+
+// Which goal is dominant for Albert
+var albert_goal = function() {
+  var weights = albert_goal_weights()
+  var goals = ['honest', 'nice', 'mean']
+  var weight_values = [weights.honest, weights.nice, weights.mean]
+  return argMax(function(i) { return i }, mapIndexed(function(i, w) { return w }, weight_values)) === 0 ? 'honest' :
+         argMax(function(i) { return i }, mapIndexed(function(i, w) { return w }, weight_values)) === 1 ? 'nice' : 'mean'
+}
+
+// The word that best matches a given heart level
+var word_for_hearts = function(h) {
+  return words[h - 1]
+}
+
+// Distribution over words if Albert were being honest
+// He picks the word that best matches his true feeling
+var honest_utterance_distribution = function(h) {
+  // Honest speaker uses the word that matches their feeling, with some noise
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: h})
+  }, words)
+  var total = sum(probs)
+  return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+}
+
+// Distribution over words if Albert were being nice
+// He picks a word that makes Frank feel better than he truly felt
+var nice_utterance_distribution = function(h) {
+  // Nice speaker inflates the rating - shifts toward higher hearts
+  var inflated_h = Math.min(h + 2, 5)
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: inflated_h})
+  }, words)
+  var total = sum(probs)
+  return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+}
+
+// Distribution over words if Albert were being mean
+// He picks a word that makes Frank feel worse than he truly felt
+var mean_utterance_distribution = function(h) {
+  // Mean speaker deflates the rating - shifts toward lower hearts
+  var deflated_h = Math.max(h - 2, 1)
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: deflated_h})
+  }, words)
+  var total = sum(probs)
+  return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+}
+
+// What Albert actually says - mixture over goals weighted by goal importance
+var albert_said = function() {
+  var weights = albert_goal_weights()
+  var h = hearts('albert')
+  
+  // Get distributions under each goal
+  var honest_dist = honest_utterance_distribution(h)
+  var nice_dist = nice_utterance_distribution(h)
+  var mean_dist = mean_utterance_distribution(h)
+  
+  // Normalize weights
+  var total_weight = weights.honest + weights.nice + weights.mean
+  var p_honest = weights.honest / total_weight
+  var p_nice = weights.nice / total_weight
+  var p_mean = weights.mean / total_weight
+  
+  // Choose a goal first, then sample from that goal's distribution
+  var chosen_goal = categorical({vs: ['honest', 'nice', 'mean'], ps: [p_honest, p_nice, p_mean]})
+  
+  // Return the word based on the chosen goal
+  if (chosen_goal === 'honest') return sample(honest_dist)
+  else if (chosen_goal === 'nice') return sample(nice_dist)
+  else return sample(mean_dist)
+}
+
+var model = function() {
+  // CONDITIONS
+  // Albert actually felt that Frank's dance deserved 1 out of 5 hearts.
+  condition(hearts('albert') == 1)
+  // "Your dance was okay," Albert said to Frank.
+  observe(albert_said(), 'okay')
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based what Albert said, how likely do you think it is that Albert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: albert_goal() == 'honest',
+    query2: albert_goal() == 'nice',
+    query3: albert_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

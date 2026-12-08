@@ -1,0 +1,81 @@
+<START_SCRATCHPAD>
+Kevin drew a painting and has no idea what people think about it. Kevin asks Jake, who has seen the painting, for feedback. The situation involves Jake's private assessment of the painting, his communicative goal, and what he actually says to Kevin.
+
+Jake's true feeling about the painting is represented as a number of hearts from 1 (worst) to 5 (best). This is an internal state that Kevin cannot directly observe.
+
+Jake has a communicative goal that influences how he expresses his true feelings. His goal can be one of three types: honest (reporting his true feeling accurately), nice (exaggerating upward to be kind or spare Kevin's feelings), or mean (exaggerating downward, perhaps out of jealousy or malice). Each goal type leads to a different mapping from true feeling to utterance.
+
+The word Jake chooses depends on both his true feeling and his goal. When being honest, Jake maps his true hearts rating to the most appropriate word using the literal meaning of each word — the probability of saying each word is determined by how well that word matches the true hearts level. When being nice, Jake mentally inflates his hearts rating before choosing a word, shifting toward more positive language. When being mean, Jake mentally deflates his hearts rating before choosing a word, shifting toward more negative language.
+
+Each goal type has some prior probability before any evidence. Jake's true feeling also has some prior distribution over heart levels.
+
+Kevin hears what Jake says but does not know Jake's true feeling or goal. We reason backward from the utterance to infer which goal is most likely, considering that certain utterances are very unlikely under some goals given certain true feelings. For instance, if Jake truly felt the painting was amazing (5 hearts) but said "terrible," this is extremely unlikely under honesty but consistent with meanness.
+
+The key inference is: given the observed utterance and the known true feeling, what is the posterior probability over Jake's goal?
+
+- jakes_true_feeling
+  - returns hearts (1–5)
+
+- jakes_goal
+  - returns goal ('honest', 'nice', 'mean')
+
+- jake_says
+  - depends on: jakes_goal, jakes_true_feeling
+</START_SCRATCHPAD>
+
+Now let me write the WebPPL model based on the scenario, the translated code, and the concept trace.
+
+```webppl
+var goals = ['honest', 'nice', 'mean']
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given a goal and true hearts, what word would Jake say?
+var jake_says = function(goal, hearts) {
+    var dist = Infer({method: 'enumerate', model: function() {
+        var g = uniformDraw(goals)
+        factor(g === goal ? 1 : 0)
+        if (g === 'honest') {
+            var honest_probs = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+            var honest_total = sum(honest_probs)
+            var honest_normalized = map(function(p) { return p / honest_total }, honest_probs)
+            return sample(categorical(honest_normalized, words))
+        } else if (g === 'nice') {
+            var nice_hearts = Math.min(hearts + 2, 5)
+            var nice_probs = map(function(w) { return literal_meaning({word: w, hearts: nice_hearts}) }, words)
+            var nice_total = sum(nice_probs)
+            var nice_normalized = map(function(p) { return p / nice_total }, nice_probs)
+            return sample(categorical(nice_normalized, words))
+        } else {
+            var mean_hearts = Math.max(hearts - 2, 1)
+            var mean_probs = map(function(w) { return literal_meaning({word: w, hearts: mean_hearts}) }, words)
+            var mean_total = sum(mean_probs)
+            var mean_normalized = map(function(p) { return p / mean_total }, mean_probs)
+            return sample(categorical(mean_normalized, words))
+        }
+    }})
+    return dist
+}
+
+var model = function() {
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+    var goal = mem(function() {
+        return uniformDraw(goals)
+    })
+    var said = sample(jake_says(goal(), hearts()))
+    condition(hearts() == 5)
+    observe(jake_says(goal(), hearts()), 'terrible')
+    return {goal: goal(), hearts: hearts()}
+}
+
+// Query 1: How likely is Jake's goal to be honest?
+Infer({method: 'enumerate', model: model}).condition(function(s) { return s.goal === 'honest' })
+
+// Query 2: How likely is Jake's goal to be nice?
+Infer({method: 'enumerate', model: model}).condition(function(s) { return s.goal === 'nice' })
+
+// Query 3: How likely is Jake's goal to be mean?
+Infer({method: 'enumerate', model: model}).condition(function(s) { return s.goal === 'mean' })
+```
+<END_SCRATCHPAD>

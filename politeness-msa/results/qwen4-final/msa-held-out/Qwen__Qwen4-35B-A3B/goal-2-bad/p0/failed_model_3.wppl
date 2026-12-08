@@ -1,0 +1,89 @@
+/* ERROR:
+exit code 0
+*/
+<START_WEBPPL_MODEL>
+// Model of Kevin's communication to Jake about the poem
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kevin's true feeling about the poem, on a 1-5 hearts scale.
+    // Prior: roughly uniform over heart levels (Jake doesn't know what Kevin felt).
+    var heartPrior = function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Kevin's communicative goal prior.
+    // People generally prefer to be honest or nice; being mean is less common.
+    var goalPrior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    }
+
+    // The set of words Kevin could use and their corresponding heart levels.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Kevin's true feeling about the poem (conditioned to 2 in this scenario).
+    var hearts = mem(function(who) {
+      return heartPrior()
+    })
+
+    // Kevin's communicative goal (latent).
+    var goal = mem(function() {
+      return goalPrior()
+    })
+
+    // Given Kevin's true feeling and goal, compute probability distribution over words.
+    // Uses literal_meaning to get how well each word matches the heart level,
+    // then adjusts based on the goal:
+    //   - honest: follow the literal meaning closely
+    //   - nice: inflate upward (prefer higher-rated words)
+    //   - mean: deflate downward (prefer lower-rated words)
+    var what_kevin_said_dist = function() {
+      var h = hearts('kevin')
+      var g = goal()
+
+      // Compute log-probabilities for each word based on goal and hearts
+      var logPs = mapIndexed(function(i, word) {
+        var lm = literal_meaning({word: word, hearts: h})
+        var word_heart = i + 1  // terrible=1, bad=2, okay=3, good=4, amazing=5
+        var bonus = g == 'nice' ? Math.max(0, word_heart - h) * 0.8 :
+                    g == 'mean' ? Math.max(0, h - word_heart) * 0.8 :
+                    0
+        return Math.log(lm + 0.01) + bonus
+      }, words)
+
+      // Normalize via softmax
+      var maxLogP = apply(Math.max, logPs)
+      var exps = map(function(lp) { return Math.exp(lp - maxLogP) }, logPs)
+      var total = sum(exps)
+      var probs = map(function(e) { return e / total }, exps)
+
+      return categorical({vs: words, ps: probs})
+    }
+
+    // What Kevin actually said (distribution).
+    var what_kevin_said = function() {
+      return what_kevin_said_dist()
+    }
+
+    // CONDITIONS
+    // Kevin actually felt that Jake's poem deserved 2 out of 5 hearts.
+    condition(hearts('kevin') == 2)
+    // "Your poem was bad," Kevin said to Jake.
+    observe(what_kevin_said(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: goal() == "honest",
+      query2: goal() == "nice",
+      query3: goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

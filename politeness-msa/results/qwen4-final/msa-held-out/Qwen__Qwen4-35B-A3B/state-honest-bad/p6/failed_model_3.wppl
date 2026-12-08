@@ -1,0 +1,102 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmprzze672f.wppl:113
+
+112|   // "Your poem was bad," Henry said to George.
+113|   observe(speaker('henry', 'george'), "bad")
+     --^
+114|
+*/
+<START_WEBPPL_MODEL>
+// Helper: the five possible utterances Henry could use, ordered from worst to best.
+var utterance_labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The five heart levels, 1 (worst) to 5 (best).
+var heart_levels = [1, 2, 3, 4, 5]
+
+// Prior over how many hearts Henry actually felt about the poem.
+// We assume a uniform prior over the five levels before hearing anything.
+var heartsPrior = function() {
+  return uniformDraw(heart_levels)
+}
+
+// Prior probability that a given person wants to be honest when giving feedback.
+var honestyPrior = function() {
+  return flip(0.7) // most people generally want to be honest
+}
+
+// How well each word literally describes a given heart level, between 0 and 1.
+// Uses the provided literal_meaning helper.
+var wordFit = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Softmax temperature controlling how strongly an honest speaker prefers
+// the most literally accurate word. Higher = more randomness.
+var softmax_temperature = 2
+
+// An honest speaker chooses an utterance proportional to exp(literalMeaning / temperature).
+var honestSpeakerDist = function(hearts) {
+  var ps = map(function(w) {
+    return Math.exp(wordFit(w, hearts) / softmax_temperature)
+  }, utterance_labels)
+  // Normalize
+  var total = sum(ps)
+  var normalized_ps = map(function(p) { return p / total }, ps)
+  return categorical({vs: utterance_labels, ps: normalized_ps})
+}
+
+// A non-honest (polite/strategic) speaker shifts toward more positive words.
+// They still have some sensitivity to their true feeling but bias upward.
+var dishonestSpeakerDist = function(hearts) {
+  // Shift the effective hearts upward by 2 (they "punch up" their rating)
+  var shifted_hearts = Math.min(hearts + 2, 5)
+  var ps = map(function(w) {
+    return Math.exp(wordFit(w, shifted_hearts) / softmax_temperature)
+  }, utterance_labels)
+  var total = sum(ps)
+  var normalized_ps = map(function(p) { return p / total }, ps)
+  return categorical({vs: utterance_labels, ps: normalized_ps})
+}
+
+// Check whether a person is honest.
+var honest = cache(function(person) {
+  return honestyPrior()
+})
+
+// Speaker returns the distribution over what they would say given hearts and honesty.
+// This function draws hearts and honesty internally so it can be used with observe().
+var speaker = cache(function(person, listener) {
+  var h = heartsPrior()
+  var is_honest = honest(person)
+  return is_honest ? honestSpeakerDist(h) : dishonestSpeakerDist(h)
+})
+
+var model = function() {
+  // Draw Henry's true feeling about the poem (1-5 hearts).
+  var henry_hearts = heartsPrior()
+
+  // CONDITIONS
+  // Henry wanted to be honest.
+  condition(honest('henry'))
+  // "Your poem was bad," Henry said to George.
+  observe(speaker('henry', 'george'), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Henry actually felt about George's poem?
+  return {
+    query1: henry_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

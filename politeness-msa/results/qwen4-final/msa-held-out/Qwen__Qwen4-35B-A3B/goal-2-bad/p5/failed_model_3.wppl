@@ -1,0 +1,78 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmps8_ld2wu.wppl:85
+
+84|   // "Your monologue was bad," Barbara said to Stephanie.
+85|   observe(speaker_model(hearts(), goal()), 'bad')
+    --^
+86|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // Barbara's true feeling: hearts from 1 (worst) to 5 (best), drawn uniformly.
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Barbara's communicative goal: honest, nice, or mean, drawn uniformly.
+  var goal = mem(function() {
+    return uniformDraw(['honest', 'nice', 'mean'])
+  })
+
+  // The set of possible utterances.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Speaker model: given Barbara's true hearts and her goal, returns a distribution over what she could say.
+  // Honest speaker picks the word whose literal meaning best matches her true feeling.
+  // Nice speaker boosts words whose literal meaning exceeds her true feeling (upgrading).
+  // Mean speaker boosts words that are more negative than the true feeling (downgrading).
+  var speaker_model = cache(function(hearts, goal) {
+    var probs = map(function(w) {
+      var lm = literal_meaning({word: w, hearts: hearts})
+      if (goal === 'honest') {
+        // Honest: weight by how well the word matches the true feeling.
+        return Math.exp(Math.log(lm + 0.01))
+      } else if (goal === 'nice') {
+        // Nice: boost words that are more positive than the true feeling.
+        var upgrade_bonus = lm > (hearts / 5) ? 2.0 : -1.0
+        return Math.exp(Math.log(lm + 0.01) + upgrade_bonus)
+      } else {
+        // Mean: boost words that are more negative than the true feeling.
+        var downgrade_bonus = lm < (hearts / 5) ? 2.0 : -1.0
+        return Math.exp(Math.log(lm + 0.01) + downgrade_bonus)
+      }
+    }, words)
+    // Normalize probabilities so they sum to 1.
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+    return categorical({vs: words, ps: normalized_probs})
+  })
+
+  // CONDITIONS
+  // Barbara actually felt that Stephanie's monologue deserved 2 out of 5 hearts.
+  condition(hearts() === 2)
+  // "Your monologue was bad," Barbara said to Stephanie.
+  observe(speaker_model(hearts(), goal()), 'bad')
+
+  // QUERIES
+  // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal() === 'honest',
+    query2: goal() === 'nice',
+    query3: goal() === 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

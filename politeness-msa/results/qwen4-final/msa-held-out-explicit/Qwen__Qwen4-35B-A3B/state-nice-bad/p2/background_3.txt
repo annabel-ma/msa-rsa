@@ -1,0 +1,87 @@
+# score: 7.0
+<START_SCRATCHPAD>
+James wrote a review and asked Kyle, who had read it, how it was. Kyle has an actual feeling about the review on a scale from 1 heart (worst) to 5 hearts (best). This feeling is drawn from a prior over hearts that reflects a general distribution of opinions about creative work — most people rate something as okay or slightly above/below, with fewer extreme ratings.
+
+Kyle then chooses what to say to James. The available utterances are: terrible, bad, okay, good, amazing. Kyle's choice depends on two things: (1) how they actually felt (their true hearts rating), and (2) their communicative goals — specifically, how much they want to be honest vs. nice vs. mean. In this scenario, we know Kyle wanted to be nice, meaning niceness is weighted heavily relative to honesty and meanness.
+
+Being honest means choosing words whose literal meaning matches how Kyle truly feels. The function literal_meaning maps a word and a hearts value to a score between 0 and 1 indicating how well that word describes that feeling level. Being nice means preferring words that make James feel good — so nice-oriented speakers shift upward from their true feeling, choosing more positive words than they honestly believe. Being mean would shift downward.
+
+Kyle's goal weights (honesty weight, niceness weight, meanness weight) vary by person and situation. We condition on Kyle wanting to be nice, which means the niceness weight is high relative to the others. Given the goal weights and the true feeling, Kyle picks the utterance that maximizes a combination of: literal accuracy (how well the word matches the true feeling weighted by honesty), niceness (how positive the word makes the recipient feel weighted by niceness), and meanness (how negative the word makes the recipient feel weighted by meanness).
+
+We observe that Kyle said "bad." A pragmatic listener (James, or us reasoning about Kyle) infers Kyle's actual feeling by considering which true feelings, combined with a strong desire to be nice, would lead someone to choose the word "bad." If Kyle truly felt very negatively (1-2 hearts) but wanted to be nice, they might soften to "okay" or even "good." Saying "bad" while being nice suggests the true feeling was quite low — perhaps 1-2 hearts — because even a nice speaker chose not to soften further, or the true feeling was around 2 hearts and niceness pulled them up to "bad" rather than "terrible."
+
+The model structure: draw Kyle's true feeling (hearts 1-5), draw Kyle's goal weights, determine Kyle's utterance based on feeling and goals using a rational speech act model, then condition on the observed utterance and the known goal (nice) to infer the true feeling.
+
+Concepts and dependencies:
+- actual_feeling_hearts: Kyle's true feeling about the review (1-5 hearts), drawn from a prior
+- goal_weights: Kyle's weights on honesty, niceness, and meanness goals
+- wanted_to_be_nice: whether Kyle prioritized niceness (conditioned to be true for Kyle)
+- kyle_said_about_review: Kyle's utterance given his feeling and goals, modeled as a pragmatic speaker choosing among {terrible, bad, okay, good, amazing}
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- actual_feeling_hearts
+
+- goal_weights
+
+- wanted_to_be_nice
+  - depends on: goal_weights
+
+- kyle_said_about_review
+  - depends on: actual_feeling_hearts, goal_weights, wanted_to_be_nice
+</START_CONCEPT_TRACE>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var word_valence = function(word) {
+  var valences = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+  return valences[word];
+};
+
+var actual_feeling_hearts = function() {
+  return categorical([0.1, 0.2, 0.4, 0.2, 0.1], [1, 2, 3, 4, 5]);
+};
+
+var goal_weights = function() {
+  var honesty = uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9]);
+  var niceness = uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9]);
+  var meanness = uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9]);
+  return {honesty: honesty, niceness: niceness, meanness: meanness};
+};
+
+var wanted_to_be_nice = function(gw) {
+  return gw.niceness >= gw.honesty && gw.niceness >= gw.meanness;
+};
+
+var utterance_utility = function(word, hearts, gw) {
+  var lm = literal_meaning({word: word, hearts: hearts});
+  var wv = word_valence(word);
+  var honesty_score = lm;
+  var niceness_score = (6 - wv) / 5.0;
+  var meanness_score = (wv - 1) / 4.0;
+  return gw.honesty * honesty_score + gw.niceness * niceness_score + gw.meanness * meanness_score;
+};
+
+var kyle_said_about_review = function(hearts, gw) {
+  var utilities = map(function(w) { return utterance_utility(w, hearts, gw); }, words);
+  var max_u = max(utilities);
+  var softmax_temps = map(function(u) { return Math.exp(u * 4); }, utilities);
+  return categorical(softmax_temps, words);
+};
+
+var model = function() {
+  var hearts = mem(actual_feeling_hearts());
+  var gw = mem(goal_weights());
+  
+  condition(wanted_to_be_nice(gw));
+  observe(kyle_said_about_review(hearts, gw), "bad");
+  
+  return {
+    actual_feeling_hearts: hearts
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

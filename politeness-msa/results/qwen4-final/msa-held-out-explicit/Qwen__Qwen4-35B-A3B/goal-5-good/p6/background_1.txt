@@ -1,0 +1,152 @@
+# score: 9.0
+<START_SCRATCHPAD>
+In this scenario, Grace gave a presentation and asked Heather for feedback. We need to model how Heather's internal assessment of the presentation interacts with her social goals to produce an utterance, and then infer which goals were active given the observed utterance.
+
+**Causal Structure:**
+
+1.  **Heather's Assessment (Hearts):** The process begins with Heather evaluating the quality of Grace's presentation. This evaluation is represented as a "hearts" value on a scale from 1 to 5. In this specific instance, we are conditioned on Heather feeling the presentation deserved the maximum rating (5 hearts).
+
+2.  **Social Goals:** Simultaneously or subsequently, Heather forms social goals regarding how to deliver this feedback. These goals determine the "filter" through which she views the truth. The primary goals are:
+    *   **Honesty:** Aiming to convey the true quality of the work.
+    *   **Niceness:** Aiming to make the recipient feel good, potentially inflating the assessment if it is low, or maintaining a positive tone.
+    *   Meanness: Aiming to make the recipient feel bad.
+    Heather selects a dominant goal (or set of priorities) for this interaction. This selection is probabilistic and varies by person/situation.
+
+3.  **Utterance Selection:** Heather chooses a word ("terrible", "bad", "okay", "good", "amazing") to describe the presentation. This choice is not random; it depends on two factors:
+    *   **The Literal Meaning (Hearts):** How well the word describes the actual 5-heart state. This is modeled using a `literal_meaning` function which maps the word to a probability score relative to the heart rating.
+    *   **The Goal Alignment:** Heather prefers words that satisfy her selected goal.
+        *   If **Honest**, she maximizes the fit to the literal meaning (the 5 hearts).
+        *   If **Nice**, she might choose a word that feels positive. Since the reality is already positive (5 hearts), "Good" and "Amazing" both align with niceness, but "Good" might be seen as more modest or socially calibrated than superlatives, or perhaps they are treated similarly in terms of positivity.
+        *   If **Mean**, she would likely choose a negative word, despite the high rating.
+
+4.  **Observation:** Grace observes Heather's utterance ("Your presentation was good"). This observation updates our belief about which goal Heather prioritized. Since the reality was excellent (5 hearts), saying "Good" is consistent with being Honest (though perhaps slightly understated compared to "Amazing"), consistent with being Nice (positive reinforcement), but inconsistent with being Mean.
+
+**Concept Dependencies:**
+
+*   **hearts**: The ground truth rating (conditioned to 5).
+*   **goal**: The latent variable representing Heather's motivation (Honest, Nice, Mean).
+*   **speaker_said**: The distribution over words Heather could say, dependent on `hearts` and `goal`.
+    *   Inside `speaker_said`, we calculate the utility of each word based on `literal_meaning(word, hearts)` and how well that word fits the `goal`.
+    *   We use `factor` to weight the probabilities of the words.
+*   **observe**: The conditioning event where we fix the output of `speaker_said` to "good".
+
+<START_CONCEPT_TRACE>
+- hearts
+- goal
+- literal_meaning
+- speaker_said
+  - depends on: hearts, goal, literal_meaning
+</END_CONCEPT_TRACE>
+</START_SCRATCHPAD>
+
+```webppl
+// Helper to define the goals available
+var GOALS = ['honest', 'nice', 'mean'];
+var WORDS = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Define the distribution of what Heather says given her feelings and goals
+var speaker_said = function(args) {
+  var hearts = args.hearts;
+  var goal = args.goal;
+  
+  // Model: Infer the word choice based on goal and hearts
+  return Infer({method: 'enumerate', model: function() {
+    
+    // Draw the word uniformly first to establish support
+    var word = uniformDraw(WORDS);
+    
+    // Calculate how literally accurate this word is for the current hearts
+    // literal_meaning returns a score between 0 and 1
+    var accuracy = literal_meaning({word: word, hearts: hearts});
+    
+    // Determine the bonus/penalty based on the goal
+    // We map words to their sentiment polarity roughly:
+    // terrible (-2), bad (-1), okay (0), good (1), amazing (2)
+    var sentiment_map = {
+      'terrible': -2, 
+      'bad': -1, 
+      'okay': 0, 
+      'good': 1, 
+      'amazing': 2
+    };
+    var word_sentiment = sentiment_map[word];
+    
+    // The target sentiment depends on the goal
+    // If Honest: Target is close to the actual hearts (scaled to sentiment range?)
+    // Actually, simpler heuristic: 
+    // Honest: Maximize accuracy.
+    // Nice: Maximize positive sentiment (or minimize negativity).
+    // Mean: Maximize negative sentiment.
+    
+    var log_prob = 0;
+    
+    if (goal === 'honest') {
+      // Strongly prefer words with high literal meaning
+      // Add a large factor for accuracy. 
+      // Using log(accuracy) creates a strong preference for 1.0
+      log_prob += 10.0 * accuracy; 
+    } else if (goal === 'nice') {
+      // Prefer positive words. 
+      // Also, since hearts=5, 'good' and 'amazing' are both accurate.
+      // 'Good' is often a safer 'nice' word than 'Amazing' which can feel exaggerated.
+      // But primarily, nice means avoiding negative words.
+      if (word_sentiment >= 0) {
+         log_prob += 5.0; // Bonus for non-negative
+         log_prob += 2.0 * accuracy; // Still prefer some accuracy
+      } else {
+         log_prob -= 10.0; // Penalty for negative words
+      }
+    } else if (goal === 'mean') {
+      // Prefer negative words
+      if (word_sentiment < 0) {
+        log_prob += 5.0; // Bonus for negative
+      } else {
+        log_prob -= 10.0; // Penalty for positive words
+      }
+    }
+    
+    factor(log_prob);
+    return word;
+  }});
+};
+
+var model = function() {
+  // 1. Heather's actual feeling (Conditioned)
+  // Condition: Heather actually felt that Grace's presentation deserved 5 out of 5 hearts.
+  var h_hearts = mem(function() { return 5; }); 
+  
+  // 2. Heather's Goal
+  // Prior over goals. Assuming uniform or slight bias towards honest/nice in general society?
+  // Let's start with uniform.
+  var h_goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], GOALS);
+  });
+  
+  // 3. Generate the utterance distribution
+  var dist = speaker_said({person: 'heather', hearts: h_hearts(), goal: h_goal()});
+  
+  // Condition: "Your presentation was good," Heather said to Grace.
+  observe(dist, 'good');
+  
+  return {
+    goal: h_goal()
+  };
+};
+
+// Query 1: Likelihood of goal being honest
+var posterior = Infer({method: 'rejection', samples: 1000, model: model});
+var p_honest = expectation(posterior, function(s) { return s.goal === 'honest' ? 1 : 0; });
+
+// Query 2: Likelihood of goal being nice
+var p_nice = expectation(posterior, function(s) { return s.goal === 'nice' ? 1 : 0; });
+
+// Query 3: Likelihood of goal being mean
+var p_mean = expectation(posterior, function(s) { return s.goal === 'mean' ? 1 : 0; };
+
+display({
+  'Query 1 (Honest)': p_honest,
+  'Query 2 (Nice)': p_nice,
+  'Query 3 (Mean)': p_mean
+});
+```
+<END_SCRATCHPAD>

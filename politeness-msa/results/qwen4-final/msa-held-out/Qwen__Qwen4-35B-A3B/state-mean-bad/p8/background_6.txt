@@ -1,0 +1,140 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Mika has a genuine feeling about Hailey's review, represented as a number of hearts from 1 (worst) to 5 (best). This is Mika's private, intrinsic evaluation before any social considerations.
+
+Mika also has a social disposition: she may want to be mean (i.e., intentionally understate or exaggerate negatively) or not. Being "mean" means Mika wants to say something worse than what she actually feels, perhaps to tease or hurt Hailey's feelings. If she does not want to be mean, she will try to communicate her true feeling accurately.
+
+Each utterance word ("terrible", "bad", "okay", "good", "amazing") maps to a range of heart values via the literal meaning function. The speaker chooses which word to use based on their true feeling and their desire to be mean. A non-mean speaker picks the word whose literal meaning best matches their actual hearts. A mean speaker shifts toward words that describe the review more negatively than they truly feel — for instance, if they felt "good" (4 hearts), they might say "bad" (2 hearts) instead.
+
+Hailey hears the word but does not know Mika's true feeling or whether Mika wanted to be mean. A pragmatic listener reasons backward: given what Mika could have said under different combinations of true feelings and meanness dispositions, how likely is each possible true feeling? The listener must marginalize over both the unknown hearts and the unknown meanness disposition, weighting by how likely each would produce the observed utterance.
+
+The key causal chain is: Mika's true hearts → Mika's meanness disposition → Mika's chosen utterance word. The listener observes only the word and infers back to the hearts.
+
+- mika_heartsPrior
+  - base distribution over 1–5 hearts
+
+- wanted_to_be_mean
+  - depends on: nothing (drawn independently)
+
+- mika_said
+  - depends on: mika_heartsPrior, wanted_to_be_mean, literal_meaning
+
+- mika_hearts
+  - depends on: mika_heartsPrior
+</START_CONCEPT_TRACE>
+
+<START_WEBPPL_CODE>
+// Helper functions
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+};
+
+// Model functions
+
+// Mika's prior belief about her own hearts (uniform over 1-5)
+var mika_heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+};
+
+// Whether Mika wants to be mean
+var wantedToBeMeanFn = function() {
+  return flip(0.5)
+};
+
+// Mika's utterance given her hearts and meanness disposition
+// Returns a distribution over what she could say
+var mikaSaidDistribution = function(hearts, mean_) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Map each word to its corresponding heart value for literal meaning
+  var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  
+  if (!mean_) {
+    // Not mean: say the word that best matches true feeling
+    // Use literal_meaning to get probability of each word matching this hearts level
+    var probs = map(words, function(w) {
+      return literal_meaning({word: w, hearts: hearts})
+    })
+    // Normalize
+    var total = sum(probs)
+    var normProbs = map(probs, function(p) { return p / total })
+    return categorical(normProbs, words)
+  } else {
+    // Mean: shift toward saying something worse than actual feeling
+    // Mika says a word that corresponds to a lower heart value than she feels
+    // She picks among words with heart values <= her actual hearts, biased downward
+    var eligibleWords = filterWith(function(w) { return wordHearts[w] <= hearts }, words)
+    if (eligibleWords.length == 0) {
+      // If hearts is 1, can only say terrible even when mean
+      return categorical([1], ['terrible'])
+    }
+    // Among eligible words, prefer ones that are worse (lower hearts)
+    // Weight inversely by distance from worst, but still somewhat related to truth
+    var probs = map(eligibleWords, function(w) {
+      // Higher weight for words further from true feeling (more mean)
+      var distance = hearts - wordHearts[w]
+      return Math.exp(distance)
+    })
+    var total = sum(probs)
+    var normProbs = map(probs, function(p) { return p / total })
+    return categorical(normProbs, eligibleWords)
+  }
+};
+
+var model = function() {
+  // Mika's true feeling
+  var hearts = mem(mika_heartsPrior)
+  
+  // Mika's disposition
+  var mean_ = mem(wantedToBeMeanFn)
+  
+  // Mika's utterance
+  var said = mem(mikaSaidDistribution(hearts, mean_))
+  
+  // Return all relevant variables
+  return {
+    mika_hearts: hearts,
+    wanted_to_be_mean: mean_,
+    mika_said: said
+  }
+};
+
+// CONDITIONS
+// Mika wanted to be mean.
+condition(model().wanted_to_be_mean === true);
+
+// "Your review was bad," Mika said to Hailey.
+observe(model().mika_said, 'bad');
+
+// QUERIES
+// Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's review?
+model().mika_hearts;
+</END_WEBPPL_CODE>
+<END_SCRATCHPAD>

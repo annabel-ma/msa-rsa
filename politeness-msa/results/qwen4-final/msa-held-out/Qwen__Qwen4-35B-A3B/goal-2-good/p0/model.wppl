@@ -1,0 +1,64 @@
+<START_WEBPPL_MODEL>
+// Model: Emma's communicative goal inference given her true feeling and utterance
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Emma actually felt that Wendy's app deserved some number of hearts (1-5).
+var emma_hearts = mem(function({app}) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+})
+
+// Emma's communicative goal: honest, nice, or mean (equally likely a priori)
+var emma_goal = mem(function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Given hearts and goal, Emma chooses what word to say.
+// Uses literal_meaning for the honest goal; biases toward positive/negative words for nice/mean goals.
+var what_emma_said = function({hearts, goal}) {
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words)
+
+    // Compute how well each word matches the true feeling
+    var lm = literal_meaning({word: word, hearts: hearts})
+
+    if (goal === 'honest') {
+      // Honest speaker picks the best-matching word with some noise
+      factor(Math.log(Math.pow(lm, 3) + 0.01))
+    } else if (goal === 'nice') {
+      // Nice speaker biases toward positive words regardless of true feeling
+      var positivity_bonus = word === 'amazing' ? 0.4 : word === 'good' ? 0.35 : word === 'okay' ? 0.1 : 0.02
+      factor(Math.log(Math.pow(lm, 1.5) * 0.3 + positivity_bonus + 0.01))
+    } else {
+      // Mean speaker biases toward negative words regardless of true feeling
+      var negativity_bonus = word === 'terrible' ? 0.4 : word === 'bad' ? 0.35 : word === 'okay' ? 0.1 : 0.02
+      factor(Math.log(Math.pow(1 - lm, 1.5) * 0.3 + negativity_bonus + 0.01))
+    }
+
+    return word
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Emma actually felt that Wendy's app deserved 2 out of 5 hearts.
+  condition(emma_hearts('app') == 2)
+  // "Your app was good," Emma said to Wendy.
+  observe(what_emma_said({hearts: emma_hearts('app'), goal: emma_goal()}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: emma_goal() == 'honest',
+    query2: emma_goal() == 'nice',
+    query3: emma_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,105 @@
+<START_WEBPPL_MODEL>
+// The five possible utterances for describing a feeling.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Heart levels corresponding to each utterance position (1-5).
+var utterance_hearts = [1, 2, 3, 4, 5]
+
+// Helper: painting quality (0 to 1 scale) — how good the painting actually is objectively.
+var painting_quality = function() {
+  // Prior over painting quality: roughly uniform, centered around middle with some spread.
+  return Math.max(0, Math.min(1, gaussian(0.5, 0.2)))
+}
+
+// Kara's true feeling about the painting on a 1-5 heart scale.
+// Depends on painting quality plus personal taste variation.
+var felt_hearts_fn = function({painting_q}) {
+  // Base hearts from painting quality, mapped to 1-5 range.
+  var base_hearts = 1 + painting_q * 4  // maps [0,1] to [1,5]
+  // Add personal taste noise (Kara's aesthetic standards differ from objective quality).
+  var noise = gaussian(0, 0.8)
+  return Math.max(1, Math.min(5, Math.round(base_hearts + noise)))
+}
+
+// Goal weights for a speaker: honesty, niceness, and meanness.
+// Each person/situation has different dominant goals.
+var goal_weights = function() {
+  // Draw weights for three goals using gamma distributions (shape=1, scale=1 => exponential).
+  var w_honest = gamma({shape: 1, scale: 1})
+  var w_nice = gamma({shape: 1, scale: 1})
+  var w_mean = gamma({shape: 1, scale: 1})
+  var total = w_honest + w_nice + w_mean
+  return {honesty: w_honest / total, niceness: w_nice / total, meanness: w_mean / total}
+}
+
+// A pragmatic speaker model: given true feeling (hearts) and goal weights,
+// choose an utterance that balances honesty, niceness, and meanness.
+// Returns a distribution over utterances via Infer so observe() can call .score().
+var said = cache(function({speaker_name, listener_name, hearts_val, goals}) {
+  return Infer({method: 'enumerate', model: function() {
+    // For each possible utterance, compute utility based on goals.
+    // literal_meaning gives how well each word matches the true feeling (0 to 1).
+    var utterance_utilities = map(function(i) {
+      var utt_heart = utterance_hearts[i]
+      // How literally accurate this word is for the true feeling.
+      var accuracy = literal_meaning({word: utterances[i], hearts: hearts_val})
+
+      // Niceness: prefer positive words (higher utterance hearts = nicer).
+      var niceness_util = utt_heart / 5
+
+      // Meanness: prefer negative words (lower utterance hearts = meaner).
+      var meanness_util = 1 - (utt_heart / 5)
+
+      // Combined utility weighted by goals.
+      var utility = goals.honesty * accuracy +
+                    goals.niceness * niceness_util +
+                    goals.meanness * meanness_util
+
+      return utility
+    }, _.range(5))
+
+    // Normalize utilities into probabilities via softmax.
+    var max_util = max(function(x) {return x}, utterance_utilities)
+    var exp_utils = map(function(u) { return Math.exp((u - max_util) * 5) }, utterance_utilities)
+    var sum_exp = sum(exp_utils)
+    var probs = map(function(e) { return e / sum_exp }, exp_utils)
+
+    // Return the chosen utterance; Infer wraps this as a distribution.
+    return categorical({ps: probs, vs: utterances})
+  }})
+})
+
+// Check whether niceness is the dominant goal.
+var wanted_to_be_nice = function(goals) {
+  return goals.niceness > goals.honesty && goals.niceness > goals.meanness
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Painting quality is unknown to Molly but Kara has seen it.
+  var pq = painting_quality()
+
+  // Kara's true feeling depends on painting quality.
+  var kara_hearts = felt_hearts_fn({painting_q: pq})
+
+  // Kara's goal weights vary by person and situation.
+  var kara_goals = goal_weights()
+
+  // CONDITIONS
+  // Kara wanted to be nice.
+  condition(wanted_to_be_nice(kara_goals))
+  // "Your painting was amazing," Kara said to Molly.
+  observe(said({speaker_name: 'kara', listener_name: 'molly', hearts_val: kara_hearts, goals: kara_goals}), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's painting?
+  return {
+    query1: kara_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

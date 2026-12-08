@@ -1,0 +1,173 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Albert baked cookies and asked Frank how they tasted. Frank had just tasted the cookie, so Frank has direct experience of its taste.
+
+**Frank's true feeling about the cookie:**
+Before being asked, Frank's genuine impression of the cookie is uncertain. We model this as a number of hearts from 1 to 5, where 1 means terrible and 5 means amazing. Without any prior information about Albert's baking ability or the cookie itself, we use a uniform prior over {1, 2, 3, 4, 5}.
+
+**Frank's communication goals:**
+When responding, people balance multiple goals that vary by person and situation:
+- **Honesty**: wanting to accurately convey their true feeling through word choice.
+- **Niceness**: wanting to make the other person feel good, which may lead them to inflate their assessment.
+- **Meanness**: wanting to make the other person feel bad, which may lead them to deflate their assessment.
+
+Each goal has an associated weight (how much it matters to this person in this situation). These weights are drawn from some distribution (e.g., each goal's importance could be modeled as a continuous or discrete value). In this scenario, we condition on Frank wanting to be honest, meaning his honesty weight is high relative to niceness and meanness.
+
+**Word selection via literal meanings:**
+The available words are: terrible, bad, okay, good, amazing. Each word maps to a "hearts" level indicating what that word literally conveys (terrible ≈ 1 heart, bad ≈ 2 hearts, okay ≈ 3 hearts, good ≈ 4 hearts, amazing ≈ 5 hearts). The function `literal_meaning({word: w, hearts: h})` gives how well word w describes a feeling of h hearts, between 0 and 1.
+
+**Pragmatic speaker model:**
+Frank chooses a word based on a weighted combination of his goals:
+- The **honesty** component favors words whose literal meaning matches his true feeling (i.e., words with high `literal_meaning` for his actual hearts).
+- The **niceness** component favors words that are more positive than his true feeling would warrant (uplifting the perception).
+- The **meanness** component favors words that are more negative than his true feeling (deflating the perception).
+
+The probability of choosing each word is proportional to the exponential of the weighted sum of these components (a softmax over words), with a temperature parameter controlling overall rationality/consistency.
+
+Since we condition on Frank wanting to be honest, the honesty weight dominates, making it likely that Frank's word choice closely reflects his true feeling. Nevertheless, there remains uncertainty because even an honest speaker doesn't always pick the perfectly matching word.
+
+**Inference:**
+Given that Frank said "good," we infer backwards about his true feeling. Under strong honesty, saying "good" (which corresponds to ~4 hearts) most strongly suggests Frank actually felt around 4 hearts, but feelings of 3 or 5 hearts remain possible since the mapping isn't perfectly sharp.
+
+**Concept dependencies:**
+- frank_true_hearts: Frank's actual feeling (uniform prior over 1–5)
+- frank_goal_weights: Frank's weights on honesty, niceness, meanness
+- frank_word_choice_distribution: depends on frank_true_hearts and frank_goal_weights — computes probability of each word given feeling and goals
+- frank_said: the distribution over words Frank might say
+- frank_felt_hearts: Frank's true feeling (queried after conditioning)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- frank_true_hearts
+
+- frank_goal_weights
+
+- word_set
+
+- frank_word_choice_distribution
+  - depends on: frank_true_hearts, frank_goal_weights, word_set
+
+- frank_said
+  - depends on: frank_word_choice_distribution
+
+- frank_wanted_to_be_honest
+
+- frank_felt_hearts
+  - depends on: frank_true_hearts
+</END_CONCEPT_TRACE>
+
+```javascript
+// Helper functions
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Model
+
+var model = function() {
+  // Frank's true feeling about the cookie: uniform over 1-5 hearts
+  var frank_true_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Frank's goal weights: honesty, niceness, meanness
+  // Drawn from a Dirichlet-like distribution (each >= 0, summing to 1 conceptually)
+  // We use independent gamma draws normalized
+  var frank_goal_weights = mem(function() {
+    var honesty = stochastic('gamma', {a: 2, b: 1});
+    var niceness = stochastic('gamma', {a: 2, b: 1});
+    var meanness = stochastic('gamma', {a: 1, b: 2}); // meanness generally lower
+    var total = honesty + niceness + meanness;
+    return {
+      honesty: honesty / total,
+      niceness: niceness / total,
+      meanness: meanness / total
+    };
+  });
+
+  // Available words
+  var word_set = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+  // For each word, compute the utility under each goal
+  // Honesty: how well the word matches the true feeling
+  // Niceness: how positive the word is relative to truth (upward deviation)
+  // Meanness: how negative the word is relative to truth (downward deviation)
+  
+  // Map words to their "heart" levels for computing niceness/meanness direction
+  var word_heart_map = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+
+  var frank_word_choice_distribution = function(hearts, weights) {
+    var utilities = map(function(word) {
+      // Honesty component: literal meaning match
+      var honesty_util = literal_meaning({word: word, hearts: hearts});
+      
+      // Niceness component: prefer words that are better than truth
+      var word_h = word_heart_map[word];
+      var niceness_util = Math.max(0, (word_h - hearts)) / 4; // ranges 0 to 1
+      
+      // Meanness component: prefer words that are worse than truth
+      var meanness_util = Math.max(0, (hearts - word_h)) / 4; // ranges 0 to 1
+      
+      // Weighted combination
+      return weights.honesty * honesty_util + 
+             weights.niceness * niceness_util + 
+             weights.meanness * meanness_util;
+    }, word_set);
+
+    // Softmax with temperature
+    var temp = 0.5;
+    var scaled = map(function(u) { return u / temp; }, utilities);
+    var max_u = max(function(x) { return x; }, scaled);
+    var exp_vals = map(function(s) { return Math.exp(s - max_u); }, scaled);
+    var sum_exp = sum(exp_vals);
+    var probs = map(function(e) { return e / sum_exp; }, exp_vals);
+
+    return categorical(probs, word_set);
+  };
+
+  // What Frank says
+  var frank_said = function() {
+    return frank_word_choice_distribution(frank_true_hearts(), frank_goal_weights());
+  };
+
+  // CONDITIONS
+  // Frank wanted to be honest
+  var frank_wanted_to_be_honest = function() {
+    return frank_goal_weights().honesty > frank_goal_weights().niceness &&
+           frank_goal_weights().honesty > frank_goal_weights().meanness;
+  };
+  condition(frank_wanted_to_be_honest());
+
+  // "Your cookie was good," Frank said to Albert.
+  observe(frank_said(), "good");
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Frank actually felt?
+  var frank_felt_hearts = function() {
+    return frank_true_hearts();
+  };
+
+  return {
+    frank_felt_hearts: frank_felt_hearts()
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

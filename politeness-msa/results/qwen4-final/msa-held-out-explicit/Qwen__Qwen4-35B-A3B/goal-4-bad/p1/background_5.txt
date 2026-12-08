@@ -1,0 +1,95 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Kelly performed a monologue and asked Justine for feedback. We need to model how Justine's internal evaluation translates into an utterance through her communicative goals.
+
+Justine has an actual feeling about the monologue, measured on a 1-to-5 heart scale (1 = worst, 5 = best). This is conditioned to be 4 hearts.
+
+When speaking, Justine has three competing goals: being honest (telling Kelly how good the work really was), being nice (making Kelly feel good), and being mean (making Kelly feel bad). Each goal has an associated weight that varies by person and situation. These weights are drawn from some distribution (e.g., uniform or normal) over the real numbers.
+
+Given the true hearts value and the goal weights, Justine chooses a word from {terrible, bad, okay, good, amazing}. The probability of choosing each word depends on how well it aligns with each goal:
+- **Honesty**: The word should match the literal meaning of the true feeling. The function `literal_meaning({word: w, hearts: h})` gives how well word w describes a feeling of h hearts (between 0 and 1). A more honest speaker picks words where `literal_meaning` is high for the true hearts.
+- **Niceness**: The word should make the listener feel better than they might expect. A nice speaker would pick a word whose implied hearts rating is higher than the truth. The niceness score for a word could be based on how much the word's implied hearts exceeds the true hearts (or simply using `literal_meaning` with a shifted hearts value representing "make them feel good").
+- **Meanness**: The word should make the listener feel worse. A mean speaker picks a word whose implied hearts is lower than the truth.
+
+More concretely, we can model each goal's contribution as follows:
+- Honesty utility for word w given true hearts h: `literal_meaning({word: w, hearts: h})` — higher when the word accurately reflects the feeling.
+- Niceness utility for word w given true hearts h: `literal_meaning({word: w, hearts: 5})` — higher when the word sounds positive regardless of truth (i.e., making the person feel good). Alternatively, we could use `literal_meaning({word: w, hearts: h + delta})` for some positive shift, but using hearts=5 captures "say something positive."
+- Meaness utility for word w given true hearts h: `literal_meaning({word: w, hearts: 1})` — higher when the word sounds very negative regardless of truth.
+
+Actually, a cleaner approach: niceness means wanting the perceived hearts to be high, so the utility is `literal_meaning({word: w, hearts: 5})`. Meanness means wanting the perceived hearts to be low, so the utility is `literal_meaning({word: w, hearts: 1})`. But this doesn't depend on the true hearts at all for niceness/meanness. Let me reconsider.
+
+Better approach: 
+- Honesty: utility = `literal_meaning({word: w, hearts: true_hearts})` — how accurately the word matches reality.
+- Niceness: utility = `literal_meaning({word: w, hearts: max(true_hearts, 3)})` or something that pushes upward. Actually, niceness is about making the person feel good relative to what they might fear. A simpler model: niceness utility = `literal_meaning({word: w, hearts: 5})` since you want to say something positive.
+- Meanness: utility = `literal_meaning({word: w, hearts: 1})` since you want to say something negative.
+
+But actually, I think the most natural model is:
+- Honesty: `literal_meaning({word: w, hearts: true_hearts})` 
+- Niceness: `literal_meaning({word: w, hearts: 5})` — always prefer saying something amazing/good
+- Meanness: `literal_meaning({word: w, hearts: 1})` — always prefer saying something terrible
+
+The speaker then computes a weighted sum: `honest_weight * honesty_utility + nice_weight * niceness_utility + mean_weight * meanness_utility` for each candidate word, and picks the word with the highest total utility (using a softmax or argmax with noise).
+
+The goal weights are drawn from a distribution. Since the queries ask which goal "dominated" (was the largest), we model each weight independently, perhaps from a uniform distribution on [0, 1] or similar.
+
+Now, the key reasoning: Given that Justine felt 4 hearts (good) but said "bad," we can infer about her goals. If she were purely honest, she would have said "good" or "amazing." Saying "bad" when the truth is 4 hearts suggests either strong niceness/mean motives didn't drive this (niceness would push toward "good"/"amazing"), or meanness drove it (saying "bad" makes Kelly feel bad despite doing well). So the inference should show that the mean goal was likely dominant, honesty was somewhat plausible but less likely, and niceness was unlikely.
+
+Let me refine the utility model:
+- For each word w in {terrible, bad, okay, good, amazing}:
+  - honest_score(w) = literal_meaning({word: w, hearts: true_hearts})
+  - nice_score(w) = literal_meaning({word: w, hearts: 5})  
+  - mean_score(w) = literal_meaning({word: w, hearts: 1})
+
+Wait, but niceness should depend on the true hearts too. If someone genuinely did poorly (1 heart), being nice might mean saying "okay" instead of "terrible" — not jumping all the way to "amazing." Let me think again...
+
+Actually, a better model for niceness: the nice speaker wants the listener to feel better than the truth warrants. So niceness utility could be `literal_meaning({word: w, hearts: true_hearts + 2})` (capped at 5). Similarly, meanness utility could be `literal_meaning({word: w, hearts: true_hearts - 2})` (floored at 1). This way, niceness pushes the evaluation up relative to truth, and meanness pushes it down.
+
+With true_hearts = 4:
+- Nice target: min(4+2, 5) = 5 → prefers "amazing" or "good"
+- Mean target: max(4-2, 1) = 2 → prefers "bad" or "terrible"
+
+This makes sense! Saying "bad" when the truth is 4 hearts aligns with the mean goal.
+
+So the refined model:
+- nice_target = min(true_hearts + 2, 5)
+- mean_target = max(true_hearts - 2, 1)
+- honest_score(w) = literal_meaning({word: w, hearts: true_hearts})
+- nice_score(w) = literal_meaning({word: w, hearts: nice_target})
+- mean_score(w) = literal_meaning({word: w, hearts: mean_target})
+
+The speaker picks word w with probability proportional to exp(alpha * (honest_w * honest_score + nice_w * nice_score + mean_w * mean_score)) where alpha controls rationality/noise.
+
+The goal weights (honest_w, nice_w, mean_w) are drawn from a prior. They could be drawn uniformly from [0,1] independently, or from a Dirichlet-like distribution. Since the queries ask whether one goal dominated, independent draws seem appropriate.
+
+<START_CONCEPT_TRACE>
+- true_hearts
+  - The actual feeling about the monologue on a 1-5 heart scale, conditioned to 4.
+
+- speaker_goals
+  - Draws the three goal weights (honest, nice, mean) from a prior distribution. Each weight represents how much that goal matters to the speaker in this situation.
+
+- nice_target
+  - depends on: true_hearts
+  - The heart level a nice speaker would aim for (pushed above the truth).
+
+- mean_target
+  - depends on: true_hearts
+  - The heart level a mean speaker would aim for (pushed below the truth).
+
+- honest_score
+  - depends on: true_hearts
+  - How well a given word matches the true feeling (for the honesty goal).
+
+- nice_score
+  - depends: nice_target
+  - How well a given word matches the nice target (for the niceness goal).
+
+- mean_score
+  - depends: mean_target
+  - How well a given word matches the mean target (for the meanness goal).
+
+- speaker
+  - depends on: speaker_goals, true_hearts, nice_target, mean_target, honest_score, nice_score, mean_score
+  - Chooses a word based on weighted combination of goal utilities, with some rationality parameter controlling noise. Returns a distribution over words.
+</END_CONCEPT_TRACE>
+<END_SCRATCHPAD>

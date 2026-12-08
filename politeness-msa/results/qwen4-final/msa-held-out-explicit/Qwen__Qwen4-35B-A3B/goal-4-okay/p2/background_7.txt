@@ -1,0 +1,184 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Sean wrote a poem and asked Chris for feedback. We need to model the internal state of Chris (their true feeling about the poem) and their decision process for choosing what words to say to Sean.
+
+**1. True Feeling (`chris_hearts`)**
+The scenario states Chris's actual feeling is on a scale from 1 heart (worst) to 5 hearts (best). The condition explicitly sets this value to 4. This represents the ground truth quality of the poem in Chris's eyes.
+
+**2. Speaker Goals (`chris_goal`)**
+When speaking, people balance different goals: being honest (telling the truth), being nice (making the speaker feel good), or being mean (making the speaker feel bad). These are represented as categorical choices. Since "how much each of these goals matters differs from person to person," we model this as a prior distribution over these three options. In this specific instance, the model infers which goal was dominant based on the utterance.
+
+**3. Utterance Selection (`speaker_said`)**
+Chris chooses a word ("terrible", "bad", "okay", "good", "amazing") to describe the poem. This choice depends on two factors:
+- **Honesty:** How well the word matches the true feeling (`chris_hearts`). We use the `literal_meaning` helper function to determine how accurately a word describes a specific heart rating (e.g., "good" might be a 0.8 match for 4 hearts).
+- **Social Goal:** The direction Chris wants to push Sean's perception.
+    - If the goal is **Honest**, Chris picks the word that maximizes the literal meaning match with `chris_hearts`.
+    - If the goal is **Nice**, Chris prefers words that imply a higher heart rating than the truth (shifting perception up).
+    - If the goal is **Mean**, Chris prefers words that imply a lower heart rating than the truth (shifting perception down).
+
+The probability of saying a specific word is a combination of how accurate it is (honesty component) and how well it aligns with the chosen social goal (utility component).
+
+**4. Inference**
+We observe that Chris said "okay". We must infer the probability of each goal (Honest, Nice, Mean) given this observation.
+- If Chris felt 4 hearts (Good/Amazing range) but said "Okay" (Bad/Bad-Okay range), they likely weren't being purely honest.
+- They might have been being **Mean** (deliberately understating) or perhaps **Nice** (if "Okay" was perceived as an improvement over a very low baseline, though less likely here).
+- Or, they prioritized honesty but had a noisy mapping where "Okay" was the best available word for some reason.
+The model calculates the posterior probability of each goal by weighting the likelihood of producing "Okay" under each goal hypothesis against the prior probability of having that goal.
+
+<START_CONCEPT_TRACE>
+- chris_hearts
+- chris_goal
+- speaker_said
+</START_CONCEPT_TRACE>
+
+</END_SCRATCHPAD>
+
+```webppl
+// Helper functions provided in the prompt context
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var model = function() {
+  
+  // 1. Model Chris's true feeling
+  // Condition: Chris actually felt that Sean's poem deserved 4 out of 5 hearts.
+  var chris_hearts = mem(function() {
+    condition(true); // Placeholder for conditioning outside
+    return 4;
+  });
+  
+  // 2. Model Chris's goal
+  // Prior: Goals differ from person to person. Uniform prior over Honest, Nice, Mean.
+  var chris_goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ["honest", "nice", "mean"]);
+  });
+  
+  // 3. Model the utterance selection
+  // Possible utterances
+  var utterances = ["terrible", "bad", "okay", "good", "amazing"];
+  var hearts_scale = [1, 2, 3, 4, 5];
+  
+  // Calculate probabilities for each utterance based on goal and true feeling
+  var utterance_probs = map(function(utt) {
+    
+    // A. Honesty Component: How literally accurate is this word for the true feeling?
+    // literal_meaning returns 0-1 score.
+    var honesty_score = literal_meaning({word: utt, hearts: chris_hearts});
+    
+    // B. Social Goal Component: Does this word satisfy the goal?
+    // We define utility based on the difference between the word's implied sentiment and the truth.
+    // Implied sentiment can be approximated by the 'hearts' argument that maximizes literal_meaning for that word.
+    // Alternatively, simpler: just use the index in the list as a proxy for sentiment level (0 to 4).
+    var utt_index = indexOf(utt, utterances); // 0=terrible ... 4=amazing
+    var truth_index = chris_hearts - 1;       // 0=1heart ... 4=5hearts
+    
+    var diff = utt_index - truth_index; // Positive means overstating (nicer), Negative means understating (worse)
+    
+    var goal_utility = 0;
+    var current_goal = chris_goal();
+    
+    if (current_goal == "honest") {
+      // Maximize accuracy. Utility is the honesty score itself.
+      goal_utility = honesty_score;
+    } else if (current_goal == "nice") {
+      // Prefer overstating (diff > 0). 
+      // Base utility is low if honesty is low. High utility if diff is positive.
+      // Simple additive model: bonus for being nicer than truth.
+      // Normalize diff to 0-1 range roughly? diff is -4 to 4.
+      goal_utility = 0.5 + (0.1 * diff); 
+    } else if (current_goal == "mean") {
+      // Prefer understating (diff < 0).
+      // Bonus for being meaner than truth.
+      goal_utility = 0.5 - (0.1 * diff);
+    }
+    
+    // Combine Honesty and Goal into a final logit/probability weight.
+    // We add a small epsilon to avoid zero probabilities if logic perfectly excludes something but noise exists.
+    // Actually, let's treat honesty_score as the primary driver for 'honest', and modifier for others.
+    
+    // Refined Logic:
+    // P(say u | goal, hearts) proportional to exp( beta * utility )
+    // For 'honest', utility IS honesty_score.
+    // For 'nice'/'mean', utility blends honesty and directional bias.
+    
+    var final_weight = 0;
+    if (current_goal == "honest") {
+       final_weight = Math.pow(honesty_score, 5); // Sharpen the distribution around the true meaning
+    } else if (current_goal == "nice") {
+       // Wants to say something better. 
+       // Weight = (How good is this word generally?) * (Bonus if better than truth)
+       // If truth is 4 (Good), saying "Amazing" is nice. Saying "Bad" is not nice.
+       var niceness_bonus = diff > 0 ? 2.0 : 0.5; 
+       final_weight = Math.pow(honesty_score, 2) * niceness_bonus;
+    } else if (current_goal == "mean") {
+       // Wants to say something worse.
+       var meanness_bonus = diff < 0 ? 2.0 : 0.5;
+       final_weight = Math.pow(honesty_score, 2) * meanness_bonus;
+    }
+    
+    return final_weight;
+    
+  }, utterances);
+  
+  // Normalize weights to get probability distribution
+  var total_weight = sum(utterance_probs);
+  var normalized_probs = map(function(w) { return w / total_weight; }, utterance_probs);
+  
+  // Observe the utterance
+  // Condition: "Your poem was okay," Chris said to Sean.
+  observe(categorical(normalized_probs, utterances), "okay");
+  
+  // Return variables for inference
+  return {
+    chris_goal: chris_goal(),
+    chris_hearts: chris_hearts
+  };
+};
+
+// Infer and display results
+var samples = Infer({method: 'rejection', samples: 1000, model: model});
+
+// Query 1: Probability goal was honest
+var p_honest = mean(map(function(s) { return s.chris_goal == "honest" ? 1 : 0; }, samples));
+print("Query 1: Likelihood Chris was honest: " + p_honest);
+
+// Query 2: Probability goal was nice
+var p_nice = mean(map(function(s) { return s.chris_goal == "nice" ? 1 : 0; }, samples));
+print("Query 2: Likelihood Chris was nice: " + p_nice);
+
+// Query 3: Probability goal was mean
+var p_mean = mean(map(function(s) { return s.chris_goal == "mean" ? 1 : 0; }, samples));
+print("Query 3: Likelihood Chris was mean: " + p_mean);
+```
+<END_SCRATCHPAD>

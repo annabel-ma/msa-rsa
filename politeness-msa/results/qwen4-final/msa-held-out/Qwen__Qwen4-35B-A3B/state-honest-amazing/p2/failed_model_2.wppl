@@ -1,0 +1,85 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpawpina5r.wppl:96
+
+95|     // "Your cookie was amazing," George said to Henry.
+96|     observe(speaker(hearts(), george_honest()), 'amazing')
+    ----^
+97|
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker/listener model applied to evaluative language.
+
+// The set of possible utterances for describing taste.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Literal meanings: for each heart value, returns normalized probability distribution over words.
+// Uses the provided literal_meaning helper which measures how well a word maps onto a given heart level.
+var literalMeanings = function(h) {
+    var probs = map(function(w) {
+        return literal_meaning({word: w, hearts: h})
+    }, words)
+    // Add small epsilon to avoid zero probabilities (WebPPL requires ps > 0)
+    var epsProbs = map(function(p) { return p + 0.001 }, probs)
+    var total = sum(epsProbs)
+    return map(function(p) { return p / total }, epsProbs)
+}
+
+// Speaker model: given true hearts and whether they want to be honest, produces a distribution over utterances.
+// An honest speaker picks a word in proportion to its literal fit with their feeling, with a small uniform noise component.
+var speaker = function(h, honest) {
+    if (honest) {
+        // Honest speaker: mostly literal, with some uniform noise
+        var lmProbs = literalMeanings(h)
+        var mixedProbs = map(function(lmProb) {
+            return 0.8 * lmProb + 0.2 * 0.2
+        }, lmProbs)
+        var total = sum(mixedProbs)
+        var normalizedProbs = map(function(p) { return p / total }, mixedProbs)
+        return categorical({vs: words, ps: normalizedProbs})
+    } else {
+        // Dishonest speaker: more random / potentially inverted
+        return categorical({vs: words, ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    }
+}
+
+// Whether a person wants to be honest. Each person has a dispositional tendency toward honesty.
+var wanted_to_be_honest = function(person) {
+    return flip(0.7)
+}
+
+var model = function() {
+    // George's true feeling about the cookie (in hearts, 1-5 scale where 1=worst, 5=best)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether George wants to be honest
+    var george_honest = mem(function() {
+        return wanted_to_be_honest('george')
+    })
+
+    // CONDITIONS
+    // George wanted to be honest.
+    condition(george_honest())
+    // "Your cookie was amazing," George said to Henry.
+    observe(speaker(hearts(), george_honest()), 'amazing')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's cookie?
+    return {
+        query1: hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

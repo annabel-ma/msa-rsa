@@ -1,0 +1,96 @@
+/* ERROR:
+dist { params: { a: 1, b: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act framework with multi-goal communicative pressures.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Karen's true feeling about the app, on a 1-to-5 heart scale (1=worst, 5=best).
+    // Prior: uniform over all five levels before any conditioning.
+    var karen_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The set of possible utterances Karen could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Each word maps to an ideal heart level for computing niceness and meanness pressure.
+    var word_to_ideal_hearts = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    }
+
+    // Karen's three communicative goal intensities, each independently drawn from Beta(1,1) = Uniform(0,1).
+    // These vary by person and situation.
+    var goal_honesty = mem(function() {
+        return beta({a: 1, b: 1})
+    })
+
+    var goal_niceness = mem(function() {
+        return beta({a: 1, b: 1})
+    })
+
+    var goal_meanness = mem(function() {
+        return beta({a: 1, b: 1})
+    })
+
+    // Temperature parameter controlling how deterministic vs. noisy the word choice is.
+    var temperature = 1
+
+    // Karen chooses her word by balancing three competing pressures weighted by her goal intensities.
+    // Returns a distribution over possible words.
+    var word_from_goals = function() {
+        Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            var hearts = karen_hearts()
+
+            // Honesty pressure: prefer words whose literal meaning matches her true feeling.
+            var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+            // Niceness pressure: prefer words that make the feeling sound as good as possible (5 hearts).
+            var niceness_score = literal_meaning({word: word, hearts: 5})
+
+            // Meanness pressure: prefer words that make the feeling sound as bad as possible (1 heart).
+            var meanness_score = literal_meaning({word: word, hearts: 1})
+
+            // Combined utility, scaled by temperature.
+            var utility = goal_honesty() * honesty_score +
+                          goal_niceness() * niceness_score +
+                          goal_meanness() * meanness_score
+
+            factor(utility / temperature)
+            return word
+        }})
+    }
+
+    // The distribution over what Karen actually said to Jenny.
+    var karen_said_to_jenny = function() {
+        return word_from_goals()
+    }
+
+    // CONDITIONS
+    // Karen actually felt that Jenny's app deserved 5 out of 5 hearts.
+    condition(karen_hearts() === 5)
+    // "Your app was terrible," Karen said to Jenny.
+    observe(karen_said_to_jenny(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Karen said, how likely do you think it is that Karen's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Karen said, how likely do you think it is that Karen's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Karen said, how likely do you think it is that Karen's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal_honesty(),
+        query2: goal_niceness(),
+        query3: goal_meanness()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,87 @@
+<START_WEBPPL_MODEL>
+// Helper: literal_meaning({word: 'good', hearts: 4}) returns how well a word describes a feeling, between 0 and 1.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Colin's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    var colins_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Colin's communicative goal prior: most people default toward honesty or niceness; meanness is rarer.
+    var colins_goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    }
+
+    // Colin's goal depends on the prior.
+    var colins_goal = mem(function() {
+        return colins_goalPrior()
+    })
+
+    // The set of possible utterances Colin could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Colin's true hearts and his goal, he selects an utterance.
+    // If honest: picks the word whose literal meaning best matches his true hearts.
+    // If nice: shifts toward more positive words than his true feeling warrants.
+    // If mean: shifts toward more negative words.
+    // There is baseline noise in word selection regardless of goal.
+    var colins_speech = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = colins_hearts()
+            var goal = colins_goal()
+            var utterance = uniformDraw(utterances)
+
+            // Compute how well this word literally describes his true feeling.
+            var lm = literal_meaning({word: utterance, hearts: hearts})
+
+            if (goal === 'honest') {
+                // Honest speaker: utility is directly proportional to literal match.
+                factor(lm * 5)
+            } else if (goal === 'nice') {
+                // Nice speaker: boosts words that are more positive than his true feeling.
+                // He wants to say something nicer than he truly feels.
+                // We interpret "nicer" as higher-valence words relative to what the hearts warrant.
+                // A nice speaker inflates the assessment, so words that rate higher than literal meaning get boosted.
+                // We compute the valence of the word (how positive it is on average across all heart levels).
+                var word_valence = mean(map(function(h) { return literal_meaning({word: utterance, hearts: h}) }, [1, 2, 3, 4, 5]))
+                // The nice speaker prefers words that are more positive overall, weighted by some bonus.
+                // Also still somewhat grounded in truth but shifted upward.
+                var nice_utility = lm + 0.5 * word_valence
+                factor(nice_utility * 4)
+            } else {
+                // Mean speaker: says something harsher than warranted.
+                // Prefers words with low valence (negative words) even if not literally matching.
+                var word_valence = mean(map(function(h) { return literal_meaning({word: utterance, hearts: h}) }, [1, 2, 3, 4, 5]))
+                // The mean speaker prefers negative words, inversely related to valence.
+                var mean_utility = (1 - word_valence) * 3
+                factor(mean_utility * 4)
+            }
+
+            return utterance
+        }})
+    }
+
+    // CONDITIONS
+    // Colin actually felt that Greg's app deserved 4 out of 5 hearts.
+    condition(colins_hearts() == 4)
+
+    // "Your app was okay," Colin said to Greg.
+    observe(colins_speech(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: colins_goal() == 'honest',
+        query2: colins_goal() == 'nice',
+        query3: colins_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

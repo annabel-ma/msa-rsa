@@ -1,0 +1,77 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpwfh_at4u.wppl:88
+
+87|     // "Your solo was amazing," Chris said to Sean.
+88|     observe(chris_said('chris'), 'amazing')
+    ----^
+89|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Chris's true feeling about Sean's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var chris_felt_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for honesty, niceness, and meanness. Each is drawn independently.
+    // Higher weight means the goal matters more in choosing what to say.
+    var goal_weights = mem(function(person) {
+        return {
+            honesty: gamma({shape: 2, scale: 0.5}),   // Mean ~1.0, range roughly [0, 3]
+            niceness: gamma({shape: 2, scale: 0.5}),   // Mean ~1.0, range roughly [0, 3]
+            meanness: gamma({shape: 2, scale: 0.5})    // Mean ~1.0, range roughly [0, 3]
+        }
+    })
+
+    // Whether a person wanted to be mean: their meanness weight exceeds both other goal weights.
+    var wanted_to_be_mean = function(person) {
+        var w = goal_weights(person)
+        return w.meanness > w.honesty && w.meanness > w.niceness
+    }
+
+    // The set of possible words Chris could use to describe the solo.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How Chris chose what to say: a utility-based selection over words.
+    // Utility combines literal appropriateness (how well the word matches the true feeling),
+    // a niceness bonus (pushing toward positive words), and a meanness penalty (pushing toward negative words).
+    var chris_said = function(person) {
+        var hearts = chris_felt_hearts(person)
+        var w = goal_weights(person)
+        return categorical({
+            ps: map(function(word) {
+                var lm = literal_meaning({word: word, hearts: hearts})
+                var word_hearts = _.findIndex(words, function(wd) { return wd === word }) + 1
+                var niceness_bonus = (word_hearts - hearts) / 4.0
+                var meanness_penalty = -(hearts - word_hearts) / 4.0
+                return Math.exp(w.honesty * lm + w.niceness * niceness_bonus + w.meanness * meanness_penalty)
+            }, words),
+            vs: words
+        })
+    }
+
+    // CONDITIONS
+    // Chris wanted to be mean.
+    condition(wanted_to_be_mean('chris'))
+    // "Your solo was amazing," Chris said to Sean.
+    observe(chris_said('chris'), 'amazing')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's solo?
+    return {
+        query1: chris_felt_hearts('chris')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

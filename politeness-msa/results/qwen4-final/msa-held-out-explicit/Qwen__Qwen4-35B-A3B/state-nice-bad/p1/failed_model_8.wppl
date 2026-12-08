@@ -1,0 +1,73 @@
+/* ERROR:
+dist { params: { a: 1 } }
+*/
+<START_WEBPPL_MODEL>
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Colin's actual feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+var colin_felt_about_presentation = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Whether this person wanted to be nice in this situation.
+var wanted_to_be_nice = function(person) {
+    // A Dirichlet-like draw using three exponential distributions
+    var honesty_raw = exponential(1)
+    var niceness_raw = exponential(1)
+    var meanness_raw = exponential(1)
+    var total = honesty_raw + niceness_raw + meanness_raw
+    var w_niceness = niceness_raw / total
+    return w_niceness > 0.5
+}
+
+// Colin's word choice distribution given his true feeling and goal weights.
+// Balances honesty (literal accuracy), niceness (upward inflation), and meanness (downward deflation).
+// Returns an Infer distribution so that observe() can use .score().
+var colin_said_to_greg = function(person) {
+    return Infer({method: 'enumerate', model: function() {
+        var hearts = colin_felt_about_presentation(person)
+
+        // How much each goal matters for this person in this situation.
+        var honesty_raw = exponential(1)
+        var niceness_raw = exponential(1)
+        var meanness_raw = exponential(1)
+        var total = honesty_raw + niceness_raw + meanness_raw
+        var w_honesty = honesty_raw / total
+        var w_niceness = niceness_raw / total
+        var w_meanness = meanness_raw / total
+
+        var word = uniformDraw(words)
+        var lm = literal_meaning({word: word, hearts: hearts})
+
+        // Honest: prefer words that match true feeling
+        var honest_score = lm
+        // Nice: prefer words that rate higher than true feeling (inflate perception)
+        var nice_score = literal_meaning({word: word, hearts: 5})
+        // Mean: prefer words that rate lower than true feeling (deflate perception)
+        var mean_score = literal_meaning({word: word, hearts: 1})
+
+        // Blend based on goal weights
+        factor(Math.log(Math.max(w_honesty * honest_score + w_niceness * nice_score + w_meanness * mean_score, 1e-10)))
+
+        return word
+    }})
+}
+
+var model = function() {
+    // CONDITIONS
+    // Colin wanted to be nice.
+    condition(wanted_to_be_nice('colin'))
+    // "Your presentation was bad," Colin said to Greg.
+    observe(colin_said_to_greg('colin'), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Colin actually felt about Greg's presentation?
+    return {
+        query1: colin_felt_about_presentation('colin')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

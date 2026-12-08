@@ -1,0 +1,103 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model: Heather's word choice given her true feeling and communicative goal.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Word valence: inherent positivity of each word on a scale from -2 to +2.
+var wordValence = function(word) {
+  var valences = {terrible: -2, bad: -1, okay: 0, good: 1, amazing: 2}
+  return valences[word]
+}
+
+// How well someone feels about the app (1 to 5 hearts).
+var hearts = mem(function(who) {
+  categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+})
+
+// Heather's communicative goal before speaking.
+var speaker_goal = mem(function(who) {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Probability distribution over what the speaker says, given their goal and true feeling.
+// Uses Infer with factor() so the returned value is a proper distribution with .score().
+var speaker_said = mem(function({speaker, hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var goal = speaker_goal(speaker)
+    var k = 1.0 // strength of nice/mean bias
+
+    var word = uniformDraw(words)
+    var lm = literal_meaning({word: word, hearts: hearts})
+    var baseLog = Math.log(Math.max(lm, 1e-10))
+    var val = wordValence(word)
+    var bias = goal === 'nice' ? k * val :
+               goal === 'mean' ? -k * val :
+               0
+    factor(baseLog + bias)
+    return word
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Heather actually felt that Grace's app deserved 5 out of 5 hearts.
+  condition(hearts('heather') == 5)
+  // "Your app was amazing," Heather said to Grace.
+  observe(speaker_said({speaker: 'heather', hearts: 5}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: speaker_goal('heather') == 'honest',
+    query2: speaker_goal('heather') == 'nice',
+    query3: speaker_goal('heather') == 'mean'
+  }
+}
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,104 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpj85ayphp.wppl:110
+
+109|     // "Your poem was terrible," Stephanie said to Barbara.
+110|     observe(stephanie_said(), "terrible")
+     ----^
+111|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Stephanie's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We draw this as a latent variable; it will be conditioned on in the conditions section.
+    var hearts_felt = mem(function(athlete) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Stephanie's communicative goal when responding to Barbara's question.
+    // Most people tend toward honesty or niceness; meanness is less common.
+    var stephanies_goal = mem(function() {
+        return categorical({ps: [0.45, 0.40, 0.15], vs: ["honest", "nice", "mean"]})
+    })
+
+    // The set of possible utterances Stephanie could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Given Stephanie's true feeling and her communicative goal, she selects an utterance.
+    // Each goal type produces a different distribution over words, influenced by how well each word matches her true feeling.
+    var stephanie_said = mem(function() {
+        var hearts = hearts_felt('stephanie')
+        var goal = stephanies_goal()
+
+        // Compute how well each word literally describes her true feeling using literal_meaning.
+        var word_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: hearts})
+        }, utterances)
+
+        if (goal == "honest") {
+            // Honest speaker: choose the word that best matches her true feeling, with some noise.
+            // Higher literal meaning => higher probability, but not perfectly deterministic.
+            var ps = map(function(score) {
+                return Math.pow(score + 0.01, 3)
+            }, word_scores)
+            var total = sum(ps)
+            var normalized_ps = map(function(p) { return p / total }, ps)
+            return categorical({vs: utterances, ps: normalized_ps})
+        } else if (goal == "nice") {
+            // Nice speaker: biases toward positive words regardless of true feeling.
+            // She boosts good and amazing significantly, reduces terrible and bad.
+            var ps = mapIndexed(function(i, score) {
+                var base = Math.pow(score + 0.01, 1)
+                // Boost positive words (indices 3, 4 for good, amazing)
+                var bonus = i >= 3 ? 3.0 : (i <= 1 ? 0.1 : 1.0)
+                return base * bonus
+            }, 0, word_scores)
+            var total = sum(ps)
+            var normalized_ps = map(function(p) { return p / total }, ps)
+            return categorical({vs: utterances, ps: normalized_ps})
+        } else {
+            // Mean speaker: biases toward negative words, potentially harsher than warranted.
+            // She boosts terrible and bad significantly, reduces good and amazing.
+            var ps = mapIndexed(function(i, score) {
+                var base = Math.pow(score + 0.01, 1)
+                // Boost negative words (indices 0, 1 for terrible, bad)
+                var bonus = i <= 1 ? 3.0 : (i >= 3 ? 0.1 : 1.0)
+                return base * bonus
+            }, 0, word_scores)
+            var total = sum(ps)
+            var normalized_ps = map(function(p) { return p / total }, ps)
+            return categorical({vs: utterances, ps: normalized_ps})
+        }
+    })
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's poem deserved 1 out of 5 hearts.
+    condition(hearts_felt('stephanie') == 1)
+    // "Your poem was terrible," Stephanie said to Barbara.
+    observe(stephanie_said(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = stephanies_goal()
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

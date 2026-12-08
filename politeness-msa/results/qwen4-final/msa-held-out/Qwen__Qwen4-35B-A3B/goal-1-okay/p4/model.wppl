@@ -1,0 +1,73 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances on a 1-5 hearts scale
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Sarah's true feeling about Lucy's painting, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Units: hearts (1 = worst, 5 = best)
+    var sarah_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Sarah's communicative goal when responding to Lucy's question.
+    // Prior: roughly equal, with 'nice' slightly more common as a default social strategy.
+    var sarah_goal = mem(function(person) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.3, 0.4, 0.3]})
+    })
+
+    // Given Sarah's true hearts and her communicative goal, produces a distribution over utterances.
+    // Uses literal_meaning as the honest baseline, then adjusts based on goal:
+    //   - honest: picks word matching true feeling, with some noise
+    //   - nice: shifts toward more positive words (upward bias)
+    //   - mean: shifts toward more negative words (downward bias)
+    var sarah_said_to_lucy = function({hearts, listener}) {
+        return Infer({method: 'enumerate', model: function() {
+            var goal = sarah_goal('sarah')
+
+            // Compute how well each utterance literally describes the true feeling
+            var lm_scores = map(function(utt) {
+                return literal_meaning({word: utt, hearts: hearts})
+            }, utterances)
+
+            // Goal-dependent adjustment: shift scores toward more positive or negative words
+            // Index in utterances array corresponds to valence: terrible=0, bad=1, okay=2, good=3, amazing=4
+            var adjusted_scores = mapIndexed(function(i, score) {
+                return goal == 'nice' ? Math.pow(score, 0.5) * (1 + i / 8) :
+                       goal == 'mean' ? Math.pow(score, 2.0) * (1 - i / 8) :
+                       score
+            }, lm_scores)
+
+            // Convert to probability distribution with smoothing for noise
+            var smoothed = map(function(s) { return Math.max(s, 0.001) + 0.01 }, adjusted_scores)
+            var total = sum(smoothed)
+            var probs = map(function(s) { return s / total }, smoothed)
+
+            // Sample an utterance according to the adjusted distribution
+            var utt = categorical({vs: utterances, ps: probs})
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Sarah actually felt that Lucy's painting deserved 1 out of 5 hearts.
+    condition(sarah_hearts('sarah') == 1)
+    // "Your painting was okay," Sarah said to Lucy.
+    observe(sarah_said_to_lucy({hearts: sarah_hearts('sarah'), listener: 'lucy'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: sarah_goal('sarah') == "honest",
+        query2: sarah_goal('sarah') == "nice",
+        query3: sarah_goal('sarah') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

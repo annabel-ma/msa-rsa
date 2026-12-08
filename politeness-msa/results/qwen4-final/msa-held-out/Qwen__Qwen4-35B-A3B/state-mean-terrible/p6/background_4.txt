@@ -1,0 +1,138 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Colin directed a movie and is unaware of its reception. He asks Greg, who has seen the movie, for an opinion. The core of the model involves distinguishing between Greg's private internal state (his actual feeling about the movie) and his external communication (what he says to Colin).
+
+1.  **Actual Feeling**: This is the ground truth variable. It represents Greg's genuine reaction to the movie quality. It is modeled as a discrete variable ranging from 1 heart (terrible) to 5 hearts (amazing). Since there is no prior information about the movie's quality or Greg's specific taste provided in the text, we assume a uniform distribution over these five levels.
+
+2.  **Intent (Wanted to be mean)**: This is a latent variable representing Greg's social motivation. We observe that "Greg wanted to be mean". In the model, this acts as a conditioning factor on the speaker's strategy. It implies that Greg is not aiming for an honest or helpful report of his feelings but rather one that is negative or hurtful.
+
+3.  **Utterance (What Greg said)**: This is the observable output. Greg chooses a word ("terrible", "bad", "okay", "good", "amazing") to describe the movie. The choice depends on two factors:
+    *   **The Actual Feeling**: The available options are constrained by what Greg feels (e.g., he might struggle to say "amazing" if he felt it was terrible, unless he is being extremely sarcastic, but typically the utterance is semantically related to the feeling).
+    *   **The Intent**: This determines the probability distribution over the utterances given the feeling.
+        *   If Greg did *not* want to be mean (honest/cooperative), he would likely choose a word that accurately reflects his actual feeling (e.g., if he felt 1 heart, he says "terrible").
+        *   If Greg *did* want to be mean (as observed here), he will select a negative utterance. Even if his actual feeling was positive (e.g., 4 or 5 hearts), he might lie and say "terrible" or "bad" to be mean. If his feeling was already negative, he would confirm it with strong language.
+
+4.  **Inference**: The query asks for the **Actual Feeling** given the observation that Greg **wanted to be mean** and said **"terrible"**.
+    *   The reasoning process involves Bayesian inference. We start with the prior belief that all feelings (1-5) are equally likely.
+    *   We update this belief based on the likelihood of the evidence.
+    *   The evidence is "Saying 'Terrible' while wanting to be mean".
+    *   Under the "mean" intent, saying "terrible" is highly probable whether the actual feeling is low (confirming the bad movie) or high (lying to be cruel). However, since "terrible" is the most extreme negative option, it is the primary tool for a "mean" speaker.
+    *   Crucially, because Greg *wanted* to be mean, the correlation between his true feeling and his words is broken or inverted. We cannot assume he felt it was terrible just because he said so. The posterior distribution will likely shift towards the middle or upper range (or remain flat depending on the specific probabilities assigned to lying vs. confirming), because a genuinely happy viewer (4-5 hearts) has a reason to lie, whereas a genuinely unhappy viewer (1 heart) has no "surprising" reason to be mean other than general malice.
+
+<START_CONCEPT_TRACE>
+- actual_feeling_hearts
+- wanted_to_be_mean
+- speaker_said
+- literal_meaning
+</END_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+Based on the scenario and the logic derived above, here is the WebPPL code.
+
+```javascript
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper to convert words back to hearts for checking consistency
+var wordToHearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var index = words.indexOf(word);
+    return index + 1; // 1 to 5
+}
+
+var model = function() {
+    // 1. Actual Feeling
+    // Uniform prior over 1 to 5 hearts as no info is given about the movie quality
+    var feeling = mem(function() {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+    });
+
+    // 2. Intent
+    // Conditioned on the prompt: Greg wanted to be mean
+    var isMean = true; 
+
+    // 3. Utterance Generation
+    // Greg chooses a word based on his feeling and his intent.
+    // We model this as a distribution over the possible words.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    
+    // Calculate probability for each word
+    var utteranceProbs = map(function(word) {
+        var targetHeart = wordToHearts(word);
+        
+        // Base probability comes from how well the word matches the feeling (literal meaning)
+        // literal_meaning returns 0-1 similarity
+        var semanticFit = literal_meaning({word: word, hearts: feeling});
+        
+        if (!isMean) {
+            // Honest speaker: High probability for good fit, low for bad fit
+            // Add small epsilon to avoid zero probability
+            return 0.05 + 0.95 * semanticFit; 
+        } else {
+            // Mean speaker: 
+            // Wants to be negative. 
+            // If the word is very negative (low semantic fit for high feeling, or high fit for low feeling), boost it.
+            // Specifically, 'terrible' (heart 1) and 'bad' (heart 2) are preferred.
+            
+            // Let's define meanness score for a word: 1.0 for terrible, 0.0 for amazing
+            var meannessScore = 1 - ((targetHeart - 1) / 4); 
+            
+            // Probability is a mix of semantic fit (it still relates to reality somewhat) 
+            // and the drive to be mean.
+            // A mean person might say 'terrible' even if it fits perfectly (feeling=1) 
+            // OR if it contradicts reality (feeling=5).
+            // However, they prefer negative words.
+            
+            // We use a weighted sum. 
+            // Weight 0.4 for semantic relevance, 0.6 for meanness.
+            return 0.4 * semanticFit + 0.6 * meannessScore;
+        }
+    }, words);
+
+    // Normalize probabilities
+    var totalProb = sum(utteranceProbs);
+    var normalizedProbs = map(function(p) { return p / totalProb; }, utteranceProbs);
+
+    // Sample the utterance
+    var utterance = categorical(normalizedProbs, words);
+
+    // Return the variables of interest
+    return {
+        actual_feeling: feeling,
+        said: utterance
+    };
+};
+
+// Run Inference
+var posterior = Infer({method: 'enumerate', model: model});
+
+// Apply Conditions
+// 1. Greg wanted to be mean (Handled inside model logic via isMean=true)
+// 2. "Your movie was terrible," Greg said.
+condition(function(sample) {
+    return sample.said === 'terrible';
+});
+
+// QUERIES
+// Query 1: On a scale from 1 to 5 hearts, how do you think Greg actually felt about Colin's movie?
+// We return the distribution of the 'actual_feeling' variable.
+posterior.actual_feeling;
+```
+<END_SCRATCHPAD>

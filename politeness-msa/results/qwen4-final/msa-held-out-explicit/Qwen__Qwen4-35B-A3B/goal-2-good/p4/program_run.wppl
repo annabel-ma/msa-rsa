@@ -1,0 +1,100 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // Kelly actually felt that Justine's monologue deserved 2 out of 5 hearts.
+    var kelly_hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+    condition(kelly_hearts('kelly') == 2)
+
+    // Goal weights: how much each goal matters to Kelly in this situation (0 = not at all, 1 = very strongly)
+    var goal_weight = mem(function(goal) {
+      return uniformDraw([0, 0.25, 0.5, 0.75, 1])
+    })
+
+    // The five possible words Kelly could say, mapped to heart levels they describe
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How pleasant a word is for the listener (0 = very unpleasant, 1 = very pleasant)
+    var word_pleasantness = function(word) {
+      var idx = _.indexOf(utterances, word)
+      return idx / (utterances.length - 1)
+    }
+
+    // Speaker model: given true hearts and goal weights, produce a distribution over utterances.
+    // Returns an Infer distribution so that observe() can call .score on it.
+    var speakerUtteranceDistribution = function(hearts) {
+      return Infer({method: 'enumerate', model: function() {
+        var honest_w = goal_weight('honest')
+        var nice_w = goal_weight('nice')
+        var mean_w = goal_weight('mean')
+
+        var word = categorical({vs: utterances, ps: [1, 1, 1, 1, 1]})
+        var literal_accuracy = literal_meaning({word: word, hearts: hearts})
+        var pleasant = word_pleasantness(word)
+        var unpleasant = 1 - pleasant
+        var utility = honest_w * literal_accuracy + nice_w * pleasant + mean_w * unpleasant
+        factor(utility)
+        return word
+      }})
+    }
+
+    // "Your monologue was good," Kelly said to Justine.
+    observe(speakerUtteranceDistribution(kelly_hearts('kelly')), 'good')
+
+    // QUERIES
+    // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: goal_weight('honest'),
+      query2: goal_weight('nice'),
+      query3: goal_weight('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

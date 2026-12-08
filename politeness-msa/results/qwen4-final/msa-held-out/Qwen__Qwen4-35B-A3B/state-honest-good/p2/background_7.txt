@@ -1,0 +1,73 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Albert baked cookies and asked Frank how they tasted. Frank had just eaten one, so Frank has a genuine taste experience that forms an internal feeling about the cookie.
+
+Frank's actual feeling is represented on a 1-to-5 heart scale (1 = worst, 5 = best). This feeling is drawn from some prior distribution over the five levels — perhaps slightly favoring middle values since most baked goods turn out at least passable, but with genuine uncertainty.
+
+Frank also has a disposition toward honesty. Being honest means Frank intends to report his true feeling rather than inflate or deflate it. We model frank_was_honest as a boolean property of the speaker; when conditioned on true, Frank's utterance will faithfully reflect his inner hearts rating.
+
+Given Frank's feeling and whether he is being honest, Frank produces an utterance. The mapping from hearts to words uses the literal_meaning function: each word (terrible, bad, okay, good, amazing) has a probability of describing a given hearts level based on how well it matches that feeling. An honest speaker selects the word whose literal meaning best matches their current hearts value — we model this as choosing among the five words with probability proportional to the literal_meaning score raised to some exponent reflecting the speaker's precision/decisiveness. A dishonest speaker might instead pick a word that doesn't match their feeling (e.g., exaggerating positively or negatively), but since we condition on honesty, this path is ruled out.
+
+The key reasoning task for the listener (or us) is pragmatic: hearing "good" from an honest Frank tells us something about Frank's actual feeling. Since Frank is honest, his choice of word is informative — it is more likely when the word genuinely describes his feeling. But because there is noise in the mapping (even people who feel "good" might occasionally say "okay" or "amazing"), hearing "good" does not guarantee Frank felt exactly "good." We update our belief about Frank's hearts by conditioning on the observation through the pragmatic speaker model.
+
+Albert, meanwhile, has no idea what Frank thinks until Frank speaks, so Albert starts with no information about the cookie quality beyond what Frank reveals.
+
+Concepts and dependencies:
+- frank_feeling_hearts: Frank's internal 1-5 heart rating of the cookie, drawn from a prior.
+- frank_was_honest: Whether Frank intends to be truthful (boolean).
+- say_about_cookie: The word Frank says, chosen based on his feeling and honesty via the literal_meaning mapping.
+- frank_feeling_hearts depends on: nothing (prior draw)
+- frank_was_honest depends on: nothing (conditioned externally)
+- say_about_cookie depends on: frank_feeling_hearts, frank_was_honest, literal_meaning
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- frank_feeling_hearts
+
+- frank_was_honest
+
+- say_about_cookie
+  - depends on: frank_feeling_hearts, frank_was_honest, literal_meaning
+</START_CONCEPT_TRACE>
+
+```webppl
+// Model
+
+var model = function() {
+  // Frank's actual feeling about the cookie, on a 1-5 heart scale
+  var hearts = mem(function() {
+    return categorical([0.1, 0.2, 0.3, 0.25, 0.15], [1, 2, 3, 4, 5]);
+  });
+
+  // Whether Frank wants to be honest
+  var honest = mem(function() {
+    return flip(0.8);
+  });
+
+  // What Frank says about the cookie
+  var sayAboutCookie = function(opts) {
+    var h = hearts();
+    var isHonest = honest();
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var scores = map(function(w) {
+      var lm = literal_meaning({word: w, hearts: h});
+      return isHonest ? Math.pow(lm, 4) : Math.pow(1 - lm + 0.01, 2);
+    }, words);
+    return categorical(scores, words);
+  };
+
+  // CONDITIONS
+  // Frank wanted to be honest.
+  condition(honest() === true);
+
+  // "Your cookie was good," Frank said to Albert.
+  observe(sayAboutCookie({speaker: 'frank', subject: 'albert'}), 'good');
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Frank actually felt?
+  return hearts();
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,81 @@
+/* ERROR:
+TypeError: t is not a function
+    at original-msa-replication/node_modules/webppl/src/util.js:44
+
+43|       while (t) {
+44|         t = t()
+    ------------^
+45|       }
+
+    at /tmp/tmpv5u6v5yk.wppl:65
+
+64| 
+65|   return Infer({method: 'enumerate', model: function() {
+    ---------^
+66|     var word = uniformDraw(words)
+*/
+<START_WEBPPL_MODEL>
+// Prior over hearts (uniform 1-5, where 1=worst, 5=best)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether a person wanted to be mean
+var wanted_to_be_mean = function(name) {
+  return flip(0.5)
+}
+
+// How much a mean speaker distorts downward (in hearts units)
+// A mean speaker shifts the effective hearts down before choosing a word
+var meanness_distortion = function(wanted_mean) {
+  return wanted_mean ? uniformDraw([1, 2, 3]) : 0
+}
+
+// Given true hearts and distortion, compute distribution over utterances
+// Uses Infer to build a proper distribution object
+var utterance_distribution = function(hearts_val, distortion) {
+  // Effective hearts after distortion (clamped to 1-5, rounded to integer)
+  var effective_hearts = Math.round(Math.max(1, Math.min(5, hearts_val - distortion)))
+
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words)
+    var lm = literal_meaning({word: word, hearts: effective_hearts})
+    factor(typeof lm === 'number' && !isNaN(lm) ? lm : 0)
+    return word
+  }})
+}
+
+// Speaker function: produces distribution over what Victoria could say given her true hearts and whether she is mean
+var speaker = function(hearts_val, victoria_is_mean) {
+  var distortion = meanness_distortion(victoria_is_mean)
+  return utterance_distribution(hearts_val, distortion)
+}
+
+var model = function() {
+  // Draw whether Victoria wants to be mean (shared across calls via mem)
+  var victoria_is_mean = mem(function() {
+    return wanted_to_be_mean('victoria')
+  })
+
+  // Draw Victoria's true feeling about the presentation (1-5 hearts)
+  var hearts = heartsPrior()
+
+  // CONDITIONS
+  // Victoria wanted to be mean.
+  condition(victoria_is_mean())
+  // "Your presentation was okay," Victoria said to Jasmine.
+  observe(speaker(hearts, victoria_is_mean()), 'okay')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's presentation?
+  return {
+    query1: hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

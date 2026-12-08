@@ -1,0 +1,107 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Grace read Heather's poem and formed a genuine feeling about it, described on a hearts scale from 1 (worst) to 5 (best). This true feeling is independent of the social interaction that follows.
+
+When asked for feedback, Grace chooses a goal: honest, nice, or mean. The prior probability of each goal reflects general tendencies — most people default toward being nice when delivering bad news, so "nice" has the highest prior, while "mean" is rare.
+
+Grace's goal influences what she says. Given her true hearts rating and her goal, she selects an utterance from {terrible, bad, okay, good, amazing}. An honest speaker maps her true feeling to the word that best matches it via literal_meaning. A nice speaker inflates the rating — she tends to say something more positive than she truly feels, in order to protect the poet's feelings. A mean speaker deflates the rating — she may exaggerate negativity to hurt or criticize. Each goal produces a different distribution over utterances given the same true hearts value.
+
+Heather hears the utterance but does not know Grace's true feeling or goal. She must infer them from the words spoken.
+
+The key reasoning: observing that Grace said "amazing" when her true hearts were 1 is highly diagnostic. It strongly suggests Grace was not being honest (an honest person would not say "amazing" for a 1-heart poem), and could be consistent with either being nice (generously inflating) or being mean (which seems unlikely since "amazing" is positive, not negative). However, the model lets us compute exact posterior probabilities over goals given the observed utterance and the known hearts value.
+
+Concepts and dependencies:
+- hearts: Grace's true feeling (1-5), drawn independently
+- goalPrior: prior distribution over goals {honest, nice, mean}
+- grace_goal: Grace's chosen goal, drawn from goalPrior
+- utteranceDist: distribution over utterances given hearts and goal (depends on hearts, grace_goal, literal_meaning)
+- grace_said: the function used as observe() target, wrapping utteranceDist
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts
+- goalPrior
+- grace_goal
+  - depends on: goalPrior
+- utteranceDist
+  - depends on: hearts, grace_goal, literal_meaning
+- grace_said
+  - depends on: utteranceDist
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+var hearts = mem(function(who) {
+    return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+});
+
+var goalPrior = function() {
+    return categorical([0.3, 0.5, 0.2], ["honest", "nice", "mean"])
+};
+
+var grace_goal = mem(function() {
+    return goalPrior()
+});
+
+var utteranceDist = function(hearts_val, goal) {
+    var words = ["terrible", "bad", "okay", "good", "amazing"];
+    var heart_levels = [1, 2, 3, 4, 5];
+    if (goal === "honest") {
+        // Say the word that best matches the true feeling
+        var probs = map(function(h) { return literal_meaning({word: 'good', hearts: h}); }, heart_levels);
+        // Convert similarity scores to a distribution over words
+        // For honesty, weight heavily toward the word closest to the true hearts
+        var total = sum(probs);
+        var normalized = map(function(p) { return p / total; }, probs);
+        return categorical(normalized, words);
+    } else if (goal === "nice") {
+        // Inflate: shift toward more positive words
+        // Nice speakers tend to say something at least 2 hearts better than truth
+        var shifted = min(hearts_val + uniformDraw([1, 2, 2, 3]), 5);
+        var probs_nice = map(function(h) { return literal_meaning({word: 'good', hearts: h}); }, heart_levels);
+        var total_nice = sum(probs_nice);
+        var norm_nice = map(function(p) { return p / total_nice; }, probs_nice);
+        // Blend between what they feel and what they want to convey
+        var blend = mapIndexed(function(i, p) {
+            var target_idx = shifted - 1;
+            var bonus = i === target_idx ? 3.0 : (Math.abs(i - target_idx) <= 1 ? 1.0 : 0.0);
+            return p * Math.exp(bonus);
+        }, probs_nice);
+        var total_blend = sum(blend);
+        return categorical(map(function(p) { return p / total_blend; }, blend), words);
+    } else {
+        // Mean: deflate or twist into something unhelpfully negative
+        var shifted_mean = max(hearts_val - uniformDraw([1, 2, 2, 3]), 1);
+        var probs_mean = map(function(h) { return literal_meaning({word: 'good', hearts: h}); }, heart_levels);
+        var total_mean = sum(probs_mean);
+        var norm_mean = map(function(p) { return p / total_mean; }, probs_mean);
+        var blend_mean = mapIndexed(function(i, p) {
+            var target_idx = shifted_mean - 1;
+            var bonus = i === target_idx ? 3.0 : (Math.abs(i - target_idx) <= 1 ? 1.0 : 0.0);
+            return p * Math.exp(bonus);
+        }, probs_mean);
+        var total_blend_mean = sum(blend_mean);
+        return categorical(map(function(p) { return p / total_blend_mean; }, blend_mean), words);
+    }
+};
+
+var grace_said = function() {
+    return utteranceDist(hearts('grace'), grace_goal())
+};
+
+var model = function() {
+    // CONDITIONS
+    condition(hearts('grace') == 1);
+    observe(grace_said, "amazing");
+
+    // QUERIES
+    var q1 = grace_goal() === "honest";
+    var q2 = grace_goal() === "nice";
+    var q3 = grace_goal() === "mean";
+    return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'rejection', samples: 5000, model: model})
+```
+<END_SCRATCHPAD>

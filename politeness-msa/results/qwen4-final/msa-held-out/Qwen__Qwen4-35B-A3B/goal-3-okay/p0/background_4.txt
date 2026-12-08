@@ -1,0 +1,134 @@
+# score: 10.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Chris) has just watched a movie directed/filmed by a listener (Sean). The speaker is asked for their opinion. We need to model the internal state of the speaker, their communicative goal, and how these factors influence the utterance they produce.
+
+**Causal Structure:**
+
+1.  **True Feeling (Hearts):** The process begins with the speaker's actual assessment of the movie quality. This is represented as an integer variable `chris_hearts` ranging from 1 (terrible) to 5 (amazing). In this specific instance, this value is observed to be 3.
+
+2.  **Communicative Goal:** Before speaking, the speaker adopts a goal or intention regarding how they should present their opinion. The possible goals are modeled as a categorical distribution over three options: 'honest' (reporting the truth accurately), 'nice' (being polite or softening a negative blow), and 'mean' (perhaps being overly harsh or critical, though less likely in a direct question context). The choice of goal is drawn from a prior distribution where 'honest' and 'nice' are generally more common than 'mean'.
+
+3.  **Utterance Generation:** The speaker produces a verbal response based on both their true feeling (`chris_hearts`) and their chosen goal (`chris_goal`). The available utterances correspond to the hearts scale: 'terrible', 'bad', 'okay', 'good', 'amazing'.
+    *   The mapping between hearts and words is handled by the helper function `literal_meaning({word: w, hearts: h})`, which returns the probability that word $w$ describes feeling level $h$.
+    *   If the goal is **honest**, the speaker selects the word that best matches their true hearts (maximizing `literal_meaning`). They might add some noise but will predominantly choose the accurate label.
+    *   If the goal is **nice**, the speaker shifts their selection towards positive words relative to their true feeling (e.g., if they felt 2 hearts, they might say "okay" instead of "bad"). This can be modeled by evaluating `literal_meaning` with inflated hearts or by adding a bonus factor for positive words.
+    *   If the goal is **mean**, the speaker shifts selection towards negative words relative to their true feeling.
+    *   Crucially, the utterance is a probabilistic outcome of the interaction between the true state and the goal. For example, even if honest, there might be slight variance, but the peak probability is at the true match.
+
+4.  **Sean's Inference (The Query):** Although not part of the generative model code, the queries ask us to infer the latent variable `chris_goal` given the evidence: `chris_hearts == 3` and the utterance "okay". This requires running Bayesian inference backwards through the generation process described above.
+
+**Summary of Dependencies:**
+*   `chris_hearts` is the root cause of the quality assessment.
+*   `chris_goal` is independent of `chris_hearts` (prior belief about intent).
+*   The `utterance` depends causally on both `chris_hearts` and `chris_goal`.
+
+<START_CONCEPT_TRACE>
+- chris_hearts
+- chris_goal
+- literal_meaning
+- speaker_utterance
+  - depends on: chris_hearts, chris_goal, literal_meaning
+</END_CONCEPT_TRACE>
+</START_SCRATCHPAD>
+
+```webppl
+// Helper to define the set of possible hearts and words
+var HEARTS = [1, 2, 3, 4, 5];
+var WORDS = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Define the mapping from hearts to the most likely word (ground truth for literal meaning)
+// Using the provided literal_meaning function implicitly via the logic below.
+
+var model = function() {
+  
+  // 1. True Feeling
+  // Conditioned externally to be 3. Here we define the domain.
+  var chris_hearts_val = mem(function(name) {
+     return condition(name == 'chris', 3); 
+  });
+
+  // 2. Communicative Goal
+  // Prior over goals: Honest and Nice are more probable than Mean.
+  var chris_goal_val = mem(function(name) {
+    condition(name == 'chris');
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+  });
+
+  // 3. Utterance Generation
+  // The speaker chooses a word based on hearts and goal.
+  var generate_utterance = function(hearts, goal) {
+    
+    // Calculate base probabilities using literal_meaning
+    // literal_meaning({word: w, hearts: h}) returns prob in [0,1]
+    var base_probs = map(function(w) {
+      return literal_meaning({word: w, hearts: hearts});
+    }, WORDS);
+
+    // Adjust probabilities based on goal
+    var adjusted_probs;
+
+    if (goal === 'honest') {
+      // High fidelity to base probs. Maybe small smoothing for variability.
+      // We treat base_probs as logits or weights. 
+      // Since literal_meaning gives 0-1, we can use them directly as weights.
+      adjusted_probs = base_probs;
+      
+    } else if (goal === 'nice') {
+      // Shift weight towards positive words ('good', 'amazing')
+      // Indices: terrible(0), bad(1), okay(2), good(3), amazing(4)
+      // Boost indices > current hearts approximation
+      adjusted_probs = mapIndexed(function(i, p) {
+        var boost = (i >= 3) ? 2.0 : 1.0; // Boost 'good' and 'amazing'
+        return p * boost;
+      }, base_probs);
+      
+    } else if (goal === 'mean') {
+      // Shift weight towards negative words ('terrible', 'bad')
+      adjusted_probs = mapIndexed(function(i, p) {
+        var boost = (i <= 1) ? 2.0 : 1.0; // Boost 'terrible' and 'bad'
+        return p * boost;
+      }, base_probs);
+    }
+
+    // Normalize to get valid distribution
+    var sum_p = sum(adjusted_probs);
+    var norm_probs = map(function(p) { return p / sum_p; }, adjusted_probs);
+
+    return categorical(norm_probs, WORDS);
+  };
+
+  // Execute the generation to get the observable utterance
+  var utterance = generate_utterance(chris_hearts_val('chris'), chris_goal_val('chris'));
+
+  return {
+    hearts: chris_hearts_val('chris'),
+    goal: chris_goal_val('chris'),
+    utterance: utterance
+  };
+};
+
+// --- CONDITIONS ---
+
+// Chris actually felt that Sean's movie deserved 3 out of 5 hearts.
+condition(chris_hearts('chris') == 3);
+
+// "Your movie was okay," Chris said to Sean.
+// We observe the utterance generated by the model above.
+observe(speaker_utterance({goal: 'chris', hearts: 3}), "okay");
+
+
+// --- QUERIES ---
+
+// Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest?
+var q1 = Infer({method: 'rejection', samples: 1000}, model);
+print("Prob(Honest): " + mean(map(function(s){ return s.goal == 'honest' ? 1 : 0 }, q1.samples)));
+
+// Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice?
+var q2 = Infer({method: 'rejection', samples: 1000}, model);
+print("Prob(Nice): " + mean(map(function(s){ return s.goal == 'nice' ? 1 : 0 }, q2.samples)));
+
+// Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean?
+var q3 = Infer({method: 'rejection', samples: 1000}, model);
+print("Prob(Mean): " + mean(map(function(s){ return s.goal == 'mean' ? 1 : 0 }, q3.samples)));
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,114 @@
+/* ERROR:
+Error: Parameter "a" missing from Exponential distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpa0_nfu2y.wppl:58
+
+57|     var goal_weights = mem(function() {
+58|         var e1 = Exponential({rate: 1})
+    -----------------^
+59|         var e2 = Exponential({rate: 1})
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word describes a feeling of a given intensity (0-1 scale).
+    var wordFit = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Zack's actual feeling about the movie on a 1-5 heart scale.
+    var actual_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for Zack in this situation. Drawn from a Dirichlet(1,1,1),
+    // which is equivalent to normalizing three independent exponentials.
+    var goal_weights = mem(function() {
+        var e1 = Exponential({rate: 1})
+        var e2 = Exponential({rate: 1})
+        var e3 = Exponential({rate: 1})
+        var total = e1 + e2 + e3
+        return [e1 / total, e2 / total, e3 / total]
+    })
+
+    // Score for each possible utterance given the goal weights and actual feeling.
+    // Higher score means more likely to be chosen.
+    var utterance_score = function(utt, weights, hearts) {
+        var w_honest = weights[0]
+        var w_nice   = weights[1]
+        var w_mean   = weights[2]
+
+        // Honesty: how accurately does utt reflect the true feeling?
+        var honest_component = wordFit(utt, hearts)
+
+        // Niceness: how positive does utt make the movie seem relative to truth?
+        // Favors words implying higher hearts than actually felt.
+        var nice_component = hearts < 5 ? mean(map(function(h) {
+            return wordFit(utt, h)
+        }, _.range(hearts + 1, 6))) : 0
+
+        // Meanness: how negative does utt make the movie seem relative to truth?
+        // Favors words implying lower hearts than actually felt.
+        var mean_component = hearts > 1 ? mean(map(function(h) {
+            return wordFit(utt, h)
+        }, _.range(1, hearts))) : 0
+
+        return w_honest * honest_component +
+               w_nice   * nice_component +
+               w_mean   * mean_component
+    }
+
+    // Pragmatic speaker: chooses utterance via softmax over goal-weighted scores.
+    var speaker_said = function({person, actual_hearts: hearts}) {
+        var weights = goal_weights()
+        var scores = map(function(u) {
+            return utterance_score(u, weights, hearts)
+        }, utterances)
+        return categorical(scores)
+    }
+
+    // Whether a particular goal was dominant (had the highest weight among the three).
+    var is_dominant_goal = function(goal_name) {
+        var weights = goal_weights()
+        var goal_index = goal_name === 'honest' ? 0 :
+                         goal_name === 'nice'   ? 1 :
+                         goal_name === 'mean'   ? 2 : -1
+        return weights[goal_index] >= Math.max(weights[0], weights[1], weights[2])
+    }
+
+    // Probability that a given goal was dominant, computed via nested inference.
+    var probability_of_goal = function(goal_name) {
+        return Infer({method: 'enumerate', model: function() {
+            return is_dominant_goal(goal_name)
+        }}).probability('return value')
+    }
+
+    // CONDITIONS
+    // Zack actually felt that Steven's movie deserved 3 out of 5 hearts.
+    condition(actual_hearts('zack') == 3)
+    // "Your movie was terrible," Zack said to Steven.
+    observe(speaker_said({person: 'zack', actual_hearts: 3}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,87 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmp7jxi9zbr.wppl:92
+
+91|   // Patrick actually felt that Nathan's app deserved 5 out of 5 hearts.
+92|   condition(hearts == 5)
+    --^
+93|   // "Your app was okay," Patrick said to Nathan.
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of possible utterances and words
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Patrick's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+var patrick_hearts = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Patrick's communicative goal: honest, nice, or mean. Drawn with equal prior probability.
+var patrick_goal = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given a goal and true hearts level, compute the distribution over what word Patrick would say.
+// Each goal shifts the perceived hearts level used to evaluate words, then picks a word
+// with probability proportional to how well it fits that shifted level, plus a small baseline for noise.
+var word_distribution_given_goal = function(hearts, goal) {
+  // Determine the "perceived" hearts level under each goal strategy.
+  var perceived_hearts = goal === 'honest' ? hearts :
+                         goal === 'nice'  ? Math.min(hearts + 1, 5) :
+                                            Math.max(hearts - 1, 1)
+
+  // Small baseline probability so no word is impossible even under a strong goal.
+  var baseline = 0.05
+
+  // Compute unnormalized probabilities for each word using literal_meaning.
+  var raw_probs = map(function(w) {
+    return baseline + (1 - baseline) * literal_meaning({word: w, hearts: perceived_hearts})
+  }, words)
+
+  // Normalize to get a proper distribution.
+  var total = sum(raw_probs)
+  var normalized_probs = map(function(p) { return p / total }, raw_probs)
+
+  return categorical({vs: words, ps: normalized_probs})
+}
+
+// What Patrick actually said, given his true hearts and his goal.
+var what_patrick_said = function() {
+  var hearts = patrick_hearts()
+  var goal = patrick_goal()
+  return word_distribution_given_goal(hearts, goal)
+}
+
+var model = function() {
+  // Use mem so that patrick_hearts and patrick_goal are consistent within a single sample.
+  var hearts = mem(patrick_hearts)
+  var goal = mem(patrick_goal)
+
+  // CONDITIONS
+  // Patrick actually felt that Nathan's app deserved 5 out of 5 hearts.
+  condition(hearts == 5)
+  // "Your app was okay," Patrick said to Nathan.
+  observe(word_distribution_given_goal(hearts, goal), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

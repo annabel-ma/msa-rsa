@@ -1,0 +1,104 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Frank has a true feeling about Albert's review, measured on a scale from 1 heart (worst) to 5 hearts (best). This is conditioned to be 2 hearts.
+
+Frank also has a dominant communicative goal that shapes what they say. The three possible goals are: being honest (wanting to accurately convey their true feeling), being nice (wanting to make Albert feel good regardless of the truth), and being mean (wanting to make Albert feel bad). Each person has a primary goal that varies by person and situation. We model this as a categorical choice among the three goals with roughly equal prior probability.
+
+Given Frank's true feeling (hearts) and their goal, Frank chooses a word from the set {terrible, bad, okay, good, amazing}. The `literal_meaning` function maps each word to how well it describes a given number of hearts. For honesty, Frank picks the word whose literal meaning best matches their actual hearts. For niceness, Frank picks a word that overstates positivity relative to their true feeling. For meanness, Frank picks a word that understates positivity (makes things worse than they were).
+
+The listener (Albert) does not know Frank's goal or exact feeling. They observe the utterance and must reason backwards: given what Frank said, what was Frank's likely goal? If Frank said "terrible" but Frank actually felt 2 hearts (which is somewhat low but not the lowest), then an honest speaker might plausibly say "terrible" since 2 hearts is quite bad. But we need to model how each goal translates into word choices probabilistically.
+
+For the honest goal: Frank samples a word with probability proportional to how well its literal meaning matches his actual hearts (using literal_meaning). Words that better describe 2 hearts get higher probability.
+
+For the nice goal: Frank tries to make Albert feel good, so he shifts toward more positive words. He picks a word with probability weighted by how positive the word is (e.g., using a transformation that favors words above his true feeling).
+
+For the mean goal: Frank tries to make Albert feel bad, so he shifts toward more negative words. He picks a word with probability weighted by how negative the word is (e.g., favoring words below his true feeling).
+
+We condition on Frank saying "terrible" and query the posterior distribution over Frank's goal.
+
+- frank_hearts
+- frank_goal
+  - depends on: frank_hearts (prior only, independent draw)
+- frank_said
+  - depends on: frank_hearts, frank_goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- frank_hearts
+
+- frank_goal
+
+- frank_said
+  - depends on: frank_hearts, frank_goal
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: map words to their heart-level index (1=terrible, 2=bad, 3=okay, 4=good, 5=amazing)
+var wordHearts = function(word) {
+  var mapping = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5};
+  return mapping[word];
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Given a goal and true hearts, compute probability distribution over words
+var wordDist = function(goal, hearts) {
+  if (goal === 'honest') {
+    // Pick word whose literal meaning best matches actual hearts
+    var probs = map(function(w) { return literal_meaning({word: w, hearts: hearts}); }, words);
+    var total = sum(probs);
+    return probs.map(function(p) { return p / total; });
+  } else if (goal === 'nice') {
+    // Favor words that are more positive than actual feeling
+    // Weight by exponential shift toward positive words
+    var rawProbs = mapIndexed(function(i, w) {
+      var diff = wordHearts(w) - hearts;
+      // Positive shift: prefer words above true feeling
+      return Math.exp(diff * 1.0);
+    }, words);
+    var total = sum(rawProbs);
+    return rawProbs.map(function(p) { return p / total; });
+  } else {
+    // Mean: favor words that are more negative than actual feeling
+    var rawProbs = mapIndexed(function(i, w) {
+      var diff = hearts - wordHearts(w);
+      // Negative shift: prefer words below true feeling
+      return Math.exp(diff * 1.0);
+    }, words);
+    var total = sum(rawProbs);
+    return rawProbs.map(function(p) { return p / total; });
+  }
+};
+
+var model = function() {
+  // Frank's true feeling: conditioned to 2 hearts
+  var frank_hearts = mem(function() { return 2; });
+
+  // Frank's goal: honest, nice, or mean (equal prior)
+  var frank_goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+
+  // Frank says a word based on his goal and true feeling
+  var frank_said = mem(function() {
+    var dist = wordDist(frank_goal(), frank_hearts());
+    return categorical(dist, words);
+  });
+
+  // CONDITIONS
+  // Frank actually felt that Albert's review deserved 2 out of 5 hearts.
+  condition(frank_hearts() == 2);
+  // "Your review was terrible," Frank said to Albert.
+  observe(frank_said, "terrible");
+
+  // QUERIES
+  var frank_honest = frank_goal() === 'honest';
+  var frank_nice = frank_goal() === 'nice';
+  var frank_mean = frank_goal() === 'mean';
+
+  return {frank_honest: frank_honest, frank_nice: frank_nice, frank_mean: frank_mean};
+};
+
+Infer({method: 'rejection', samples: 10000, model: model});
+```
+<END_SCRATCHPAD>

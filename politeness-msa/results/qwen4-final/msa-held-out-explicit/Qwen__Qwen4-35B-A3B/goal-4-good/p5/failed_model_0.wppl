@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp54v_0cot.wppl:97
+
+96|   // "Your recital performance was good," Justine said to Kelly.
+97|   observe(justine_said_dist(hearts_justine, goal), "good")
+    --^
+98|
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: get the index of a value in a list
+var indexOf = function(val, list) {
+  var indices = _.range(list.length)
+  var matches = map(function(i) { return list[i] === val ? i : -1 }, indices)
+  return argMax(function(i) { return matches[i] }, indices)
+}
+
+// Helper: softmax probability of choosing each option given utilities
+var softmax = function(options, utilities) {
+  var maxU = max(function(x) { return x }, utilities)
+  var exps = map(function(u) { return Math.exp(u - maxU) }, utilities)
+  var total = sum(exps)
+  var probs = map(function(e) { return e / total }, exps)
+  return categorical({vs: options, ps: probs})
+}
+
+// Prior over which goal dominates Justine's communication
+var goalPrior = function() {
+  return uniformDraw(["honest", "nice", "mean"])
+}
+
+// Speaker utility for saying a given word with given hearts and goal
+// Higher utility = more aligned with the speaker's goal
+var speakerUtility = function(word, hearts, goal) {
+  var lm = literal_meaning({word: word, hearts: hearts})
+  if (goal === 'honest') {
+    // Honest: choose the word whose meaning best matches true feeling
+    return lm
+  } else if (goal === 'nice') {
+    // Nice: prefer words that make the listener feel better than warranted
+    // Utility increases when the word implies a higher rating than actual hearts
+    return lm - hearts / 5
+  } else {
+    // Mean: prefer words that make the listener feel worse
+    // Utility increases when the word implies a lower rating than actual hearts
+    return (1 - lm) + hearts / 5
+  }
+}
+
+// Distribution over what Justine could say, given her hearts and goal
+var justine_said_dist = function(hearts, goal) {
+  var words = ["terrible", "bad", "okay", "good", "amazing"]
+  var utilities = map(function(w) { return speakerUtility(w, hearts, goal) }, words)
+  return softmax(words, utilities)
+}
+
+var model = function() {
+  // Latent: Justine's dominant communicative goal
+  var goal = goalPrior()
+
+  // CONDITIONS
+  // Justine actually felt that Kelly's recital performance deserved 4 out of 5 hearts.
+  var hearts_justine = 4
+  condition(hearts_justine == 4)
+
+  // "Your recital performance was good," Justine said to Kelly.
+  observe(justine_said_dist(hearts_justine, goal), "good")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

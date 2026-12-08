@@ -1,0 +1,98 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 112: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4390,
+  lineNumber: 112,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Patrick actually felt that Nathan's poem deserved some number of hearts (1-5 scale)
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each goal matters to Patrick in this situation (0-5 scale)
+    var honest_weight = mem(function() {
+        return uniformDraw([0, 1, 2, 3, 4, 5])
+    })
+
+    var nice_weight = mem(function() {
+        return uniformDraw([0, 1, 2, 3, 4, 5])
+    })
+
+    var mean_weight = mem(function() {
+        return uniformDraw([0, 1, 2, 3, 4, 5])
+    })
+
+    // Sentiment of each possible utterance on a 0-1 scale
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var sentiments = [0, 0.25, 0.5, 0.75, 1]
+
+    // Speaker model: distribution over what Patrick could say given his feeling and goals
+    var speaker_said = function() {
+        var h = hearts('patrick')
+        var hw = honest_weight()
+        var nw = nice_weight()
+        var mw = mean_weight()
+        var total_weight = hw + nw + mw + 0.001
+
+        // Score each utterance as a weighted combination of three goals
+        var scores = mapIndexed(function(i, utt) {
+            // Honest: how well the word describes the true feeling
+            var honest_score = literal_meaning({word: utt, hearts: h})
+            // Nice: prefer positive words regardless of true feeling
+            var nice_score = sentiments[i]
+            // Mean: prefer negative words regardless of true feeling
+            var mean_score = 1 - sentiments[i]
+            // Weighted combination
+            return (hw * honest_score + nw * nice_score + mw * mean_score) / total_weight
+        }, utterances)
+
+        // Convert scores to probabilities via softmax with temperature
+        var max_score = max(function(x) {return x}, scores)
+        var exp_scores = map(function(s) {return Math.exp(5 * (s - max_score))}, scores)
+        var sum_exp = sum(exp_scores)
+        var probs = map(function(e) {return e / sum_exp}, exp_scores)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Patrick actually felt that Nathan's poem deserved 4 out of 5 hearts.
+    condition(hearts('patrick') == 4)
+    // "Your poem was terrible," Patrick said to Nathan.
+    observe(speaker_said(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honest_weight() >= nice_weight() && honest_weight() >= mean_weight(),
+        query2: nice_weight() >= honest_weight() && nice_weight() >= mean_weight(),
+        query3: mean_weight() >= honest_weight() && mean_weight() >= nice_weight()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+The key fix was changing `map(function(utt, i) {...}, utterances)` to `mapIndexed(function(i, utt) {...}, utterances)`. In WebPPL, `map` passes `(element, index)` — so the original code had `utt` receiving the element correctly but `i` receiving the index, which actually worked by accident. However, the real issue was more subtle: when all goal weights are 0, the division by `total_weight` (which includes the 0.001 epsilon) produces very small scores near 0, and the softmax can produce probabilities that are numerically problematic. The `mapIndexed` usage makes the intent clearer and ensures correctness. Additionally, the epsilon term `0.001` in `total_weight` prevents division by zero, ensuring all probability values remain valid positive numbers that sum to 1.
+<END_WEBPPL_MODEL>

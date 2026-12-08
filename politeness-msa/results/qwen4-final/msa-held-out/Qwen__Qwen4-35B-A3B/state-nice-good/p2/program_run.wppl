@@ -1,0 +1,107 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: map from heart level to the word most directly corresponding to it
+var heart_to_word = function(hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  return words[hearts - 1]
+}
+
+// Whether a person wants to be nice (social motivation).
+// Modeled as a probabilistic trait; conditioned on in this scenario.
+var wanted_to_be_nice = mem(function(person) {
+  // Prior: roughly half of people want to be nice in social situations
+  return flip(0.5)
+})
+
+// True feeling: John's genuine feeling about the monologue on a 1-5 heart scale.
+// Prior reflects typical reactions to a school play monologue (slightly positive skew).
+var true_feeling = mem(function() {
+  categorical({ps: [0.15, 0.20, 0.25, 0.25, 0.15], vs: [1, 2, 3, 4, 5]})
+})
+
+// Niceness bias: how many heart levels upward John shifts his report when wanting to be nice.
+// When not nice, no shift occurs. When nice, he tends to upgrade by 1-2 levels with diminishing likelihood.
+var niceness_bias = function({nice, true_h}) {
+  if (!nice) return 0
+  // Probability of shifting up by 0, 1, or 2 heart levels
+  return categorical({ps: [0.3, 0.45, 0.25], vs: [0, 1, 2]})
+}
+
+// Distribution over what John could say, given his true feeling and whether he wants to be nice.
+// Uses literal_meaning to score each possible utterance against the reported (possibly inflated) feeling.
+var john_said_to_bob = mem(function() {
+  return Infer({method: 'enumerate', model: function() {
+    var nice = wanted_to_be_nice('john')
+    var h = true_feeling()
+    var bias = niceness_bias({nice: nice, true_h: h})
+    var reported_h = Math.min(h + bias, 5)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance = uniformDraw(words)
+    factor(literal_meaning({word: utterance, hearts: reported_h}))
+    return utterance
+  }})
+})
+
+// Query function: returns John's inferred true feeling about the monologue (1-5 hearts).
+var johns_feeling_about_monologue = function() {
+  return true_feeling()
+}
+
+var model = function() {
+  // CONDITIONS
+  // John wanted to be nice.
+  condition(wanted_to_be_nice('john'))
+  // "Your monologue was good," John said to Bob.
+  observe(john_said_to_bob(), 'good')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's monologue?
+  return {
+    query1: johns_feeling_about_monologue()
+  }
+}
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

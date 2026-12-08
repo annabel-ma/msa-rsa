@@ -1,0 +1,81 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Oliver's actual feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var olivers_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Oliver's communicative goal: honest (convey true opinion), nice (inflate assessment), or mean (deflate assessment).
+    var olivers_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // The set of possible utterances Oliver could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Helper: for each word, find which heart level it best describes (the "implied hearts").
+    // We compute this outside the model since it only depends on the word.
+    var impliedHeartsForWord = cache(function(word) {
+        var heartLevels = [1, 2, 3, 4, 5]
+        var matches = map(function(h) { return literal_meaning({word: word, hearts: h}) }, heartLevels)
+        return argMax(function(x) { return x }, matches) + 1 // argMax returns index (0-based), add 1 for heart level
+    })
+
+    // Given a goal and true hearts rating, Oliver chooses an utterance.
+    // For each candidate word, compute how well it matches his true feeling (via literal_meaning),
+    // then adjust based on his goal:
+    //   - honest: use the literal match directly
+    //   - nice: boost words that are more positive than his true feeling warrants
+    //   - mean: boost words that are more negative than warranted, to hurt feelings
+    var speaker = function({goal, hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var utterance = categorical({vs: utterances, ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+
+            // How well this word describes his true feeling (0 to 1).
+            var match = literal_meaning({word: utterance, hearts: hearts})
+
+            // What heart level does this word imply?
+            var implied_hearts = impliedHeartsForWord(utterance)
+
+            if (goal === 'honest') {
+                // Honest speakers pick the word that best matches their true feeling.
+                factor(Math.log(match + 0.01))
+            } else if (goal === 'nice') {
+                // Nice speakers inflate: they prefer words whose implied hearts exceed
+                // the true hearts. Higher inflation gives more utility, with some noise.
+                var inflation = implied_hearts - hearts
+                factor(inflation * 0.8 + Math.log(match + 0.01) * 0.3)
+            } else {
+                // Mean speakers deflate: they prefer words whose implied hearts are below
+                // the true hearts, to hurt the listener's feelings.
+                var deflation = hearts - implied_hearts
+                factor(deflation * 0.8 + Math.log(match + 0.01) * 0.3)
+            }
+
+            return utterance
+        }})
+    }
+
+    // CONDITIONS
+    // Oliver actually felt that Robert's song deserved 2 out of 5 hearts.
+    condition(olivers_hearts('oliver') == 2)
+    // "Your song was amazing," Oliver said to Robert.
+    observe(speaker({goal: olivers_goal(), hearts: olivers_hearts('oliver')}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: olivers_goal() === 'honest',
+        query2: olivers_goal() === 'nice',
+        query3: olivers_goal() === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,99 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Diana has a private feeling about Ann's monologue, represented as how many hearts (1 to 5) she thinks it deserved. This is the ground truth of her experience.
+
+Diana also has a communicative goal when speaking to Ann. Her goal could be 'honest' (she wants to accurately convey what she truly felt), 'nice' (she wants to protect Ann's feelings by saying something more positive than she feels), or 'mean' (she wants to hurt Ann's feelings by saying something more negative than she feels). The prior over goals should reflect that most people generally try to be honest or nice rather than mean in everyday social interactions.
+
+Given Diana's hearts and her goal, she chooses a word from the set {terrible, bad, okay, good, amazing} to describe the monologue. Each word corresponds to a range of hearts: terrible maps roughly to 1 heart, bad to about 2, okay to about 3, good to about 4, and amazing to about 5. The mapping from hearts to words depends on the goal:
+
+- If the goal is 'honest', Diana picks the word whose typical hearts value is closest to her actual hearts. She uses literal_meaning to determine which word best matches her true feeling.
+- If the goal is 'nice', Diana shifts toward more positive words. She may pick a word that describes a higher number of hearts than she actually felt, especially if her true feeling is below average.
+- If the goal is 'mean', Diana shifts toward more negative words. She may pick a word that describes fewer hearts than she actually felt.
+
+The word choice can be modeled probabilistically: given the goal and the hearts, there is a distribution over possible words. An honest speaker will strongly prefer the word matching their hearts but may occasionally choose an adjacent word. A nice speaker will weight words more heavily toward the positive end. A mean speaker will weight words more heavily toward the negative end.
+
+Ann hears Diana's word but does not know Diana's hearts or goal. Ann must infer both from the utterance.
+
+Key dependencies:
+- diana_hearts determines the base quality signal.
+- diana_goal determines the pragmatic bias in word choice.
+- diana_said_to_ann depends on both diana_hearts and diana_goal.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- diana_hearts
+  - How many hearts Diana privately felt the monologue deserved (1–5)
+
+- diana_goal
+  - Diana's communicative goal: 'honest', 'nice', or 'mean'
+  - Depends on: nothing (prior)
+
+- word_from_hearts_and_goal
+  - Distribution over words {terrible, bad, okay, good, amazing} given hearts and goal
+  - Depends on: diana_hearts, diana_goal, literal_meaning
+
+- diana_said_to_ann
+  - The word Diana actually said, drawn from word_from_hearts_and_goal
+  - Depends on: diana_hearts, diana_goal, word_from_hearts_and_goal
+</END_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// Helper: map hearts to a distribution over words given a goal
+var wordDistribution = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var heartValues = [1, 2, 3, 4, 5]
+    // Use literal_meaning to get how well each word describes this level of hearts
+    var matchScores = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+    
+    // Adjust scores based on goal
+    var adjustedScores = mapIndexed(function(i, score) {
+        var wordHeart = heartValues[i]
+        var diff = wordHeart - hearts
+        if (goal === 'honest') {
+            // Honest: use match scores directly, maybe with slight noise
+            return score + 0.01
+        } else if (goal === 'nice') {
+            // Nice: boost positive words, penalize negative ones relative to truth
+            var bonus = diff > 0 ? 0.3 * diff : (diff < 0 ? 0.1 * diff : 0)
+            return score + bonus + 0.01
+        } else { // mean
+            // Mean: boost negative words, penalize positive ones relative to truth
+            var bonus = diff < 0 ? 0.3 * (-diff) : (diff > 0 ? 0.1 * diff : 0)
+            return score + bonus + 0.01
+        }
+    }, matchScores)
+    
+    // Normalize to probabilities
+    var total = sum(adjustedScores)
+    var probs = map(function(s) { return s / total }, adjustedScores)
+    return categorical(probs, words)
+}
+
+var model = function() {
+    // Diana's private feeling: conditioned to 4 hearts
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+    condition(hearts() === 4)
+    
+    // Diana's goal: prior over goals
+    var goal = mem(function() {
+        return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+    })
+    
+    // What Diana said
+    observe(wordDistribution(hearts(), goal()), 'okay')
+    
+    // QUERIES
+    var query1 = goal() === 'honest'
+    var query2 = goal() === 'nice'
+    var query3 = goal() === 'mean'
+    
+    return {query1: query1, query2: query2, query3: query3}
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpjsje6sf4.wppl:93
+
+92|     // "Your song was okay," Heather said to Grace.
+93|     observe(what_heather_said({song: 'grace_song', felt_hearts: felt_hearts({speaker: 'heather'})}), "okay")
+    ----^
+94|
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Grace composed a song and has no prior knowledge of how people perceive it.
+    // Heather heard the song; her true feeling is 1 heart (worst) to 5 hearts (best), equally likely a priori.
+    var felt_hearts = mem(function({speaker}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Heather has a dispositional tendency toward niceness: she may or may not want to be nice.
+    // This is independent of her actual feelings about the song.
+    var wanted_to_be_nice = mem(function({speaker}) {
+        return flip(0.5)
+    })
+
+    // When Heather speaks, she chooses among five possible utterances.
+    // Her choice depends on how well each word matches her true feeling (literal meaning)
+    // and whether she wants to be nice. If she does not want to be nice, she selects the word
+    // whose literal meaning best matches her true feeling, with some noise.
+    // If she does want to be nice, she biases her choice toward more positive words,
+    // inflating the perceived quality relative to her true feeling.
+    var what_heather_said = function({song, felt_hearts}) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var heather_is_nice = wanted_to_be_nice({speaker: 'heather'})
+        var beta = 5.0  // sharpness of word selection given match scores
+
+        // Compute log-probability of each word under honest vs. nice-biased selection
+        var honest_log_probs = map(function(word) {
+            return beta * literal_meaning({word: word, hearts: felt_hearts})
+        }, words)
+
+        // Niceness bias: shift weight toward more positive words (indices 2, 3, 4 = okay, good, amazing)
+        var niceness_bias = [0, 0, 1.5, 2.5, 3.5]
+
+        var nice_log_probs = mapIndexed(function(i, word) {
+            return beta * literal_meaning({word: word, hearts: felt_hearts}) + niceness_bias[i]
+        }, words)
+
+        var log_probs = heather_is_nice ? nice_log_probs : honest_log_probs
+
+        // Normalize to probabilities via softmax
+        var max_lp = Math.max.apply(null, log_probs)
+        var probs = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+        var total = sum(probs)
+        var normalized_probs = map(function(p) { return p / total }, probs)
+
+        return categorical({vs: words, ps: normalized_probs})
+    }
+
+    // CONDITIONS
+    // Heather wanted to be nice.
+    condition(wanted_to_be_nice({speaker: 'heather'}))
+    // "Your song was okay," Heather said to Grace.
+    observe(what_heather_said({song: 'grace_song', felt_hearts: felt_hearts({speaker: 'heather'})}), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's song?
+    return {
+        query1: felt_hearts({speaker: 'heather'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,98 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 112: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4350,
+  lineNumber: 112,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model of Ed's pragmatic communication about Peter's monologue
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Ed could use, and the hearts value each word literally conveys.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Goal weights prior: draws a distribution over {honest, nice, mean}.
+    // Each goal has a weight drawn from an exponential-like distribution (symmetric).
+    var goalWeightsPrior = function() {
+        var raw = map(function(x) { return gamma({shape: 1, rate: 1}) }, [0, 0, 0])
+        var total = sum(raw)
+        return map(function(w) { return w / total }, raw)
+    }
+
+    // Ed's goal is sampled from the goal weight distribution.
+    var ed_goal = mem(function() {
+        var weights = goalWeightsPrior()
+        return categorical({ps: weights, vs: ['honest', 'nice', 'mean']})
+    })
+
+    // How much the "nice" or "mean" goal distorts the perceived hearts level.
+    // A larger shift means more distortion away from honesty.
+    var distortion_magnitude = mem(function() {
+        return Math.abs(gaussian(1.5, 0.5))
+    })
+
+    // Word probability given hearts and goal.
+    // For honest: uses literal_meaning to get how well each word matches the true feeling.
+    // For nice: shifts hearts upward so positive words become more likely.
+    // For mean: shifts hearts downward so negative words become more likely.
+    var wordProbability = function(hearts, goal) {
+        var shift = distortion_magnitude()
+        var effective_hearts = goal === 'nice' ? Math.min(hearts + shift, 5) :
+                               goal === 'mean' ? Math.max(hearts - shift, 1) :
+                                                 hearts
+        var ps = mapIndexed(function(i, word) {
+            return Math.pow(literal_meaning({word: word, hearts: effective_hearts}), 3) + 0.01
+        }, words)
+        var total = sum(ps)
+        return map(function(p) { return p / total }, ps)
+    }
+
+    // Ed says a word drawn according to wordProbability given his true feeling and goal.
+    var ed_said = mem(function(hearts, goal) {
+        var ps = wordProbability(hearts, goal)
+        return categorical({ps: ps, vs: words})
+    })
+
+    // CONDITIONS
+    // Ed actually felt that Peter's monologue deserved 3 out of 5 hearts.
+    var hearts = 3
+    condition(hearts === 3)
+
+    // "Your monologue was good," Ed said to Peter.
+    observe(ed_said(hearts, ed_goal()), "good")
+
+    // QUERIES
+    // Query 1: Based on what Ed said, how likely do you think it is that Ed's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ed said, how likely do you think it is that Ed's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ed said, how likely do you think it is that Ed's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: ed_goal() === 'honest',
+        query2: ed_goal() === 'nice',
+        query3: ed_goal() === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key fix:** Changed `gamma({a: 1, b: 1})` to `gamma({shape: 1, rate: 1})`, which is the correct parameter naming for the Gamma distribution in WebPPL. I also moved the `Math.abs()` call into the `distortion_magnitude` definition itself (rather than applying it redundantly inside `wordProbability`) to keep things cleaner.
+<END_WEBPPL_MODEL>

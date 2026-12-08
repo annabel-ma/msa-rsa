@@ -1,0 +1,94 @@
+<START_WEBPPL_MODEL>
+// Model of Sean communicating his true feeling about Chris's app, balancing honesty, niceness, and meanness.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Sean's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    var sean_hearts = mem(function(who) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // The five possible words Sean could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Sean's goal weights: how much he cares about being honest, nice, or mean in this situation.
+    // Each weight is drawn from a discrete uniform distribution over {0.1, ..., 1.0}.
+    var goal_weights = mem(function() {
+        var weight_values = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+        return {
+            honest: uniformDraw(weight_values),
+            nice: uniformDraw(weight_values),
+            mean: uniformDraw(weight_values)
+        }
+    })
+
+    // Sean chooses a word based on his true feeling (hearts) and his goal weights.
+    // For each candidate word, we compute a score reflecting how well it satisfies each goal.
+    // - Honesty: literal_meaning measures how well the word describes the true feeling.
+    // - Niceness: inflating the rating upward (word more positive than truth).
+    // - Meanness: deflating the rating downward (word more negative than truth).
+    // Scores are normalized into a proper probability distribution before sampling.
+    var sean_said = function({hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var gw = goal_weights()
+            var true_valence = (hearts - 1) / 4  // Map hearts 1-5 to valence 0-1.
+
+            // Score each word under each goal.
+            var word_scores = map(function(word) {
+                var valence = (words.indexOf(word)) / 4  // Map word index to 0-1 valence.
+
+                // How literally accurate is this word? (honesty score)
+                var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+                // How much does this word inflate the truth? (niceness score)
+                var niceness_score = Math.max(0, valence - true_valence + 0.1)
+
+                // How much does this word deflate the truth? (meanness score)
+                var meanness_score = Math.max(0, true_valence - valence + 0.1)
+
+                // Combine scores weighted by goal strengths.
+                var combined_score = gw.honest * honesty_score +
+                                     gw.nice * niceness_score +
+                                     gw.mean * meanness_score
+
+                return combined_score
+            }, words)
+
+            // Normalize scores into a proper probability distribution.
+            var total_score = sum(word_scores)
+            var probs = map(function(s) { return s / total_score }, word_scores)
+
+            return categorical({ps: probs, vs: words})
+        }})
+    }
+
+    // Determine which goal has the highest weight (the dominant goal).
+    var dominant_goal = function() {
+        var gw = goal_weights()
+        var goals = ['honest', 'nice', 'mean']
+        var weights = [gw.honest, gw.nice, gw.mean]
+        return argMax(function(i) { return i }, weights)
+    }
+
+    // CONDITIONS
+    // Sean actually felt that Chris's app deserved 1 out of 5 hearts.
+    condition(sean_hearts('chris_app') == 1)
+    // "Your app was bad," Sean said to Chris.
+    observe(sean_said({hearts: sean_hearts('chris_app')}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: dominant_goal() == 'honest' ? 1 : 0,
+        query2: dominant_goal() == 'nice' ? 1 : 0,
+        query3: dominant_goal() == 'mean' ? 1 : 0
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

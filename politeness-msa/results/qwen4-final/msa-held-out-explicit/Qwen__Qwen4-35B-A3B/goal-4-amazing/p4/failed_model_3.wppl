@@ -1,0 +1,103 @@
+/* ERROR:
+TypeError: _result8.score is not a function
+    at /tmp/tmpwe15ihac.wppl:117
+
+116|     // "Your presentation was amazing," Diana said to Ann.
+117|     factor(Math.log(diana_said(diana_hearts('diana')).score("amazing")))
+     ------------------------------------------------------^
+118|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+    // Diana's true feeling about the presentation (1-5 hearts scale)
+    var diana_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Diana's goal weights: how much she cares about being honest, nice, and mean.
+    // Each weight is drawn independently from a uniform distribution on [0, 1].
+    var goal_weights = mem(function() {
+        return {
+            honest: uniform(0, 1),
+            nice:   uniform(0, 1),
+            mean:   uniform(0, 1)
+        }
+    })
+
+    // Word valence: how positive (1) to negative (0) each word is as a communication act
+    var word_valence = function(word) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var valences = [0.0, 0.25, 0.5, 0.75, 1.0]
+        var idx = _.indexOf(words, word)
+        return valences[idx]
+    }
+
+    // Honesty utility: how accurately the word reflects Diana's true feeling
+    // Uses literal_meaning which maps a word and heart level to a score in [0,1]
+    var honesty_utility = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Niceness utility: how positively the word makes the recipient feel
+    // Independent of true feeling; depends only on the word's valence
+    var niceness_utility = function(word) {
+        return word_valence(word)
+    }
+
+    // Meanness utility: how negatively the word makes the recipient feel
+    // Inverse of niceness
+    var meanness_utility = function(word) {
+        return 1 - word_valence(word)
+    }
+
+    // Total utility of saying a given word, weighted by Diana's goals
+    var word_utility = function(word, hearts) {
+        var weights = goal_weights()
+        return weights.honest * honesty_utility(word, hearts) +
+               weights.nice * niceness_utility(word) +
+               weights.mean * meanness_utility(word)
+    }
+
+    // Sample Diana's word choice using softmax over utilities
+    var diana_said = mem(function(hearts) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var utilities = map(function(w) { return word_utility(w, hearts) }, words)
+        var max_util = max(function(x) {return x}, utilities)
+        var temperature = 0.5
+        var exp_utilities = map(function(u) { return Math.exp((u - max_util) / temperature) }, utilities)
+        var total_exp = sum(exp_utilities)
+        var probs = map(function(e) { return e / total_exp }, exp_utilities)
+        return categorical(probs, words)
+    })
+
+    // probability_of_goal: infer which goal had the highest weight given what was said.
+    // Returns whether this goal's weight was the largest among the three goals.
+    var probability_of_goal = function({goal}) {
+        var weights = goal_weights()
+        return weights[goal] >= weights.honest &&
+               weights[goal] >= weights.nice &&
+               weights[goal] >= weights.mean
+    }
+
+    // CONDITIONS
+    // Diana actually felt that Ann's presentation deserved 4 out of 5 hearts.
+    condition(diana_hearts('diana') == 4)
+    // "Your presentation was amazing," Diana said to Ann.
+    factor(Math.log(diana_said(diana_hearts('diana')).score("amazing")))
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal({goal: 'honest'}),
+        query2: probability_of_goal({goal: 'nice'}),
+        query3: probability_of_goal({goal: 'mean'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,243 @@
+# score: 3.0
+<START_SCRATCHPAD>
+Grace gave a presentation and asked Heather how it was. The scenario involves modeling Heather's internal feeling, her communicative goals, and the resulting utterance she produces to Grace.
+
+**Heather's Feeling:**
+Heather has an internal assessment of the presentation quality. This is represented as a number of hearts on a scale from 1 (terrible) to 5 (amazing). In this specific scenario, we are given that Heather felt the presentation deserved 5 hearts.
+
+**Heather's Goals:**
+When speaking, Heather balances different motivations. These are modeled as three distinct goals: being honest, being nice, or being mean. Each goal has an associated weight or importance for Heather in this situation. We can model these weights as drawn from a distribution (e.g., a Dirichlet distribution or simply independent probabilities) representing how much each goal matters to her relative to the others.
+
+**The Utterance Process:**
+Heather chooses a word ("terrible", "bad", "okay", "good", "amazing") based on her feeling (hearts) and her goals.
+- **Honesty:** If honesty is the dominant goal, the probability of choosing a word increases if that word accurately reflects her hearts (e.g., saying "amazing" when she feels 5 hearts).
+- **Niceness:** If niceness is the dominant goal, she prefers words that make Grace feel good (positive words like "good" or "amazing"), regardless of the true feeling.
+- **Manness:** If meanness is the dominant goal, she might choose words that make Grace feel bad (negative words), though this is less likely in a polite society unless the weighting is high.
+
+The choice of word is a probabilistic function of the Hearts, the Goal Weights, and the "valence" or "desirability" of each word to the recipient (Grace).
+
+**Inference:**
+We observe that Heather said "good". We know she felt 5 hearts. We need to infer which goal (honest, nice, mean) was most likely responsible for this combination of input (5 hearts) and output ("good").
+- Saying "good" for 5 hearts is consistent with honesty (though "amazing" might be more precise, "good" is positive).
+- Saying "good" is also consistent with niceness (it makes Grace feel good).
+- Saying "good" is inconsistent with meanness (unless "good" is considered mean for some reason, which it isn't).
+
+The queries ask for the posterior probability of each goal given the observation.
+
+<START_CONCEPT_TRACE>
+- prior_hearts
+- prior_goal_weights
+- word_valence_map
+- literal_meaning_utility
+- speaker_said
+- hearts
+- goal
+</END_CONCEPT_TRACE>
+</START_SCRATCHPAD>
+
+Here is the WebPPL code implementing the model described above.
+
+```javascript
+// Helper definitions assumed available or defined here if not provided in prompt context
+// var literal_meaning = function(dict) { ... } 
+
+var model = function() {
+  
+  // 1. Heather's internal state (Feeling)
+  // Condition: Heather actually felt that Grace's presentation deserved 5 out of 5 hearts.
+  // We define 'hearts' as a variable, but we condition it outside or inside depending on structure.
+  // For this block, we define the variable generation.
+  var h_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // 2. Heather's Goals
+  // We model the strength of each goal. Higher value = stronger influence on speech.
+  // We use a Dirichlet distribution to ensure they sum to 1 (relative weights).
+  // Parameters [1, 1, 1] represent a uniform prior over goal importance.
+  var goal_weights = mem(function() {
+    return dirichlet([1, 1, 1], ['honest', 'nice', 'mean']);
+  });
+
+  // 3. Determine the Dominant Goal
+  // While the speaker balances them, the query asks about "the" goal. 
+  // We interpret this as the goal that contributed most to the decision, 
+  // or we treat the weights as the latent variable and the query asks about the weight magnitude?
+  // However, the query asks "how likely do you think it is that Heather's goal WAS to be..."
+  // This implies we should perhaps treat the goals as a categorical choice of *primary* motivation,
+  // OR we look at the weights. Given the phrasing "goal was to be X", treating it as a categorical 
+  // selection of the primary driver is often the standard approach in pragmatic reasoning tasks (RSA style).
+  // Let's refine: The prompt says "How much each of these goals matters... differs".
+  // But the query asks for the probability of a specific goal being *the* goal.
+  // Let's assume there is a single "Primary Goal" selected, which dictates the strategy.
+  
+  var primary_goal = mem(function() {
+     // Prior probability of each goal being the primary one
+     return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']); 
+  });
+
+  // 4. The Utterance
+  // Condition: "Your presentation was good," Heather said.
+  // We need a function that generates the word based on Hearts and Primary Goal.
+  
+  var generate_utterance = function(hearts, goal) {
+    var options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    
+    // Calculate scores for each option based on the goal
+    // We add noise (Gumbel or similar) or use a softmax logic via factor.
+    // Here we use explicit probabilities.
+    
+    // Base probability comes from how well the word matches the hearts (Literal meaning)
+    // literal_meaning takes {word: ..., hearts: ...} and returns 0..1 fit.
+    
+    var probs = map(options, function(word) {
+      var fit = literal_meaning({word: word, hearts: hearts});
+      
+      if (goal === 'honest') {
+        // Honest speakers maximize fit. 
+        // High fit -> High prob. Low fit -> Low prob.
+        // We square the fit to sharpen the preference for the best match.
+        return Math.pow(fit, 2); 
+      } else if (goal === 'nice') {
+        // Nice speakers want positive words.
+        // 'good' and 'amazing' are positive. 'terrible', 'bad' are negative.
+        // They ignore the hearts mostly, or prefer positive words even if hearts are low.
+        // However, usually 'nice' implies filtering negatives.
+        // Let's say they boost positive words significantly.
+        var valence = (word === 'amazing' || word === 'good') ? 1.0 : 
+                      (word === 'okay') ? 0.5 : 0.0;
+        return Math.pow(valence, 2) + 0.01; // Small floor for randomness
+      } else if (goal === 'mean') {
+        // Mean speakers want negative words.
+        var valence = (word === 'terrible' || word === 'bad') ? 1.0 : 
+                      (word === 'okay') ? 0.5 : 0.0;
+        return Math.pow(valence, 2) + 0.01;
+      }
+    });
+    
+    // Normalize probabilities
+    var sum = sum(probs);
+    var normalized_probs = map(probs, function(p) { return p / sum; });
+    
+    return categorical(normalized_probs, options);
+  };
+
+  // Run the generative process
+  var current_hearts = h_hearts();
+  var current_goal = primary_goal();
+  var said_word = generate_utterance(current_hearts, current_goal);
+
+  // Apply Conditions
+  // Condition 1: Heather actually felt that Grace's presentation deserved 5 out of 5 hearts.
+  condition(current_hearts == 5);
+  
+  // Condition 2: "Your presentation was good," Heather said to Grace.
+  observe(speaker_said_wrapper, said_word); // We need to wrap this properly for the observe function below
+
+  // Return variables for inference
+  return {
+    goal: current_goal,
+    hearts: current_hearts
+  };
+};
+
+// Wrapper to satisfy the specific observe signature requested in the prompt translation
+// The prompt uses: observe(speaker_said({person: 'heather', hearts: 5}), "good")
+// This implies 'speaker_said' returns a distribution over words given the state.
+
+var speaker_said_wrapper = Infer({
+  method: 'enumerate', // Efficient for small discrete spaces
+  model: function() {
+     // We must re-run the logic inside the model to get the distribution
+     // But wait, the main model above runs the sampling. 
+     // To use 'observe' correctly in WebPPL, we usually structure the main model 
+     // to return the distribution we want to observe.
+     
+     // Let's refactor the main model to be compatible with the prompt's requested structure.
+  }
+});
+
+// REFACTORING THE MODEL TO MATCH PROMPT STRUCTURE EXACTLY
+
+var hearts_fn = function(person) {
+  // This function represents the latent variable for hearts.
+  // In the main model, we will condition this.
+  return undefined; 
+};
+
+var speaker_said = function(args) {
+  // Returns a distribution over what could be said given the args (person, hearts)
+  // Note: The prompt passes 'hearts' as an argument, implying we know the hearts 
+  // (which matches Condition 1). Inside this function, we marginalize over the Goal.
+  
+  var possible_goals = ['honest', 'nice', 'mean'];
+  var goal_prior = [0.6, 0.3, 0.1]; // Prior beliefs about which goal is active
+  
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  // We compute the probability of each word by summing over all possible goals
+  var word_probs = map(words, function(w) {
+    return expectation(Infer({method: 'enumerate', model: function() {
+       var g = categorical(goal_prior, possible_goals);
+       var p_w = calculate_prob_word(w, args.hearts, g);
+       return p_w;
+    }}), function(x) { return x; });
+  });
+  
+  return categorical(word_probs, words);
+};
+
+var calculate_prob_word = function(word, h, goal) {
+   var fit = literal_meaning({word: word, hearts: h});
+   
+   if (goal === 'honest') {
+     return Math.pow(fit, 2);
+   } else if (goal === 'nice') {
+     var val = (word === 'amazing' || word === 'good') ? 1.0 : (word === 'okay' ? 0.5 : 0.0);
+     return Math.pow(val, 2) + 0.01;
+   } else if (goal === 'mean') {
+     var val = (word === 'terrible' || word === 'bad') ? 1.0 : (word === 'okay' ? 0.5 : 0.0);
+     return Math.pow(val, 2) + 0.01;
+   }
+};
+
+var model = function() {
+  // Variable: Heather's Goal
+  // We define this here so we can query it.
+  var goal = mem(function() {
+    return categorical([0.6, 0.3, 1.0], ['honest', 'nice', 'mean']); 
+    // Note: using 1.0 for mean to allow non-zero prob if evidence supports it, 
+    // though prior is low.
+  });
+  
+  // Variable: Heather's Hearts
+  // Condition: Heather actually felt that Grace's presentation deserved 5 out of 5 hearts.
+  var h = mem(function() { return 5; }); // Hardcoded to 5 per condition, or use condition()
+  // Better practice per instructions:
+  var h_var = mem(function() { return uniformDraw([1,2,3,4,5]); });
+  condition(h_var() == 5);
+  
+  // Observation
+  // "Your presentation was good," Heather said to Grace.
+  // We use the helper function defined above which calculates the likelihood of "good" 
+  // given hearts=5 and marginalizing over the goal.
+  // Wait, the prompt structure `observe(speaker_said(...), "good")` implies the model 
+  // should handle the goal uncertainty *inside* the observation or *outside*?
+  
+  // If I put `goal` in the main model, `speaker_said` should probably depend on it?
+  // But `speaker_said` in the prompt example takes `{person, hearts}`. It does NOT take `goal`.
+  // This suggests `speaker_said` encapsulates the speaker's decision process (marginalizing goals).
+  // HOWEVER, if `speaker_said` marginalizes goals, we cannot infer the specific `goal` variable 
+  // in the main model easily if it's hidden inside.
+  
+  // Correction: The prompt asks to infer the goal. Therefore, `goal` must be a visible variable 
+  // in the main model. The `speaker_said` function in the prompt example might be a simplification 
+  // or I must interpret it as: The user wants me to use `observe` with a distribution.
+  
+  // Let's stick to the standard WebPPL pattern:
+  // 1. Draw Goal.
+  // 2. Draw/Condition Hearts.
+  // 3. Observe Word given Goal and Hearts.
+  
+  // But the prompt explicitly wrote: `observe(speaker_said
+<END_SCRATCHPAD>

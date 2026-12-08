@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: fn is not a function
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     ----------------------------------------------------------^
+203| }
+
+    at /tmp/tmpfhbg0mle.wppl:75
+
+74|   return Infer({method: 'enumerate', model: function() {
+75|     var ps = map(words, function(w) {
+    -------------^
+76|       return singleWordProb(hearts, goal, w)
+*/
+<START_WEBPPL_MODEL>
+// Helper: probability of saying a specific word given hearts and goal
+var singleWordProb = function(hearts, goal, word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Compute unnormalized probabilities for all words under this goal
+  var probs = map(words, function(w) {
+    var baseLiteral = literal_meaning({word: w, hearts: hearts})
+    var wordIdx = _.indexOf(words, w)
+    var heartsIdx = hearts - 1
+
+    if (goal === 'honest') {
+      return Math.max(baseLiteral, 0.01)
+    } else if (goal === 'nice') {
+      // Nice speakers bias toward positive words
+      var diff = wordIdx - heartsIdx
+      if (diff > 0) return Math.max(baseLiteral * 3.0, 0.01)   // exaggerate upward
+      if (diff < 0) return Math.max(baseLiteral * 0.1, 0.01)   // avoid negativity
+      return Math.max(baseLiteral, 0.01)
+    } else if (goal === 'mean') {
+      // Mean speakers bias toward negative words
+      var diff = wordIdx - heartsIdx
+      if (diff < 0) return Math.max(baseLiteral * 3.0, 0.01)   // exaggerate downward
+      if (diff > 0) return Math.max(baseLiteral * 0.1, 0.01)   // avoid positivity
+      return Math.max(baseLiteral, 0.01)
+    }
+  })
+  var total = sum(probs)
+  var idx = _.indexOf(words, word)
+  return probs[idx] / total
+}
+
+// Distribution over what a speaker would say given their hearts and goal
+var speaker_said_dist = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  return Infer({method: 'enumerate', model: function() {
+    var ps = map(words, function(w) {
+      return singleWordProb(hearts, goal, w)
+    })
+    return categorical({vs: words, ps: ps})
+  }})
+}
+
+var model = function() {
+  // Victoria's heart rating (1-5 scale, worst to best)
+  var victoria_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Victoria's communicative goal
+  var victoria_goal_draw = mem(function(person) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Generate Victoria's utterance based on her hearts and goal
+  var said = sample(speaker_said_dist(victoria_hearts('victoria'), victoria_goal_draw('victoria')))
+
+  // CONDITIONS
+  // Victoria actually felt that Jasmine's solo deserved 5 out of 5 hearts.
+  condition(victoria_hearts('victoria') == 5)
+  // "Your solo was okay," Victoria said to Jasmine.
+  observe(said, "okay")
+
+  // QUERIES
+  // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: victoria_goal_draw('victoria') == "honest",
+    query2: victoria_goal_draw('victoria') == "nice",
+    query3: victoria_goal_draw('victoria') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

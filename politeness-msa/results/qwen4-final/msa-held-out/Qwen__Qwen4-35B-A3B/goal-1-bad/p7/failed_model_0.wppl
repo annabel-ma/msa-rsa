@@ -1,0 +1,101 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 102: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4105,
+  lineNumber: 102,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// Words Greg could use to describe the cake
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Heart level that each word best represents (1-5 scale)
+var word_heart_level = function(word) {
+  var levels = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  return levels[word]
+}
+
+// How likely Greg is to say a given word, depending on his true feeling and communicative goal.
+// An honest speaker picks the word closest to his true hearts.
+// A nice speaker shifts upward (spares Colin's feelings).
+// A mean speaker shifts downward (harsher than warranted).
+var greg_word_distribution = function(hearts, goal) {
+  // Each word has a "perceived hearts" value; the goal determines how hearts are shifted.
+  var perceived_hearts = goal === 'nice' ? Math.min(hearts + 2, 5) :
+                         goal === 'mean' ? Math.max(hearts - 2, 1) :
+                                           hearts
+  // Convert perceived hearts into word probabilities using literal_meaning.
+  // literal_meaning({word: w, hearts: h}) returns how well word w describes h hearts.
+  var raw_probs = map(function(w) {
+    return literal_meaning({word: w, hearts: perceived_hearts})
+  }, words)
+  // Add smoothing so no word has exactly zero probability (noise in communication).
+  var smoothed = map(function(p) { return p * 0.9 + 0.02 }, raw_probs)
+  // Normalize to sum to 1.
+  var total = sum(smoothed)
+  var normalized = map(function(p) { return p / total }, smoothed)
+  return categorical({vs: words, ps: normalized})
+}
+
+var model = function() {
+  // Greg's actual feeling about the cake: 1 to 5 hearts (1 = worst, 5 = best).
+  // Prior centered around 3 (okay), since we don't know anything about the cake yet.
+  var greg_hearts = mem(uniformDraw([1, 2, 3, 4, 5]))
+
+  // Greg's communicative goal: honest, nice, or mean.
+  // Prior over goals; slightly more people tend to be nice than mean.
+  var greg_goal = mem(categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]}))
+
+  // CONDITIONS
+  // Greg actually felt that Colin's cake deserved 1 out of 5 hearts.
+  condition(greg_hearts == 1)
+
+  // "Your cake was bad," Greg said to Colin.
+  observe(greg_word_distribution(greg_hearts, greg_goal), 'bad')
+
+  // QUERIES
+  // Query 1: Based on what Greg said, how likely do you think it is that Greg's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Greg said, how likely do you think it is that Greg's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Greg said, how likely do you think it is that Greg's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: greg_goal == 'honest',
+    query2: greg_goal == 'nice',
+    query3: greg_goal == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+
+**Key modeling decisions:**
+
+1. **`greg_hearts`**: Uniform prior over 1–5 hearts, conditioned to 1 per the evidence.
+
+2. **`greg_goal`**: Categorical prior favoring honesty (0.5), then niceness (0.35), then meanness (0.15) — reflecting that most people default to honesty but many try to be kind.
+
+3. **`greg_word_distribution`**: Uses `literal_meaning` to convert a "perceived hearts" level into word probabilities. The goal shifts perceived hearts:
+   - **Honest**: says what he truly feels (no shift)
+   - **Nice**: shifts up by 2 hearts (so 1 heart → perceived as ~3, making "okay" or "good" likely)
+   - **Mean**: shifts down by 2 hearts (but already at minimum 1)
+
+   With 1 heart and an honest goal, "bad" (2 hearts) is plausible due to noise/smoothing. With a nice goal, "bad" is less likely because the shift makes "okay"/"good" more probable. This means observing "bad" should increase the probability of the honest goal relative to nice.
+<END_WEBPPL_MODEL>

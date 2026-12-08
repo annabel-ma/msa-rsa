@@ -1,0 +1,84 @@
+/* ERROR:
+ReferenceError: hearts_felt is not defined
+    at header.wppl:101
+
+100|     } else {
+101|       var val = apply(f, arguments);
+     ----------------^
+102|       globalStore[stringedArgs] = val;
+
+    at /tmp/tmp_f2c99mo.wppl:94
+
+93|   // "Your monologue was amazing," Kara said to Molly.
+94|   observe(said({speaker: 'kara', listener: 'molly', about: 'monologue'}), 'amazing')
+    ----------^
+95|
+*/
+<START_WEBPPL_MODEL>
+// Prior over how many hearts someone feels about something (1=terrible to 5=amazing)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether a person has a dispositional tendency toward niceness
+var wanted_to_be_nice = cache(function(person) {
+  return flip(0.5)
+})
+
+// How well each utterance maps to a given hearts level, using literal_meaning
+var utteranceToHearts = {
+  terrible: 1,
+  bad: 2,
+  okay: 3,
+  good: 4,
+  amazing: 5
+}
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How likely Kara is to say each utterance given her true feeling and niceness disposition.
+// If she wants to be nice, she inflates her praise: even low hearts can produce positive words.
+// If she doesn't want to be nice, her words track her true feeling more closely.
+var said = cache(function({speaker, listener, about}) {
+  var hearts = hearts_felt({person: speaker, about: about})
+  var nice = wanted_to_be_nice(speaker)
+  return Infer({method: 'enumerate', model: function() {
+    var utt = uniformDraw(utterances)
+    var target_hearts = utteranceToHearts[utt]
+    var lm = literal_meaning({word: utt, hearts: hearts})
+    if (nice) {
+      // Nice speakers are biased toward positive utterances regardless of true feeling
+      factor(Math.log(0.1 + 0.9 * lm))
+    } else {
+      // Honest speakers' utterances track their true feeling closely
+      factor(Math.log(0.01 + 0.99 * lm))
+    }
+    return utt
+  }})
+})
+
+var model = function() {
+  // Kara's true feeling about the monologue (1-5 hearts)
+  var hearts_felt = mem(function({person, about}) {
+    return heartsPrior()
+  })
+
+  // CONDITIONS
+  // Kara wanted to be nice.
+  condition(wanted_to_be_nice('kara'))
+
+  // "Your monologue was amazing," Kara said to Molly.
+  observe(said({speaker: 'kara', listener: 'molly', about: 'monologue'}), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's monologue?
+  return {
+    query1: hearts_felt({person: 'kara', about: 'monologue'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

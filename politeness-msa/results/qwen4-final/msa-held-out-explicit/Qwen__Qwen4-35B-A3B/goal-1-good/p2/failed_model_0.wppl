@@ -1,0 +1,108 @@
+/* ERROR:
+ReferenceError: categoricalFromUnnormalizedLogProbabilities is not defined
+    at header.wppl:101
+
+100|     } else {
+101|       var val = apply(f, arguments);
+     ----------------^
+102|       globalStore[stringedArgs] = val;
+
+    at /tmp/tmpw3tqt7yz.wppl:114
+
+113|     // "Your monologue was good," Frank said to Albert.
+114|     observe(frank_says("good"), "good")
+     ------------^
+115|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Frank's actual feeling about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over the five possible heart ratings.
+    var frank_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The set of words Frank could use to describe the monologue.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Each communicative goal has an intensity drawn independently from [0, 1].
+    // These vary from person to person and situation to situation.
+    var honesty_goal = mem(function() {
+        return beta(1, 1)  // Uniform on [0, 1]
+    })
+
+    var niceness_goal = mem(function() {
+        return beta(1, 1)  // Uniform on [0, 1]
+    })
+
+    var meanness_goal = mem(function() {
+        return beta(1, 1)  // Uniform on [0, 1]
+    })
+
+    // How much each word would make Albert feel good (hearts it implies for Albert's work).
+    // Being nice means choosing words that imply high quality; being mean means low quality.
+    var word_goodness = function(word) {
+        var goodness_map = {
+            'terrible': 1/5,
+            'bad':      2/5,
+            'okay':     3/5,
+            'good':     4/5,
+            'amazing':  5/5
+        }
+        return goodness_map[word]
+    }
+
+    // Given Frank's hearts and his three goal intensities, Frank pragmatically chooses
+    // an utterance. Each candidate word has a utility that is a weighted combination of:
+    //   - Honesty: how well the word matches what Frank actually felt (via literal_meaning)
+    //   - Niceness: how much the word would make Albert feel good
+    //   - Meanness: how much the word would make Albert feel bad (inverted goodness)
+    // A softmax with temperature parameter allows for noise in word choice.
+    var frank_says = cache(function(word) {
+        var hearts = frank_hearts()
+        var h = honesty_goal()
+        var n = niceness_goal()
+        var m = meanness_goal()
+
+        // Compute utility for each candidate word
+        var utilities = map(function(u) {
+            var honesty_component = h * literal_meaning({word: u, hearts: hearts})
+            var niceness_component = n * word_goodness(u)
+            var meanness_component = m * (1 - word_goodness(u))
+            return honesty_component + niceness_component + meanness_component
+        }, utterances)
+
+        // Softmax selection with temperature to allow for imprecision
+        var temperature = 0.3
+        var scaled_utilities = map(function(util) {
+            return util / temperature
+        }, utilities)
+
+        return categoricalFromUnnormalizedLogProbabilities(scaled_utilities, utterances)
+    })
+
+    // CONDITIONS
+    // Frank actually felt that Albert's monologue deserved 1 out of 5 hearts.
+    condition(frank_hearts() === 1)
+
+    // "Your monologue was good," Frank said to Albert.
+    observe(frank_says("good"), "good")
+
+    // QUERIES
+    // Query 1: Based on what Frank said, how likely do you think it is that Frank's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Frank said, how likely do you think it is that Frank's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Frank said, how likely do you think it is that Frank's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honesty_goal(),
+        query2: niceness_goal(),
+        query3: meanness_goal()
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

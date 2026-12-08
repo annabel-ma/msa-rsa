@@ -1,0 +1,103 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpz0hh53jz.wppl:110
+
+109|     // "Your presentation was amazing," Bob said to John.
+110|     observe(bobs_speech({hearts: bobs_hearts('john'), goal: bobs_goal('john')}), "amazing")
+     ----^
+111|
+*/
+<START_WEBPPL_MODEL>
+// Model: Bob's communicative goal inference given his true hearts and utterance
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Bob's true evaluation of John's presentation on a 1-5 heart scale (1=worst, 5=best).
+    var bobs_hearts = mem(function(about) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior over Bob's communicative goals: honest, nice, or mean.
+    var bobs_goal_prior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    }
+
+    // Bob's communicative goal is drawn from the prior.
+    var bobs_goal = mem(function(about) {
+      return bobs_goal_prior()
+    })
+
+    // The set of words Bob could use to describe the presentation.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Bob's true hearts and his goal, what word does he say?
+    // If honest: uses literal_meaning to pick the best-matching word with some noise.
+    // If nice: biases toward positive words regardless of true feelings.
+    // If mean: biases toward negative words regardless of true feelings.
+    var bobs_speech = function({hearts, goal}) {
+      if (goal === 'honest') {
+        // Honest speaker: probability of each word proportional to how well it matches their true feeling.
+        var probs = map(function(word) {
+          return Math.pow(literal_meaning({word: word, hearts: hearts}), 3) + 0.01
+        }, words)
+        var total = sum(probs)
+        var norm_probs = map(function(p) { return p / total }, probs)
+        return categorical({vs: words, ps: norm_probs})
+      } else if (goal === 'nice') {
+        // Nice speaker: heavily biased toward positive words ("good", "amazing"),
+        // but may still occasionally acknowledge reality.
+        var probs = mapIndexed(function(i, word) {
+          // i=0: terrible, i=1: bad, i=2: okay, i=3: good, i=4: amazing
+          var positivity_bias = [0.02, 0.05, 0.15, 0.38, 0.40][i]
+          // Small contribution from literal meaning
+          var literal_component = literal_meaning({word: word, hearts: hearts}) * 0.1
+          return positivity_bias + literal_component
+        }, words)
+        var total = sum(probs)
+        var norm_probs = map(function(p) { return p / total }, probs)
+        return categorical({vs: words, ps: norm_probs})
+      } else {
+        // Mean speaker: heavily biased toward negative words ("terrible", "bad"),
+        // possibly using sarcasm or exaggeration.
+        var probs = mapIndexed(function(i, word) {
+          // i=0: terrible, i=1: bad, i=2: okay, i=3: good, i=4: amazing
+          var negativity_bias = [0.40, 0.38, 0.15, 0.05, 0.02][i]
+          // Small contribution from literal meaning
+          var literal_component = literal_meaning({word: word, hearts: hearts}) * 0.1
+          return negativity_bias + literal_component
+        }, words)
+        var total = sum(probs)
+        var norm_probs = map(function(p) { return p / total }, probs)
+        return categorical({vs: words, ps: norm_probs})
+      }
+    }
+
+    // CONDITIONS
+    // Bob actually felt that John's presentation deserved 1 out of 5 hearts.
+    condition(bobs_hearts('john') == 1)
+    // "Your presentation was amazing," Bob said to John.
+    observe(bobs_speech({hearts: bobs_hearts('john'), goal: bobs_goal('john')}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Bob said, how likely do you think it is that Bob's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Bob said, how likely do you think it is that Bob's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Bob said, how likely do you think it is that Bob's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: bobs_goal('john') == 'honest',
+        query2: bobs_goal('john') == 'nice',
+        query3: bobs_goal('john') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

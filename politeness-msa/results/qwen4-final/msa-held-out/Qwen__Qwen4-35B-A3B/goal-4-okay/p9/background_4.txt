@@ -1,0 +1,136 @@
+# score: 9.0
+<START_SCRATCHPAD>
+In this scenario, Ed baked cookies and asked Peter for feedback. We need to model how Peter's true feelings interact with his communicative goal to produce an utterance.
+
+Peter has a true internal evaluation of the cookie, represented as a number of hearts from 1 (terrible) to 5 (amazing). This is the ground truth of his experience.
+
+Peter also has a communicative goal that influences how he translates his true feeling into words. The goals are 'honest' (reporting accurately), 'nice' (being kind or sparing the baker's feelings), and 'mean' (being intentionally harsh or critical). Each goal has a prior probability of being chosen by Peter.
+
+Given his true feeling (hearts) and his goal, Peter chooses a word ('terrible', 'bad', 'okay', 'good', 'amazing') to describe the cookie. An honest speaker maps hearts directly to the corresponding label based on standard intensity mappings (e.g., 1->terrible, 2->bad, 3->okay, 4->good, 5->amazing). A nice speaker might soften their language, reporting a more positive sentiment than they truly feel (shifting towards 'good' or 'amazing'). A mean speaker might harshen their language, reporting a more negative sentiment than they truly feel (shifting towards 'terrible' or 'bad').
+
+Ed observes Peter's utterance. We want to infer Peter's goal given the observed utterance ("okay") and the known fact about his true feeling (4 hearts). If Peter truly felt it was a 4 (which usually corresponds to "good"), saying "okay" suggests he either misunderstood the scale (unlikely if modeled as honest), or his goal influenced him. Since "okay" is lower than "good", it could suggest a 'mean' goal (downgrading) or perhaps just noise, but definitely makes 'nice' (upgrading) less likely.
+
+<START_CONCEPT_TRACE>
+- peter_hearts
+- peter_goal
+- literal_meaning_mapping
+- speaker_said
+  - depends on: peter_hearts, peter_goal, literal_meaning_mapping
+</END_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+Based on the scenario and the natural language description, here is the WebPPL code.
+
+```javascript
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+// Helper to determine the "standard" word for a given heart level
+var standard_word_for_hearts = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    return words[hearts - 1]
+}
+
+// Determine what Peter would say given his hearts and goal
+var speaker_said = function(hearts, goal) {
+    var standard = standard_word_for_hearts(hearts)
+    var options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    
+    return Infer({method: 'enumerate'}, function() {
+        var said_word = uniformDraw(options)
+        
+        // Calculate semantic distance from standard (0 = same, 1 = adjacent, etc.)
+        // Using literal_meaning helper provided in prompt context implicitly via logic
+        // Here we use simple index difference for clarity
+        var std_idx = findIndex(function(w) { return w == standard }, options)
+        var said_idx = findIndex(function(w) { return w == said_word }, options)
+        var diff = said_idx - std_idx
+        
+        if (goal == 'honest') {
+            // Honest speakers say exactly what they feel (mostly)
+            factor(diff == 0 ? 5.0 : -2.0)
+        } else if (goal == 'nice') {
+            // Nice speakers upgrade (positive shift)
+            // They prefer saying something better than they feel
+            factor(diff >= 0 ? 2.0 : -1.0)
+            // But still somewhat grounded in reality
+            factor(Math.abs(diff) <= 1 ? 1.0 : -1.0)
+        } else if (goal == 'mean') {
+            // Mean speakers downgrade (negative shift)
+            // They prefer saying something worse than they feel
+            factor(diff <= 0 ? 2.0 : -1.0)
+            factor(Math.abs(diff) <= 1 ? 1.0 : -1.0)
+        }
+        return said_word
+    })
+}
+
+var model = function() {
+    // 1. Model Peter's Goal
+    // Priors over goals: assume generally people try to be honest or nice, rarely mean
+    var goal = mem(function(g) {
+        return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+    })
+    
+    // 2. Model Peter's Hearts
+    // Conditioned on the evidence: "Peter actually felt that Ed's cookie deserved 4 out of 5 hearts."
+    var hearts = mem(function(h) {
+        return 4 // Deterministic based on condition
+    })
+    
+    // 3. Generate Utterance
+    // "Your cookie was okay," Peter said to Ed.
+    observe(speaker_said(hearts('h'), goal('g')), "okay")
+    
+    return {
+        goal: goal('g')
+    }
+}
+
+var posterior = Infer({method: 'enumerate', model: model})
+
+// QUERIES
+// Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest?
+var prob_honest = posterior.filter(function(x) { return x.goal == 'honest' }).probability()
+print("Probability of Honest:", prob_honest)
+
+// Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice?
+var prob_nice = posterior.filter(function(x) { return x.goal == 'nice' }).probability()
+print("Probability of Nice:", prob_nice)
+
+// Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean?
+var prob_mean = posterior.filter(function(x) { return x.goal == 'mean' }).probability()
+print("Probability of Mean:", prob_mean)
+```
+<END_SCRATCHPAD>

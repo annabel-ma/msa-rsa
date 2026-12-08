@@ -1,0 +1,93 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 99: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3715,
+  lineNumber: 99,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: prior distribution over Kelly's actual feeling (1-5 hearts)
+var kelly_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Helper: prior distribution over Kelly's communicative goal
+var goalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+}
+
+// Helper: probability distribution over utterances given Kelly's true feeling and goal.
+// An honest speaker uses literal_meaning directly.
+// A nice speaker shifts toward more positive words by inflating the perceived hearts.
+// A mean speaker shifts toward more negative words by deflating the perceived hearts.
+var utteranceDist = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var adjusted_hearts = goal === 'nice' ? Math.min(hearts + 2, 5) :
+                        goal === 'mean' ? Math.max(hearts - 2, 1) :
+                        hearts
+  var probs = map(function(w) { return literal_meaning({word: w, hearts: adjusted_hearts}) }, words)
+  // Normalize so probabilities sum to 1
+  var total = sum(probs)
+  return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Kelly's actual feeling about the solo on a scale from 1 heart (worst) to 5 hearts (best).
+  var kelly_hearts = mem(kelly_hearts_prior)
+
+  // Kelly's communicative goal when speaking to Justine.
+  var goal = mem(goalPrior)
+
+  // Kelly's utterance depends on her true feeling and her goal.
+  var kelly_said = Infer({method: 'enumerate', model: function() {
+    return utteranceDist(kelly_hearts, goal)
+  }})
+
+  // CONDITIONS
+  // Kelly actually felt that Justine's solo deserved 1 out of 5 hearts.
+  condition(kelly_hearts == 1)
+
+  // "Your solo was terrible," Kelly said to Justine.
+  observe(kelly_said, "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal === 'honest',
+    query2: goal === 'nice',
+    query3: goal === 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key modeling decisions:**
+
+1. **`kelly_hearts`**: Drawn uniformly from 1–5 as a prior, then conditioned to 1 per the evidence.
+
+2. **`goalPrior`**: Honest is most common (0.6), with nice (0.25) and mean (0.15) less frequent — reflecting typical social behavior.
+
+3. **`utteranceDist`**: Uses `literal_meaning` for the honest case. For a *nice* speaker, the perceived hearts are inflated (+2, capped at 5), shifting word probabilities toward positive terms. For a *mean* speaker, hearts are deflated (−2, floored at 1), shifting toward negative terms. This captures the idea that nice/mean speakers distort their communication relative to their true feelings.
+
+4. **Reasoning**: Since Kelly truly felt 1 heart (worst) and said "terrible" (also worst), honesty is strongly supported — the word perfectly matches the feeling. Being nice would have led Kelly to inflate her rating and say something more positive. Being mean doesn't change anything when you already feel it's the worst, but it's less parsimonious than honesty.
+<END_WEBPPL_MODEL>

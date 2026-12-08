@@ -1,0 +1,98 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Nathan designed a mobile app and asked Patrick, who had just looked at the app, how it was. The model starts with Patrick's actual feeling about the app, represented as a number of hearts from 1 (worst) to 5 (best). In this scenario, Patrick actually felt that the app deserved 5 hearts.
+
+Patrick then chooses what to say to Nathan. The possible utterances are "terrible", "bad", "okay", "good", and "amazing". Each utterance corresponds to a different way of describing the app. The meaning of each word depends on how well it matches Patrick's actual feeling: for example, "amazing" is a very good description of a 5-heart experience, while "okay" is only a moderate description of it, and "terrible" or "bad" are poor descriptions of it. This match between word and feeling is captured by the provided literal_meaning function, which takes a word and a number of hearts and returns a value between 0 and 1 indicating how well the word describes that feeling.
+
+Before speaking, Patrick has goals that influence his choice of words. His goals include being honest (wanting to accurately convey how he truly felt), being nice (wanting to make Nathan feel good about his work), and being mean (wanting to make Nathan feel bad). These goals vary in strength; they are drawn independently for each goal dimension, perhaps as continuous values or as categorical weights. The relative importance of each goal shapes which utterance Patrick selects.
+
+Patrick's utterance is chosen pragmatically: given his actual feeling (hearts) and his goal strengths, he picks the word that best satisfies his combination of goals. Being honest pushes him toward words whose literal meaning closely matches his true feeling. Being nice pushes him toward positive-sounding words regardless of his true feeling. Being mean pushes him toward negative-sounding words. The speaker model should compute, for each candidate utterance, an expected utility based on how well it serves each goal, and then choose among utterances in proportion to their utilities (with some softmax temperature or similar stochastic choice).
+
+A listener (or observer) hearing Patrick's utterance would reason backward: given that Patrick said "okay," what were his likely goals? If Patrick truly felt 5 hearts but said "okay," this is inconsistent with high honesty (since "okay" poorly describes a 5-heart experience) but consistent with either being nice (downplaying praise to be modest) or being mean (giving a lukewarm assessment). The listener infers the posterior distribution over goals by reasoning about which goal profiles would have led Patrick to produce the observed utterance given his known feeling.
+
+The key causal chain is: Patrick's true feeling (hearts) → influences the literal meaning of each possible word → combined with Patrick's goal strengths → determines which word Patrick says → allows a listener to infer the goals.
+
+- patrick_hearts
+- patrick_goal_strengths
+  - depends on: nothing (drawn independently)
+- utterance_utility
+  - depends on: patrick_hearts, patrick_goal_strengths, literal_meaning
+- what_patrick_said
+  - depends on: utterance_utility, patrick_hearts, patrick_goal_strengths
+- patrick_goal
+  - depends on: patrick_goal_strengths
+</START_CONCEPT_TRACE>
+
+Wait, let me reconsider the concept trace. The queries ask about `patrick_goal()` returning 'honest', 'nice', or 'mean'. So patrick_goal must return one of these three categories. But the background says "How much each of these goals matters differs from person to person and from situation to situation." This suggests multiple goals can matter simultaneously. However, the query structure asks about each goal independently — "how likely do you think it is that Patrick's goal was to be honest?" etc. This could mean we draw a primary goal category, or we draw separate goal strengths and the query asks about whether each goal was dominant or significant.
+
+Looking at the query format more carefully: `patrick_goal() == 'honest'` — this returns a boolean, suggesting patrick_goal() returns a single categorical value. But the background says goals differ in how much they matter, implying multiple goals. 
+
+Perhaps the model draws a primary/dominant goal for Patrick, and the utterance is influenced by this primary goal plus noise. Or perhaps we model all three goal strengths and the "goal" is whichever is highest. Let me re-read...
+
+"How much each of these goals matters differs from person to person and from situation to situation, so what someone says depends both on how they actually felt and on which goals mattered to them."
+
+I think the most natural reading is that Patrick has goal strengths for each of the three goals (honest, nice, mean), and these determine his utterance. The queries then ask about the posterior probability of each goal being present/strong. But the query syntax `patrick_goal() == 'honest'` suggests a single categorical variable.
+
+Let me reconcile: perhaps patrick_goal() returns a categorical with values 'honest', 'nice', 'mean' representing the dominant goal. The goal strengths are drawn first, the dominant one is the argmax, and the utterance is chosen based on the full set of goal strengths. Then the query asks for the marginal probability of each dominant goal.
+
+Actually, I think a cleaner approach: draw three independent goal weights (e.g., Beta distributions or uniform [0,1] for each), then the "goal" is the one with the highest weight. The utterance is chosen via a pragmatic model that considers all three weights. The queries ask for P(dominant goal = X | observation).
+
+Let me revise my concept trace accordingly.
+
+<START_CONCEPT_TRACE>
+- patrick_hearts
+  - Patrick's actual feeling about the app, from 1 to 5 hearts
+
+- goal_weights
+  - Patrick's goal strengths for honest, nice, and mean, drawn independently (e.g., each from Uniform(0,1))
+
+- patrick_goal
+  - depends on: goal_weights
+  - The dominant goal, i.e., the one with the highest weight among honest, nice, mean
+
+- utterance_utility
+  - depends on: patrick_hearts, goal_weights, literal_meaning
+  - For each candidate utterance, computes a utility score combining how well the word matches the true feeling (honesty), how positive/negative the word sounds (niceness/meanness), weighted by the respective goal strengths
+
+- what_patrick_said
+  - depends on: utterance_utility, patrick_hearts, goal_weights
+  - Patrick's actual utterance, chosen stochastically in proportion to the utility of each candidate word
+</START_CONCEPT_TRACE>
+
+Hmm, but I need to think about this more carefully. The `literal_meaning` function maps a word and hearts to a 0-1 score. How does this feed into the three goals?
+
+For honesty: the utility of saying word w when feeling h hearts is proportional to literal_meaning({word: w, hearts: h}). High when the word accurately reflects the feeling.
+
+For niceness: the utility should be higher for positive words. We need some mapping of words to positivity. Perhaps "amazing" is most nice, "good" is nice, "okay" is neutral, "bad" is not nice, "terrible" is least nice. Or we could use literal_meaning with a hypothetical 5-heart rating as a proxy for positivity.
+
+For meanness: inverse of niceness.
+
+Actually, maybe simpler: for each goal, define a utility component:
+- Honest utility of word w = literal_meaning({word: w, hearts: h})
+- Nice utility of word w = literal_meaning({word: w, hearts: 5}) (positive words score high)
+- Mean utility of word w = 1 - literal_meaning({word: w, hearts: 5}) (negative words score high)
+
+Then total utility = honest_weight * honest_utility + nice_weight * nice_utility + mean_weight * mean_utility.
+
+This seems reasonable. Let me finalize.
+
+<START_CONCEPT_TRACE>
+- patrick_hearts
+  - Patrick's actual feeling about the app, from 1 to 5 hearts
+
+- goal_weights
+  - Patrick's goal strengths for honest, nice, and mean, drawn independently from Uniform(0,1)
+
+- patrick_goal
+  - depends on: goal_weights
+  - The dominant goal: whichever of honest, nice, mean has the highest weight
+
+- utterance_utility
+  - depends on: patrick_hearts, goal_weights, literal_meaning
+  - For each candidate utterance word, computes a combined utility as a weighted sum: honest_weight times the literal match to the true feeling, plus nice_weight times the positivity of the word, plus mean_weight times the negativity of the word
+
+- what_patrick_said
+  - depends on: utterance_utility, patrick_hearts, goal_weights
+  - Patrick's utterance chosen from {terrible, bad, okay, good, amazing} with probability proportional to exp(temperature times utility) for each word
+</START_CONCEPT_TRACE>
+<END_SCRATCHPAD>

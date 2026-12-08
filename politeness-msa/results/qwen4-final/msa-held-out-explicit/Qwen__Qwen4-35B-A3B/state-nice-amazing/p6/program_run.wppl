@@ -1,0 +1,124 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model of Steven's communication to Zack about the movie
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Steven could use, ordered from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Steven's actual feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: each heart level is equally likely before seeing the movie.
+    var actual_feeling = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goals: how much each goal matters to this person in this situation.
+    // Each goal strength is drawn independently and varies from person to person and situation to situation.
+    // We model each as a continuous value between 0 (goal irrelevant) and 1 (goal dominant).
+    var honesty_strength = mem(function(person) {
+        return beta(2, 2)  // centered around 0.5
+    })
+
+    var niceness_strength = mem(function(person) {
+        return beta(2, 2)  // centered around 0.5
+    })
+
+    var meanness_strength = mem(function(person) {
+        return beta(2, 2)  // centered around 0.5
+    })
+
+    // Whether this person wanted to be nice (niceness is a strong enough goal).
+    var wanted_to_be_nice = function(person) {
+        return niceness_strength({person: person}) > 0.5
+    }
+
+    // Steven chooses a word to say. The utility of each word combines:
+    // - Honesty: how well the word matches his actual feeling (literal meaning closeness)
+    // - Niceness: how positive the word is (higher literal meaning = makes Zack feel better)
+    // - Meanness: how negative the word is (lower literal meaning = makes Zack feel worse)
+    // The speaker picks stochastically based on these weighted utilities.
+    var said = function(person) {
+        var feeling = actual_feeling({person: person})
+        var h = honesty_strength({person: person})
+        var n = niceness_strength({person: person})
+        var m = meanness_strength({person: person})
+
+        return Infer({method: 'enumerate', model: function() {
+            var word = categorical({vs: words, ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+            var hearts_for_word = literal_meaning({word: word, hearts: feeling})
+            // literal_meaning returns how well the word describes the feeling (0-1).
+            // For honesty: reward words that accurately describe the feeling.
+            var honesty_utility = hearts_for_word
+            // For niceness: reward words with high literal meaning (positive words).
+            // A word like "amazing" has high hearts regardless of actual feeling.
+            var niceness_utility = literal_meaning({word: word, hearts: 5})
+            // For meanness: reward words with low literal meaning (negative words).
+            var meanness_utility = literal_meaning({word: word, hearts: 1})
+
+            // Combined utility is a weighted sum of goals.
+            var total_utility = h * honesty_utility + n * niceness_utility + m * meanness_utility
+            factor(total_utility)
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Steven wanted to be nice.
+    condition(wanted_to_be_nice('steven'))
+    // "Your movie was amazing," Steven said to Zack.
+    observe(said('steven'), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's movie?
+    return {
+        query1: actual_feeling({person: 'steven'})
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

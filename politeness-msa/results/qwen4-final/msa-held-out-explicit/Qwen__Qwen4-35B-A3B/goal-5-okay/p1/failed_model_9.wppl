@@ -1,0 +1,88 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpikvpahm6.wppl:92
+
+91|   // Cheryl actually felt that Rebecca's review deserved 5 out of 5 hearts.
+92|   condition(hearts == 5)
+    --^
+93|
+*/
+<START_WEBPPL_MODEL>
+// Model of Cheryl's communication about Rebecca's book review.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Cheryl actually felt that Rebecca's review deserved some number of hearts (scale 1-5).
+var cherils_hearts = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Cheryl's communicative goal: honest, nice, or mean.
+var cheryls_goal = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// The desirability of each word given Cheryl's goal and true feeling.
+// Honest: desirability matches the true heart level.
+// Nice: desirability reflects an inflated (5-heart) perspective.
+// Mean: desirability reflects a deflated (1-heart) perspective.
+var wordDesirability = function(goal, hearts, word) {
+  var effective_hearts = goal === 'honest' ? hearts :
+                         goal === 'nice'   ? 5 :
+                                             1
+  return literal_meaning({word: word, hearts: effective_hearts})
+}
+
+// Convert raw desirabilities into a proper probability mass function.
+var makePMF = function(desirabilities) {
+  var total = sum(desirabilities)
+  if (total <= 0) {
+    // If all desirabilities are zero, fall back to uniform
+    return map(function(d) { return 1 / words.length }, words)
+  }
+  return map(function(d) { return d / total }, desirabilities)
+}
+
+// Returns the distribution over Cheryl's utterance given her hearts and goal.
+var cheryls_speech_dist = function(hearts, goal) {
+  var desirabilities = map(function(w) {
+    return wordDesirability(goal, hearts, w) + uniform(0, 0.05)
+  }, words)
+  var pmf = makePMF(desirabilities)
+  return categorical({vs: words, ps: pmf})
+}
+
+var model = function() {
+  // Draw latents using mem so they stay consistent within a sample
+  var hearts = mem(cherils_hearts)
+  var goal = mem(cheryls_goal)
+
+  // CONDITIONS
+  // Cheryl actually felt that Rebecca's review deserved 5 out of 5 hearts.
+  condition(hearts == 5)
+
+  // "Your review was okay," Cheryl said to Rebecca.
+  observe(cheryls_speech_dist(hearts, goal), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

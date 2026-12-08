@@ -1,0 +1,104 @@
+/* ERROR:
+dist { params: { a: 0.1, b: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics; literal_meaning helper from the WebPPL RSA library.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Ann's actual feeling about the poem, on a scale of 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function(who) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The five possible utterances and their corresponding heart values.
+  var utteranceHearts = [1, 2, 3, 4, 5]
+  var utteranceLabels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Goal weights for three goals: honest, nice, mean.
+  // These vary by person and situation. We sample three independent
+  // uniform(0,1) variables and normalize so they sum to 1.
+  var goalWeights = mem(function(who) {
+    var raw = mapN(function(x) { return uniform(0.1, 1) }, 3)
+    var totalRaw = sum(raw)
+    return map(function(r) { return r / totalRaw }, raw)
+  })
+
+  // The dominant goal is whichever has the highest weight.
+  var goal = mem(function(who) {
+    var weights = goalWeights(who)
+    var maxWeight = Math.max(weights[0], weights[1], weights[2])
+    return weights[0] === maxWeight ? 'honest' :
+           weights[1] === maxWeight ? 'nice' :
+           'mean'
+  })
+
+  // Compute unnormalized probability of each utterance given Ann's true feeling and her communicative goals.
+  // Uses literal_meaning to compute how well each word matches the true feeling,
+  // then adjusts based on which goal dominates:
+  //   - Honest: say what matches the truth (use literal meaning directly).
+  //   - Nice: shift toward more positive words.
+  //   - Mean: shift toward more negative words.
+  var utteranceProbs = function(params) {
+    var who = params.hearts
+    var h = hearts(who)
+    var g = goal(who)
+
+    // How well each utterance literally describes the true feeling (0 to 1).
+    var literalScores = mapIndexed(function(i, hv) {
+      return literal_meaning({word: utteranceLabels[i], hearts: h})
+    }, utteranceHearts)
+
+    // Adjust scores based on the dominant goal.
+    var adjustedScores = mapIndexed(function(i, ls) {
+      if (g === 'honest') {
+        // Honesty: follow the literal meaning closely.
+        return Math.pow(ls, 3) + 0.01
+      } else if (g === 'nice') {
+        // Niceness: shift toward positive words. Higher-indexed utterances get boosted.
+        var positivityBonus = (i / 4) * 0.7
+        return Math.pow(ls, 1.5) * 0.3 + positivityBonus + 0.01
+      } else {
+        // Meanness: shift toward negative words. Lower-indexed utterances get boosted.
+        var negativityBonus = ((4 - i) / 4) * 0.7
+        return Math.pow(ls, 1.5) * 0.3 + negativityBonus + 0.01
+      }
+    }, utteranceHearts)
+
+    // Normalize to get probabilities.
+    var total = sum(adjustedScores)
+    return map(function(s) { return s / total }, adjustedScores)
+  }
+
+  // What Ann says: returns a DISTRIBUTION over utterances using Infer/factor,
+  // so that observe() can condition on it properly.
+  var what_ann_said = function(params) {
+    return Infer({method: 'enumerate', model: function() {
+      var probs = utteranceProbs(params)
+      var utt = categorical({vs: utteranceLabels, ps: probs})
+      return utt
+    }})
+  }
+
+  // CONDITIONS
+  // Ann actually felt that Diana's poem deserved 3 out of 5 hearts.
+  condition(hearts('ann') == 3)
+  // "Your poem was bad," Ann said to Diana.
+  observe(what_ann_said({hearts: 'ann'}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal('ann') == 'honest',
+    query2: goal('ann') == 'nice',
+    query3: goal('ann') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

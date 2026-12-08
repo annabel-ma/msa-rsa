@@ -1,0 +1,183 @@
+# score: 6.0
+<START_SCRATCHPAD>
+The model describes a pragmatic speaker scenario where Kevin gives feedback to Jake about his poem.
+
+Kevin's true feeling about the poem is represented on a hearts scale from 1 (worst) to 5 (best). Here, Kevin actually felt the poem deserved 2 hearts.
+
+Kevin has three goals that influence what he says: being honest (telling Jake how good the work really was), being nice (choosing words that make Jake feel good), and being mean (choosing words that make Jake feel bad). Each goal has a weight that varies per person and situation. These weights are drawn from some distribution (e.g., each goal's importance is sampled independently, perhaps from a uniform or Dirichlet-like distribution over relative weights).
+
+Given Kevin's true feeling (hearts = 2) and his goal weights, Kevin chooses among five possible utterances: "terrible", "bad", "okay", "good", "amazing". The probability of each utterance depends on:
+- How well each word matches the true feeling (via literal_meaning, which maps hearts to word appropriateness) — this captures the honesty goal.
+- How well each word would make Jake feel good (nice goal) — e.g., saying "good" or "amazing" regardless of truth.
+- How well each word would make Jake feel bad (mean goal) — e.g., saying "terrible" or "bad" regardless of truth.
+
+Kevin selects an utterance via a softmax/logistic choice over these three weighted considerations. The utility of each utterance is a weighted combination of its honesty score, niceness score, and meanness score, with the weights determining which goal dominates.
+
+We observe that Kevin said "Your poem was bad." We want to infer which goal (honesty, niceness, meanness) was most likely driving Kevin's choice. Since the poem deserved 2 hearts (quite low), saying "bad" is actually fairly honest — it aligns with the true feeling. But it could also be driven by meanness. Niceness seems unlikely since "bad" doesn't make Jake feel good.
+
+The inference marginalizes over the unknown goal weights to determine which goal best explains the observation of "bad" given hearts=2.
+
+Concept trace:
+- goalWeights: draws the relative importance of honesty, niceness, and meanness for Kevin
+- literalMeaning: uses literal_meaning to get how well each word matches the true feeling (honesty component)
+- niceScore: how much each word would make Jake feel good (niceness component)
+- meanScore: how much each word would make Jake feel bad (meanness component)
+- kevinUtterance: Kevin's choice of word given hearts, goal weights, and the three scores
+- said: the observed utterance
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- goalWeights
+- literalMeaning
+- niceScore
+- meanScore
+- kevinUtterance
+- said
+  - depends on: goalWeights, literalMeaning, niceScore, meanScore
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: compute how nice each word is (makes listener feel good)
+var niceScore = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Nice words are positive ones; saying something positive when it might not be true is "nice"
+    var nice_map = {'terrible': 0, 'bad': 0, 'okay': 0.3, 'good': 0.8, 'amazing': 1.0}
+    return nice_map[word]
+}
+
+// Helper: compute how mean each word is (makes listener feel bad)
+var meanScore = function(word) {
+    var mean_map = {'terrible': 1.0, 'bad': 0.8, 'okay': 0.3, 'good': 0, 'amazing': 0}
+    return mean_map[word]
+}
+
+// Helper: compute how honest each word is given the true hearts level
+var literalMeaning = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+}
+
+// Helper: Kevin chooses an utterance given his goal weights and true feeling
+var kevinUtterance = function(hearts, w_honest, w_nice, w_mean) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utilities = map(function(w) {
+        return w_honest * literalMeaning(w, hearts) + 
+               w_nice * niceScore(w) + 
+               w_mean * meanScore(w)
+    }, words)
+    var maxU = max(function(x){return x}, utilities)
+    var exp_vals = map(function(u) {return Math.exp(u)}, utilities)
+    var total = sum(exp_vals)
+    var probs = map(function(e) {return e / total}, exp_vals)
+    return categorical(probs, words)
+}
+
+var model = function() {
+    // Kevin's true feeling
+    var hearts = 2
+    
+    // Goal weights: draw from a Dirichlet-like distribution
+    // Use independent gamma draws normalized, or simply sample uniformly
+    var raw = [uniformDraw([0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0]),
+               uniformDraw([0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0]),
+               uniformDraw([0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0])]
+    var total_weight = sum(raw)
+    var w_honest = raw[0] / total_weight
+    var w_nice = raw[1] / total_weight
+    var w_mean = raw[2] / total_weight
+    
+    // Kevin says something
+    var said = kevinUtterance(hearts, w_honest, w_nice, w_mean)
+    
+    // Condition: Kevin actually felt 2 hearts
+    condition(hearts == 2)
+    
+    // Observe: Kevin said "bad"
+    observe(said, "bad")
+    
+    return {w_honest: w_honest, w_nice: w_nice, w_mean: w_mean}
+}
+
+// Query 1: How likely is it that Kevin's goal was to be honest?
+var q1 = Infer({method: 'importance', samples: 5000, model: model})
+console.log("P(honest goal dominant):", expectation(q1, function(s) { return s.w_honest > s.w_nice && s.w_honest > s.w_mean ? 1 : 0 }))
+
+// Query 2: How likely is it that Kevin's goal was to be nice?
+var q2 = Infer({method: 'importance', samples: 5000, model: model})
+console.log("P(nice goal dominant):", expectation(q2, function(s) { return s.w_nice > s.w_honest && s.w_nice > s.w_mean ? 1 : 0 }))
+
+// Query 3: How likely is it that Kevin's goal was to be mean?
+var q3 = Infer({method: 'importance', samples: 5000, model: model})
+console.log("P(mean goal dominant):", expectation(q3, function(s) { return s.w_mean > s.w_honest && s.w_mean > s.w_nice ? 1 : 0 }))
+```
+
+Wait, let me reconsider the queries. They ask "how likely do you think it is that Kevin's goal was to be honest/nice/mean" — this likely means the posterior probability that each goal was the dominant one, or perhaps the expected weight of each goal. Let me re-examine. Given the phrasing "from 0 = impossible to 1 = extremely likely," I think they want the probability that each goal was the primary driver. Let me refine:
+
+Actually, looking at the examples more carefully, the queries seem to want a single number between 0 and 1. The most natural interpretation is the expected weight of each goal, or the probability that each goal is the dominant one. I'll go with the probability that each goal is dominant (has the highest weight).
+
+But actually, re-reading the problem, I think there might be a simpler framing where we just have three discrete goal options rather than continuous weights. Let me reconsider...
+
+The background says "How much each of these goals matters differs from person to person and from situation to situation." This suggests continuous weights. But the queries ask "how likely do you think it is that Kevin's goal was to be honest" — suggesting a binary/dominant-goal framing.
+
+Let me provide the final clean version:
+
+```webppl
+var niceScore = function(word) {
+    var nice_map = {'terrible': 0, 'bad': 0, 'okay': 0.3, 'good': 0.8, 'amazing': 1.0}
+    return nice_map[word]
+}
+
+var meanScore = function(word) {
+    var mean_map = {'terrible': 1.0, 'bad': 0.8, 'okay': 0.3, 'good': 0, 'amazing': 0}
+    return mean_map[word]
+}
+
+var literalMeaning = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+}
+
+var kevinUtterance = function(hearts, w_honest, w_nice, w_mean) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utilities = map(function(w) {
+        return w_honest * literalMeaning(w, hearts) + 
+               w_nice * niceScore(w) + 
+               w_mean * meanScore(w)
+    }, words)
+    var maxU = max(function(x){return x}, utilities)
+    var exp_vals = map(function(u) {return Math.exp(u - maxU)}, utilities)
+    var total = sum(exp_vals)
+    var probs = map(function(e) {return e / total}, exp_vals)
+    return categorical(probs, words)
+}
+
+var model = function() {
+    var hearts = 2
+    
+    var raw = [uniformDraw([0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0]),
+               uniformDraw([0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0]),
+               uniformDraw([0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0])]
+    var total_weight = sum(raw)
+    var w_honest = raw[0] / total_weight
+    var w_nice = raw[1] / total_weight
+    var w_mean = raw[2] / total_weight
+    
+    var said = kevinUtterance(hearts, w_honest, w_nice, w_mean)
+    
+    condition(hearts == 2)
+    observe(said, "bad")
+    
+    return {w_honest: w_honest, w_nice: w_nice, w_mean: w_mean}
+}
+
+// Query 1: P(honest was dominant goal)
+var dist = Infer({method: 'importance', samples: 5000, model: model})
+var p_honest = expectation(dist, function(s) { return s.w_honest >= s.w_nice && s.w_honest >= s.w_mean ? 1 : 0 })
+
+// Query 2: P(nice was dominant goal)  
+var p_nice = expectation(dist, function(s) { return s.w_nice >= s.w_honest && s.w_nice >= s.w_mean ? 1 : 0 })
+
+// Query 3: P(mean was dominant goal)
+var p_mean = expectation(dist, function(s) { return s.w_mean >= s.w_honest && s.w_mean >= s.w_nice ? 1 : 0 })
+```
+<END_SCRATCHPAD>

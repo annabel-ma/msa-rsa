@@ -1,0 +1,109 @@
+/* ERROR:
+TypeError: mean is not a function
+    at /tmp/tmp0895xn64.wppl:78
+
+77|         var impliedQuality = function(w) {
+78|             return mean(map(function(h) {
+    -------------------^
+79|                 return literal_meaning({word: w, hearts: h})
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on Frank & Goodman (2012) and Potts, Levy & Goodman (2016) on speaker goals in language use.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Molly's true feeling about the monologue is represented as hearts from 1 to 5.
+    // Prior over hearts: uniform since we have no prior info about Molly's typical ratings.
+    var molly_hearts = mem(function() {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Molly's three communicative goals are drawn independently from Beta distributions.
+    // Each goal strength is between 0 and 1, representing how much that goal matters to Molly.
+    // Beta(2,2) gives a moderate prior centered around 0.5 with some spread.
+    var molly_honest = mem(function() {
+        return beta({a: 2, b: 2})
+    })
+
+    var molly_nice = mem(function() {
+        return beta({a: 2, b: 2})
+    })
+
+    var molly_mean = mem(function() {
+        return beta({a: 2, b: 2})
+    })
+
+    // The set of possible words Molly could say.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute the utility of saying each word given Molly's hearts and goals.
+    // Utility has three components weighted by goal strengths:
+    //   - Honesty: how literally well the word describes her true feeling (literal_meaning)
+    //   - Niceness: how much the word makes Kara feel better than the truth (positive gap)
+    //   - Meanness: how much the word makes Kara feel worse than the truth (negative gap)
+    var computeUtilities = function(hearts, honest, nice, mean) {
+        // A word's implied quality: average literal meaning across all heart levels (0-1 scale)
+        var impliedQuality = function(w) {
+            return mean(map(function(h) {
+                return literal_meaning({word: w, hearts: h})
+            }, [1, 2, 3, 4, 5]))
+        }
+
+        // Actual quality normalized to 0-1 scale
+        var actualQualityNormalized = (hearts - 1) / 4
+
+        return map(function(w) {
+            // How literally well this word describes the true feeling (0-1 scale)
+            var honestyComponent = literal_meaning({word: w, hearts: hearts})
+
+            // What the word implies about quality on a 0-1 scale
+            var iq = impliedQuality(w)
+
+            // Niceness: how much the word would make Kara feel better (word implies higher quality than truth)
+            var nicenessComponent = Math.max(0, iq - actualQualityNormalized)
+
+            // Meanness: how much the word would make Kara feel worse (word implies lower quality than truth)
+            var meannessComponent = Math.max(0, actualQualityNormalized - iq)
+
+            // Combined utility: weighted sum of components
+            return honest * honestyComponent + nice * nicenessComponent + mean * meannessComponent
+        }, words)
+    }
+
+    // Molly chooses a word via a softmax over utilities.
+    // Higher utility = more likely to be chosen.
+    var molly_said = function({hearts, honest, nice, mean}) {
+        var utilities = computeUtilities(hearts, honest, nice, mean)
+        // Softmax with temperature parameter to control randomness
+        var temperature = 1.0
+        var maxUtil = max(function(x) { return x }, utilities)
+        var expUtilities = map(function(u) {
+            return Math.exp((u - maxUtil) / temperature)
+        }, utilities)
+        var totalExp = sum(expUtilities)
+        var probs = map(function(eu) { return eu / totalExp }, expUtilities)
+        return categorical({ps: probs, vs: words})
+    }
+
+    // CONDITIONS
+    // Molly actually felt that Kara's monologue deserved 1 out of 5 hearts.
+    condition(molly_hearts() == 1)
+    // "Your monologue was bad," Molly said to Kara.
+    observe(molly_said({hearts: molly_hearts(), honest: molly_honest(), nice: molly_nice(), mean: molly_mean()}), 'bad')
+
+    // QUERIES
+    // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: molly_honest(),
+        query2: molly_nice(),
+        query3: molly_mean()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,70 @@
+# score: 8.0
+<START_SCRATCHPAD>
+The model involves a speaker (Cheryl) and a listener (Rebecca). The core causal chain is: Cheryl's true feeling about the song → Cheryl's goals (honest, nice, mean) → Cheryl's choice of word.
+
+Cheryl's true feeling is represented as a number of hearts from 1 to 5, where 1 is worst and 5 is best. This is conditioned to be 3 in this scenario.
+
+Cheryl has three goals that influence her word choice: being honest (telling Rebecca how good the song really was), being nice (choosing words that make Rebecca feel good), and being mean (choosing words that make Rebecca feel bad). Each goal has an associated weight drawn from some distribution, representing how much that person cares about that goal in this situation. These weights are independent across goals.
+
+Given the true feeling (hearts) and the goal weights, Cheryl selects a word from {terrible, bad, okay, good, amazing}. The probability of each word depends on how well it matches the truth (for honesty), how well it would make the listener feel good (for niceness), and how well it would make the listener feel bad (for meanness). Specifically, for each candidate word, we compute its "heart level" — what heart rating that word conveys — using literal_meaning. The honesty component favors words whose conveyed hearts match the actual hearts. The niceness component favors words whose conveyed hearts are higher than the actual hearts (making the listener feel better than they might expect). The meanness component favors words whose conveyed hearts are lower than the actual hearts (making the listener feel worse). The final probability of each word is a softmax over the weighted sum of these three components.
+
+A pragmatic listener (or observer) reasons backward: given the word Cheryl said and knowing her true feeling, what can they infer about which goals motivated her? The observer does not directly observe the goal weights but infers them from the word choice by reasoning about the speaker's decision process.
+
+Since we condition on hearts = 3 and observe the utterance "okay," the queries ask about the posterior probability of each goal being dominant or important. We model each goal as having a binary importance (important or not important) or as continuous weights, and query the marginal probability that each goal was active/important.
+
+More precisely: each goal (honest, nice, mean) has a weight drawn independently. A goal is considered "active" if its weight exceeds some threshold, or we can model each goal as having a binary flag (pursue or not) with a prior, and then the weight modulates how strongly that goal influences word choice when active. Alternatively, we can treat each goal as having a continuous weight and query whether its weight is above average, but the queries ask for probability that the goal "was" something, suggesting binary flags.
+
+We model each goal as binary: with some prior probability, Cheryl cares about being honest, being nice, and being mean. These are independent. When a goal is active, it contributes a larger weight to the utility of words that serve that goal. The word choice is determined by a noisy utility function combining all active goals.
+
+The key insight: Cheryl felt 3 hearts (moderate). She said "okay" (which also maps to ~3 hearts). If she were purely honest, saying "okay" is very natural since it matches her feeling. If she were being nice, she might have upgraded to "good." If she were being mean, she might have downgraded to "bad." So observing "okay" when hearts=3 provides evidence about which goals were active.
+
+- cheryl_hearts
+- cheryl_goal_weights
+  - depends on: nothing (prior draws)
+- cheryl_word_distribution
+  - depends on: cheryl_hearts, cheryl_goal_weights
+- cheryl_said
+  - depends on: cheryl_word_distribution
+- cheryl_goal
+  - depends on: cheryl_goal_weights
+</START_CONCEPT_TRACE>
+
+Now let me describe the full causal structure:
+
+**Causal Model Description:**
+
+Rebecca composed a song and asked Cheryl for feedback. Cheryl had just heard the song and formed a genuine emotional response to it, quantified as a number of hearts from 1 (terrible) to 5 (amazing). In this scenario, Cheryl's true feeling is conditioned to 3 hearts.
+
+Before speaking, Cheryl weighs three communicative goals: honesty, niceness, and meanness. Each goal is modeled as a binary flag — whether Cheryl prioritizes that goal in this situation or not. The prior probability of each goal being active is drawn from a Beta distribution or set to a reasonable default (e.g., 0.5 for each, independently). When a goal is active, it receives a weight that amplifies its influence on word choice; when inactive, its weight is near zero.
+
+Cheryl must choose one word from the set {terrible, bad, okay, good, amazing} to describe the song to Rebecca. Each word has an associated "conveyed hearts" value — the heart rating that the word typically communicates to a listener. Using `literal_meaning`, we can determine how many hearts each word represents: terrible ≈ 1, bad ≈ 2, okay ≈ 3, good ≈ 4, amazing ≈ 5.
+
+Cheryl's utility for each candidate word is computed as follows:
+- **Honesty utility**: How closely the word's conveyed hearts match Cheryl's actual hearts. Higher when |conveyed_hearts - actual_hearts| is small. This is captured by `literal_meaning({word: w, hearts: actual_hearts})` — the degree to which the word accurately describes the feeling.
+- **Niceness utility**: How much the word would make Rebecca feel good. This is higher when the conveyed hearts exceed the actual hearts (upgrading the evaluation), giving Rebecca a rosier impression. Modeled as the degree to which the word's hearts are above the actual hearts.
+- **Meanness utility**: How much the word would make Rebecca feel bad. This is higher when the conveyed hearts fall below the actual hearts (downgrading the evaluation), making Rebecca feel worse. Modeled as the degree to which the word's hearts are below the actual hearts.
+
+The total utility for each word is a weighted combination: `w_honest * honest_utility + w_nice * nice_utility + w_mean * mean_utility`, where each weight is large when the corresponding goal is active and near-zero when inactive. Cheryl then selects a word via a softmax over these utilities with some temperature parameter controlling noise/randomness.
+
+An observer (Rebecca or a third party) who knows Cheryl's true feeling (3 hearts) and hears the word "okay" can reason backward about which goals were likely active. Since "okay" aligns well with 3 hearts, it is consistent with honesty. It does not upgrade (as niceness might) or downgrade (as meanness might) the evaluation, so it provides less support for those goals being dominant. However, because the goals are independent and the word choice is noisy, the inference is probabilistic rather than deterministic.
+
+The queries ask for the posterior probability that each goal was active, given the observed word and known hearts.
+
+<START_CONCEPT_TRACE>
+- cheryl_hearts
+- cheryl_goal_flags
+  - depends on: nothing (independent priors for honest, nice, mean)
+- cheryl_goal_weights
+  - depends on: cheryl_goal_flags
+- word_conveyed_hearts
+  - depends on: nothing (fixed mapping from word to hearts via literal_meaning)
+- cheryl_word_utility
+  - depends on: cheryl_hearts, cheryl_goal_weights, word_conveyed_hearts
+- cheryl_word_distribution
+  - depends on: cheryl_word_utility
+- cheryl_said
+  - depends on: cheryl_word_distribution
+- cheryl_goal
+  - depends on: cheryl_goal_flags
+</START_CONCEPT_TRACE>
+<END_SCRATCHPAD>

@@ -1,0 +1,110 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Inspired by Frank, M.C. (2016) "Pragmatic language interpretation as probabilistic inference," and the literal_meaning helper from the WebPPL RSA framework.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Bob could use to describe the dance.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Map each word to its implied heart value for comparison purposes.
+    var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Whether Bob wanted to be mean (a dispositional tendency).
+    // Returns a deterministic distribution over true/false so it can be used with condition().
+    var wanted_to_be_mean = function(person) {
+        return Infer({method: 'enumerate', model: function() {
+            var is_mean = person === 'bob'
+            factor(is_mean ? 100 : -100)
+            return true
+        }})
+    }
+
+    // Bob's actual felt hearts about John's dance on a 1-to-5 heart scale (1=worst, 5=best).
+    // Prior: uniform over hearts since we have no strong prior about how good tap dances generally are.
+    var bob_felt_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // A pragmatic/mean speaker chooses an utterance based on their true feeling and their desire to be mean.
+    // When Bob wants to be mean, he is more likely to pick words that make John think the dance was worse than it actually was.
+    // We model this by shifting the weight toward lower-hearts words when Bob is mean.
+    // Returns a distribution (via Infer) so that observe() can call .score() on it.
+    var mean_speaker_utterance_distribution = function(hearts, is_mean) {
+        return Infer({method: 'enumerate', model: function() {
+            var utt = uniformDraw(utterances)
+            // Base likelihood: how well does this word match Bob's true feeling?
+            var lm = literal_meaning({word: utt, hearts: hearts})
+            var implied_hearts = word_hearts[utt]
+            var is_understatement = implied_hearts < hearts ? 1 : 0
+            var is_overstatement = implied_hearts > hearts ? 1 : 0
+            // Factor in the base meaning match
+            var lp = Math.log(lm + 0.01)
+            // If mean, boost understatement (saying something worse than truth) and penalize overstatement
+            var meanness_factor = is_mean
+                ? (is_understatement * 1.5 + is_overstatement * (-1.5))
+                : ((1 - is_understatement - is_overstatement) * 0.5)
+            factor(lp + meanness_factor)
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Bob wanted to be mean.
+    condition(wanted_to_be_mean('bob'))
+    // "Your dance was okay," Bob said to John.
+    observe(mean_speaker_utterance_distribution(bob_felt_hearts(), wanted_to_be_mean('bob')), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bob actually felt about John's dance?
+    return {
+        query1: bob_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

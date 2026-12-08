@@ -1,0 +1,111 @@
+/* ERROR:
+dist { params: { shape: 1, scale: 1 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Tom's actual feeling about Bill's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var tom_hearts = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The three goals that influence what a speaker says: honest, nice, mean.
+    // Each goal has a weight drawn from a Dirichlet-like distribution over relative importance.
+    var goal_weights = mem(function({person}) {
+        // Draw weights for each goal using exponential distributions (Gamma with shape=1, scale=1).
+        var raw_honest = gamma(1, 1)
+        var raw_nice   = gamma(1, 1)
+        var raw_mean   = gamma(1, 1)
+        var total = raw_honest + raw_nice + raw_mean
+        return {
+            honest: raw_honest / total,
+            nice:   raw_nice / total,
+            mean:   raw_mean / total
+        }
+    })
+
+    // The set of possible words a speaker could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // How much each candidate word aligns with each goal, given the true feeling.
+    var goal_alignment = function({word, hearts, goal}) {
+        var lm = literal_meaning({word: word, hearts: hearts})
+        if (goal === 'honest') {
+            // Honesty: the word accurately reflects the feeling.
+            return lm
+        } else if (goal === 'nice') {
+            // Niceness: the word makes the listener feel better than deserved.
+            return Math.max(lm - 0.5, 0) * 2  // ranges from 0 to 1
+        } else {
+            // Meanness: the word makes the listener feel worse than deserved.
+            return Math.max(0.5 - lm, 0) * 2  // ranges from 0 to 1
+        }
+    }
+
+    // The speaker (Tom) chooses a word based on his feeling and his goal weights.
+    // He samples from a softmax over the weighted alignment scores.
+    var speaker_said = function({person, hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var weights = goal_weights({person: person})
+            var word = uniformDraw(utterances)
+
+            // Compute the combined score across all goals.
+            var honest_score = goal_alignment({word: word, hearts: hearts, goal: 'honest'})
+            var nice_score   = goal_alignment({word: word, hearts: hearts, goal: 'nice'})
+            var mean_score   = goal_alignment({word: word, hearts: hearts, goal: 'mean'})
+
+            var combined = weights.honest * honest_score +
+                           weights.nice   * nice_score +
+                           weights.mean   * mean_score
+
+            // Softmax-style factor: higher combined score = more likely word choice.
+            factor(combined * 5)  // temperature parameter to sharpen the distribution
+
+            return word
+        }})
+    }
+
+    // Infer which goal was most likely driving the speaker's communication,
+    // given the observed utterance and the known feeling.
+    var posterior_goal_probability = function({goal}) {
+        return Infer({method: 'enumerate', model: function() {
+            // Re-draw the goal weights (they are shared via mem in the outer model,
+            // but here we need to reason about them independently).
+            var weights = goal_weights({person: 'tom'})
+            var hearts = 5  // conditioned in the outer model
+
+            // Observe what Tom said.
+            observe(speaker_said({person: 'tom', hearts: hearts}), "amazing")
+
+            // Determine which goal had the highest weight.
+            var goals = ['honest', 'nice', 'mean']
+            var scores = [weights.honest, weights.nice, weights.mean]
+            var dominant = argMax(function(i) { return i }, scores)
+
+            return goals[dominant] === goal
+        }})
+    }
+
+    // CONDITIONS
+    // Tom actually felt that Bill's solo deserved 5 out of 5 hearts.
+    condition(tom_hearts({person: 'tom'}) == 5)
+    // "Your solo was amazing," Tom said to Bill.
+    observe(speaker_said({person: 'tom', hearts: 5}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Tom said, how likely do you think it is that Tom's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Tom said, how likely do you think it is that Tom's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Tom said, how likely do you think it is that Tom's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: posterior_goal_probability({goal: 'honest'}),
+        query2: posterior_goal_probability({goal: 'nice'}),
+        query3: posterior_goal_probability({goal: 'mean'})
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

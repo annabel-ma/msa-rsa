@@ -1,0 +1,68 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Frank has an actual feeling about the review, measured on a 1-to-5 heart scale. This is drawn from some prior distribution before any conditions are applied.
+
+Frank also has goals that influence what he says. His goal can be "honest" (tell Albert how he really felt), "nice" (say something positive to make Albert feel good), or "mean" (say something negative to make Albert feel bad). Each goal has a prior probability, and these vary by person and situation.
+
+Given Frank's true feeling (hearts) and his goal, Frank chooses a word from the set {terrible, bad, okay, good, amazing}. The probability of each word depends on how well it matches his feeling under honesty, but when his goal is nice or mean, he shifts toward positive or negative words respectively regardless of his true feeling. Specifically:
+- If honest: Frank picks the word whose literal meaning best matches his hearts level (using the literal_meaning function).
+- If nice: Frank tends to pick positive words (good, amazing) more often, weighted by how nice they are relative to his true feeling.
+- If mean: Frank tends to pick negative words (terrible, bad) more often, weighted by how mean they are relative to his true feeling.
+
+The listener (Albert, or us) observes Frank's utterance and reasons backward: given that Frank said "terrible," what does this tell us about which goal was most likely? Since Frank's true feeling was only 2 hearts, saying "terrible" is consistent with honesty (since 2 hearts maps roughly to terrible/bad), but also consistent with being mean. Saying "terrible" would be inconsistent with being nice. So the posterior over goals should shift away from "nice" and toward "honest" and "mean."
+
+Key dependencies:
+- frank_hearts is the ground truth feeling (conditioned to 2).
+- frank_goal is drawn from a prior over {honest, nice, mean}.
+- frank_said is drawn based on frank_hearts and frank_goal.
+- We observe frank_said == "terrible" and condition frank_hearts == 2, then query the posterior over frank_goal.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- frank_hearts
+- frank_goal
+- frank_said
+  - depends on: frank_hearts, frank_goal
+</START_CONCEPT_TRACE>
+
+```webppl
+var model = function() {
+  // Frank's true feeling about the review (1-5 hearts)
+  var frank_hearts = mem(uniformDraw([1, 2, 3, 4, 5]));
+
+  // Frank's goal: honest, nice, or mean
+  var frank_goal = mem(categorical([0.4, 0.4, 0.2], ['honest', 'nice', 'mean']));
+
+  // Words available
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+  // Compute probability of each word given hearts and goal
+  var wordProbs = map(function(word) {
+    var lm = literal_meaning({word: word, hearts: frank_hearts});
+    return frank_goal === 'honest' ? lm :
+           frank_goal === 'nice' ? (lm + literal_meaning({word: word, hearts: 5})) / 2 :
+           /* mean */ (lm + literal_meaning({word: word, hearts: 1})) / 2;
+  }, words);
+
+  // Normalize probabilities
+  var total = sum(wordProbs);
+  var normalizedProbs = map(function(p) { return p / total; }, wordProbs);
+
+  // Frank says a word
+  var frank_said = mem(categorical(normalizedProbs, words));
+
+  // CONDITIONS
+  condition(frank_hearts === 2);
+  observe(frank_said, 'terrible');
+
+  // QUERIES
+  var q1 = frank_goal === 'honest';
+  var q2 = frank_goal === 'nice';
+  var q3 = frank_goal === 'mean';
+
+  return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

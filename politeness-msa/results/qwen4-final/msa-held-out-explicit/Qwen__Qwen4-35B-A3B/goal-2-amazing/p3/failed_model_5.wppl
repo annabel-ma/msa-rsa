@@ -1,0 +1,85 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpy8mgsqhv.wppl:70
+
+69| 
+70|   return categorical({vs: utterance_options, ps: normalized_probs})
+    ---------^
+71| }
+*/
+<START_WEBPPL_MODEL>
+// Model of Tom's utterance about Bill's poem using a goal-weighted speaker model.
+
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The speaker model: given Tom's true feeling (hearts) and his goal intensities,
+// choose an utterance with probability proportional to the weighted combination of goals.
+var speaker_said = function(hearts, honest_goal, nice_goal, mean_goal) {
+  // For each candidate utterance, compute utility as a weighted sum of goals.
+  // - Honest goal favors utterances that match the true feeling.
+  // - Nice goal favors positive utterances (make Bill feel good).
+  // - Mean goal favors negative utterances (make Bill feel bad).
+  var utilities = map(function(utt) {
+    // Honesty: how well the utterance matches the true feeling
+    var h_util = literal_meaning({word: utt, hearts: hearts})
+    // Niceness: how positive the utterance is (how well it describes a 5-heart experience)
+    var n_util = literal_meaning({word: utt, hearts: 5})
+    // Meanness: how negative the utterance is (how well it describes a 1-heart experience)
+    var m_util = literal_meaning({word: utt, hearts: 1})
+
+    // Weighted utility
+    return honest_goal * h_util + nice_goal * n_util + mean_goal * m_util
+  }, utterance_options)
+
+  // Normalize to get probabilities via softmax
+  var max_logit = max(function(x){return x}, utilities)
+  var probs = map(function(lp) { return Math.exp(lp - max_logit) }, utilities)
+  var prob_sum = sum(probs)
+  var normalized_probs = map(function(p) { return p / prob_sum }, probs)
+
+  return categorical({vs: utterance_options, ps: normalized_probs})
+}
+
+var model = function() {
+  // Tom's actual feeling: 1 to 5 hearts
+  var hearts = uniformDraw([1, 2, 3, 4, 5])
+
+  // Draw goal intensities from exponential distributions (positive values).
+  // Using exponential with rate parameter a (mean = 1/a).
+  var honest_goal = Exponential({a: 0.5})
+  var nice_goal = Exponential({a: 0.5})
+  var mean_goal = Exponential({a: 0.5})
+
+  // CONDITIONS
+  // Tom actually felt that Bill's poem deserved 2 out of 5 hearts.
+  condition(hearts == 2)
+  // "Your poem was amazing," Tom said to Bill.
+  observe(speaker_said(hearts, honest_goal, nice_goal, mean_goal), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Tom said, how likely do you think it is that Tom's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Tom said, how likely do you think it is that Tom's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Tom said, how likely do you think it is that Tom's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  // We infer which goal dominated by comparing goal intensities.
+  var dominant_goal = argMax(function(g) {
+    return g === "honest" ? honest_goal : g === "nice" ? nice_goal : mean_goal
+  }, ["honest", "nice", "mean"])
+
+  return {
+    query1: dominant_goal == "honest",
+    query2: dominant_goal == "nice",
+    query3: dominant_goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

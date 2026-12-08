@@ -1,0 +1,104 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: the set of possible utterances Mika could use
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: the set of heart ratings (1 to 5)
+var hearts_options = [1, 2, 3, 4, 5]
+
+// Mika's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+// Since no objective information about the dance quality is given, we use a uniform prior.
+var mika_hearts = function() {
+  return uniformDraw(hearts_options)
+}
+
+// Whether Mika wanted to be mean (binary state).
+var mika_wanted_to_be_mean = function() {
+  return flip(0.5)
+}
+
+// Mika's speaker model: given her true hearts rating and whether she wants to be mean,
+// she chooses an utterance. If not mean, she picks words that match her feeling.
+// If mean, she picks words that contradict/downgrade her feeling.
+var speaker = function(hearts, wanted_to_be_mean) {
+  return Infer({method: 'enumerate', model: function() {
+    var utterance = uniformDraw(utterances)
+    // literal_meaning returns how well the word describes the feeling (0-1)
+    var lm = literal_meaning({word: utterance, hearts: hearts})
+    if (wanted_to_be_mean) {
+      // Mean speaker prefers words with LOW literal meaning (contradicts positive feelings)
+      factor(lm * 5)
+    } else {
+      // Kind/polite speaker prefers words with HIGH literal meaning (matches feelings)
+      factor((1 - lm) * 5)
+    }
+    return utterance
+  }})
+}
+
+var model = function() {
+  // Draw Mika's true feeling about the dance (1-5 hearts)
+  var hearts = mika_hearts()
+  // Draw whether Mika wanted to be mean
+  var wanted_mean = mika_wanted_to_be_mean()
+
+  // CONDITIONS
+  // Mika wanted to be mean.
+  condition(wanted_mean == true)
+
+  // "Your dance was good," Mika said to Hailey.
+  observe(speaker(hearts, wanted_mean), 'good')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's dance?
+  return {
+    query1: hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,97 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 101: Unexpected token **
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:917:31)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseUpdateExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:1482:26)
+    at Parser.parseUnaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:1517:26) {
+  index: 3341,
+  lineNumber: 101,
+  description: 'Unexpected token **'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// Prior over how Emma truly felt about the dance (1-5 hearts)
+var emma_felt_hearts_prior = function() {
+  // Uniform prior over 5 heart levels before any observation
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Emma wanted to be mean (dispositional state)
+var wanted_to_be_mean = function(emma) {
+  return true
+}
+
+// What word Emma would say given her true feeling and meanness disposition.
+// Returns a distribution over possible utterances.
+var what_emma_said = cache(function() {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = mem(emma_felt_hearts_prior)
+    var is_mean = wanted_to_be_mean('emma')
+
+    // The words available, ordered from most negative to most positive
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // If Emma is mean, she shifts her evaluation downward by some offset,
+    // making her say something harsher than she truly feels.
+    // We model this as evaluating words against a shifted-down hearts value.
+    var effective_hearts = is_mean ? Math.max(hearts - 2, 1) : hearts
+
+    // Use literal_meaning to determine how well each word matches the (possibly shifted) feeling
+    var word_probs = map(function(word) {
+      return literal_meaning({word: word, hearts: effective_hearts})
+    }, words)
+
+    // Normalize to get a probability distribution
+    var total = sum(word_probs)
+    var normalized_probs = map(function(p) { return p / total }, word_probs)
+
+    return categorical({vs: words, ps: normalized_probs})
+  }})
+})
+
+var model = function() {
+  // Draw Emma's true feeling about the dance (1-5 hearts)
+  var emma_felt_hearts = mem(emma_felt_hearts_prior)
+
+  // CONDITIONS
+  // Emma wanted to be mean.
+  condition(wanted_to_be_mean('emma'))
+
+  // "Your dance was terrible," Emma said to Wendy.
+  observe(what_emma_said, "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Emma actually felt about Wendy's dance?
+  return {
+    query1: emma_felt_hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+
+**Key fixes:**
+
+1. **`what_emma_said` now returns a distribution**: Wrapped in `Infer({method: 'enumerate', ...})`, so calling `what_emma_said` (without `()`) gives a distribution object that `observe` can work with.
+
+2. **Passed as function reference, not invoked**: Changed `observe(what_emma_said(), "terrible")` → `observe(what_emma_said, "terrible")`. WebPPL's `observe` calls the function internally.
+
+3. **Used `mem` for consistency**: Both the main model and the nested `Infer` inside `what_emma_said` use `mem(emma_felt_hearts_prior)` so they share the same sampled heart value within each particle/sample.
+
+4. **Added `cache` on `what_emma_said`**: Since it only depends on its arguments (none here), caching avoids redundant inference across samples.
+<END_WEBPPL_MODEL>

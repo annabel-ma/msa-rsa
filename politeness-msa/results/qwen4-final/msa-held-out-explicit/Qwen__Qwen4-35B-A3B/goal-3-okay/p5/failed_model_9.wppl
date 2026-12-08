@@ -1,0 +1,85 @@
+/* ERROR:
+dist { params: { mu: 0.5, sigma: 0.25 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kara's actual felt evaluation of the cookie on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(who) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Helper: draw a value from a truncated normal on [0,1] using rejection sampling.
+    var draw_truncated_normal = function(mu, sigma) {
+        var x = gaussian(mu, sigma)
+        return (x >= 0 && x <= 1) ? x : draw_truncated_normal(mu, sigma)
+    }
+
+    // Kara's communicative goal weights: how much each goal matters to her in this situation.
+    // Each weight is drawn independently from a distribution reflecting typical variability across people and situations.
+    // We use a truncated normal on [0,1] centered at 0.5 with moderate spread.
+    var goal_weights = mem(function() {
+        return {
+            honest: draw_truncated_normal(0.5, 0.25),
+            nice: draw_truncated_normal(0.5, 0.25),
+            mean: draw_truncated_normal(0.5, 0.25)
+        }
+    })
+
+    // The set of possible utterances Kara could use to describe the cookie.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Speaker utterance distribution: given Kara's feeling and goal weights, compute the probability of each utterance.
+    // Uses literal_meaning to determine how well each word describes the actual feeling (honesty component),
+    // then modulates by goal weights favoring words that are more positive (niceness) or negative (meanness).
+    var speaker_utterance_distribution = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var h = hearts('kara')
+            var gw = goal_weights()
+            var word = uniformDraw(utterances)
+            // How literally accurate is this word for the true feeling? (honesty signal)
+            var lm = literal_meaning({word: word, hearts: h})
+            // Position of the word on the positivity scale (0 for terrible, 1 for amazing)
+            var positivity = utterances.indexOf(word) / (utterances.length - 1)
+            // Deviation of this word's positivity from the true feeling's position (for niceness/meanness)
+            var deviation = positivity - (h - 1) / 4
+            // Combine: base accuracy + weighted pull toward nice/mean directions
+            var raw = Math.exp(lm * 3) + gw.nice * Math.max(deviation, 0) + gw.mean * Math.max(-deviation, 0)
+            factor(Math.log(raw))
+            return word
+        }})
+    }
+
+    // What Kara actually said: sample from her utterance distribution.
+    var kara_said = function() {
+        return speaker_utterance_distribution()
+    }
+
+    // Probability that a given goal was dominant (had the highest weight among all three goals).
+    var probability_of_goal = function({goal}) {
+        var gw = goal_weights()
+        return gw[goal] >= gw.honest && gw[goal] >= gw.nice && gw[goal] >= gw.mean ? 1 : 0
+    }
+
+    // CONDITIONS
+    // Kara actually felt that Molly's cookie deserved 3 out of 5 hearts.
+    condition(hearts('kara') == 3)
+    // "Your cookie was okay," Kara said to Molly.
+    observe(kara_said(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal({goal: 'honest'}),
+        query2: probability_of_goal({goal: 'nice'}),
+        query3: probability_of_goal({goal: 'mean'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,86 @@
+# score: 0.5
+<START_SCRATCHPAD>
+In this scenario, John composed a song and asked Bob for feedback. Bob had heard the song and formed a genuine feeling about it, but then chose how to communicate that feeling to John based on his communicative goal.
+
+Bob's actual feeling is represented as a number of hearts from 1 (worst) to 5 (best). Here, Bob actually felt the song deserved 2 hearts. This is conditioned upon directly.
+
+Bob has a communicative goal when speaking to John. His goal could be 'honest' (truthfully convey his opinion), 'nice' (spare John's feelings by being more positive than he feels), or 'mean' (be harsher than he feels). Each goal is equally likely a priori.
+
+Given his goal and his actual hearts, Bob selects an utterance. The available utterances are: 'terrible', 'bad', 'okay', 'good', 'amazing'. The probability of each utterance depends on how well it matches Bob's true feeling under an honest goal, adjusted by the goal. Under an honest goal, Bob picks the word whose literal meaning best matches his actual hearts rating. Under a nice goal, Bob shifts toward more positive words. Under a mean goal, Bob shifts toward more negative words. We can use the `literal_meaning` function to determine how well each word maps to a given hearts value, and then adjust the distribution based on the goal.
+
+Specifically, the speaker model works as follows: For each candidate utterance, compute its "effective hearts" — the hearts level that the utterance would represent if said honestly. Then compute how far the effective hearts is from Bob's actual hearts, modulated by the goal. Under 'honest', Bob says the word closest to his actual hearts. Under 'nice', Bob tends to say words representing higher hearts than he truly feels. Under 'mean', Bob tends to say words representing lower hearts than he truly feels.
+
+We observe that Bob said "bad." The queries ask us to infer which goal Bob most likely had, given that he said "bad" while actually feeling 2 hearts. Since 2 hearts already corresponds roughly to "bad," an honest speaker would naturally say "bad." A nice speaker might upgrade to "okay" or "good." A mean speaker might downgrade to "terrible." So we'd expect the inference to favor 'honest.'
+
+<START_CONCEPT_TRACE>
+- bobs_hearts
+- bobs_goal
+- bobs_speech
+  - depends on: bobs_hearts, bobs_goal
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartValues = [1, 2, 3, 4, 5];
+
+// Bob's actual feeling about John's song
+var bobs_hearts = function(song) {
+  return mem(function() {
+    return categorical([0.2, 0.2, 0.2, 0.2, 0.2], heartValues);
+  });
+};
+
+// Bob's communicative goal
+var bobs_goal = function() {
+  return mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+};
+
+// How Bob chooses what to say given his hearts and goal
+var bobs_speech = function({hearts, goal}) {
+  // For each word, compute the probability Bob says it
+  var logProbs = mapIndexed(function(i, word) {
+    var wordHearts = heartValues[i]; // the hearts level this word represents
+    var distance = Math.abs(wordHearts - hearts);
+    
+    if (goal === 'honest') {
+      // Prefer words close to actual hearts
+      return -distance * 2;
+    } else if (goal === 'nice') {
+      // Shift toward saying words with higher hearts than actual
+      var shift = wordHearts - hearts; // positive means upgrading
+      return -Math.abs(distance + shift * 0.5) * 1.5 + (shift > 0 ? shift : 0) * 1.0;
+    } else { // mean
+      // Shift toward saying words with lower hearts than actual
+      var shift = hearts - wordHearts; // positive means downgrading
+      return -Math.abs(distance + shift * 0.5) * 1.5 + (shift > 0 ? shift : 0) * 1.0;
+    }
+  }, words);
+  
+  // Normalize using softmax
+  var maxLog = max(function(x){return x}, logProbs);
+  var exps = map(function(lp) { return Math.exp(lp - maxLog); }, logProbs);
+  var total = sum(exps);
+  var probs = map(function(e) { return e / total; }, exps);
+  
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // Conditions
+  condition(bobs_hearts('johns_song') == 2);
+  observe(bobs_speech({hearts: bobs_hearts('johns_song'), goal: bobs_goal()}), 'bad');
+  
+  // Queries
+  var goal = bobs_goal();
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  };
+};
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,126 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kara's actual feeling about the app, on a scale of 1 heart (worst) to 5 hearts (best).
+    var kara_hearts = mem(function(who) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Goal weights for honesty, niceness, and meanness. These vary by person and situation.
+    // We draw three independent exponential (gamma with shape=1) random variables and normalize them
+    // to get weights that sum to 1, which is equivalent to a symmetric Dirichlet(1,1,1) = uniform over the simplex.
+    var goal_weights = mem(function(who) {
+        var h = exponential(1)
+        var n = exponential(1)
+        var m = exponential(1)
+        var total = h + n + m
+        return {honest: h / total, nice: n / total, mean: m / total}
+    })
+
+    // The dominant goal is whichever goal has the highest weight.
+    var kara_goal = function(who) {
+        var weights = goal_weights(who)
+        var goals = ['honest', 'nice', 'mean']
+        var wts = map(function(g) { return weights[g] }, goals)
+        return argMax(function(i) { return i }, wts)
+    }
+
+    // The probability distribution over what words Kara could say, given her true feeling and goal weights.
+    // Honesty pushes toward words matching her true rating; niceness shifts toward positive words; meanness shifts toward negative words.
+    var utterance_distribution = function(who) {
+        var hearts = kara_hearts(who)
+        var weights = goal_weights(who)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var word_hearts = [1, 2, 3, 4, 5]
+
+        // For each word, compute a utility combining all three goal pressures.
+        var utilities = mapIndexed(function(i, word) {
+            // Honesty: how well the word matches the true feeling (0 to 1)
+            var honesty_utility = literal_meaning({word: word, hearts: hearts})
+
+            // Niceness: how positive the word is relative to the true feeling (higher = more flattering)
+            var nice_utility = Math.max(0, (word_hearts[i] - hearts + 2) / 6)
+
+            // Meanness: how negative the word is relative to the true feeling (higher = more hurtful)
+            var mean_utility = Math.max(0, (hearts - word_hearts[i] + 2) / 6)
+
+            // Weighted combination of all three goal pressures
+            return weights['honest'] * honesty_utility +
+                   weights['nice'] * nice_utility +
+                   weights['mean'] * mean_utility
+        }, words)
+
+        // Convert utilities to a probability distribution via softmax
+        var max_util = max(function(u) { return u }, utilities)
+        var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(eu) { return eu / total }, exp_utilities)
+
+        return probs
+    }
+
+    // CONDITIONS
+    // Kara actually felt that Molly's app deserved 3 out of 5 hearts.
+    condition(kara_hearts('kara') == 3)
+    // "Your app was terrible," Kara said to Molly.
+    factor(Math.log(utterance_distribution('kara')[0]))
+
+    // QUERIES
+    // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kara_goal('kara') == 'honest',
+        query2: kara_goal('kara') == 'nice',
+        query3: kara_goal('kara') == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

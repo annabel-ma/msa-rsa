@@ -1,0 +1,118 @@
+# score: 6.0
+<START_SCRATCHPAD>
+The scenario involves a speaker (Larry) who has read a review written by the listener (Matt), and must communicate their opinion. Larry's true feeling about the review is represented on a 1-to-5 heart scale. Larry also has a communicative goal that influences what they say.
+
+Larry's true feeling (hearts) is an independent variable drawn from a uniform distribution over {1,2,3,4,5} before any conditioning.
+
+Larry's goal is drawn from a categorical prior over three options: "honest", "nice", and "mean". The prior probabilities reflect general base rates — people are somewhat more likely to aim to be nice or honest than mean in everyday social interactions.
+
+Given both the hearts and the goal, Larry chooses an utterance from {terrible, bad, okay, good, amazing}. This choice depends on the interaction between his true feeling and his goal:
+- If the goal is "honest", Larry says whatever word best matches his true hearts level (high fidelity between hearts and utterance).
+- If the goal is "nice", Larry tends to upgrade his assessment — saying something more positive than his true feeling warrants, especially when the true feeling is low.
+- If the goal is "mean", Larry tends to downgrade his assessment — saying something more negative than his true feeling warrants, especially when the true feeling is high.
+
+The mapping from hearts to utterances uses the literal_meaning function, which gives how well each word describes a given hearts level. Under honesty, the probability of saying a word is proportional to its literal meaning score. Under niceness, there is a bonus/shift toward more positive words. Under meanness, there is a bonus/shift toward more negative words.
+
+A pragmatic listener (Matt) hears the utterance and reasons backward: given that Larry said "terrible" and knows his own review deserved some number of hearts (from Matt's perspective, uncertain), what is the most likely goal Larry had? Matt conditions on the observed utterance and infers the joint distribution over hearts and goal.
+
+The key reasoning: if Larry truly felt 3 hearts (moderate), saying "terrible" is a strong deviation downward. This is unlikely under honesty but more consistent with being mean or possibly not having seen the review positively. Being nice would make this even less likely. So observing "terrible" when the truth is moderate should increase belief in "mean" as the goal.
+
+Concepts and dependencies:
+- larry_hearts: Larry's true feeling, independent draw
+- larry_goal: Larry's communicative goal, independent draw  
+- larry_said: Larry's utterance, depends on larry_hearts and larry_goal
+- literalListener: how a literal interpretation maps hearts to utterance probabilities
+- speaker: the full model of Larry's speech act given hearts and goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- larry_heartsPrior
+
+- larry_goalPrior
+
+- literalMeanings
+
+- larry_said
+  - depends on: larry_heartsPrior, larry_goalPrior, literalMeanings
+
+- larry_hearts
+  - depends on: larry_heartsPrior
+
+- larry_goal
+  - depends on: larry_goalPrior
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map hearts (1-5) to utterance probabilities given a goal
+var utteranceDist = function(hearts, goal) {
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var heartsList = [1, 2, 3, 4, 5]
+    
+    // Get literal meaning scores for each utterance at this hearts level
+    var literalScores = map(function(u) {
+        return literal_meaning({word: u, hearts: hearts})
+    }, utterances)
+    
+    // Adjust based on goal
+    // Goal shift: how many positions away from literal match
+    // honest: no shift; nice: shift toward positive; mean: shift toward negative
+    var adjustedScores = mapIndexed(function(i, score) {
+        var baseScore = Math.pow(score + 0.01, 2) // avoid zeros
+        
+        if (goal === 'honest') {
+            return baseScore
+        } else if (goal === 'nice') {
+            // Bonus for more positive utterances (higher index)
+            var positivityBonus = i / 4 // 0 for terrible, 1 for amazing
+            return baseScore * (1 + 2 * positivityBonus)
+        } else { // mean
+            // Bonus for more negative utterances (lower index)
+            var negativityBonus = 1 - i / 4 // 1 for terrible, 0 for amazing
+            return baseScore * (1 + 2 * negativityBonus)
+        }
+    }, literalScores)
+    
+    // Normalize to get probabilities
+    var total = sum(adjustedScores)
+    var probs = map(function(s) { return s / total }, adjustedScores)
+    
+    return categorical(probs, utterances)
+}
+
+var model = function() {
+    // Larry's true feeling: uniform over 1-5 hearts
+    var larry_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+    
+    // Larry's goal: categorical prior
+    var larry_goal = mem(function() {
+        return categorical([0.4, 0.4, 0.2], ['honest', 'nice', 'mean'])
+    })
+    
+    // Larry's utterance depends on hearts and goal
+    var larry_said = function(args) {
+        return utteranceDist(larry_hearts(), larry_goal())
+    }
+    
+    // CONDITIONS
+    // Larry actually felt that Matt's review deserved 3 out of 5 hearts.
+    condition(larry_hearts() == 3)
+    
+    // "Your review was terrible," Larry said to Matt.
+    observe(larry_said({speaker: 'larry', listener: 'matt'}), "terrible")
+    
+    // QUERIES
+    Query 1: How likely do you think it is that Larry's goal was to be honest?
+    larry_goal() == "honest"
+    
+    Query 2: How likely do you think it is that Larry's goal was to be nice?
+    larry_goal() == "nice"
+    
+    Query 3: How likely do you think it is that Larry's goal was to be mean?
+    larry_goal() == "mean"
+}
+```
+<END_SCRATCHPAD>

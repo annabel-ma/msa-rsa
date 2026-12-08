@@ -1,0 +1,80 @@
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C., & Goodman, N.D. (2012). Predicting pragmatic inferences in probabilistic terms. Cognitive Science, 36, 99-135.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Available words and their heart ratings on a scale from 1 (worst) to 5 (best)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = [1, 2, 3, 4, 5]
+
+    // How many hearts someone felt about a piece of work (scale: 1 = worst, 5 = best)
+    var diana_hearts = mem(function({speaker}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Which social goal a person prioritizes when giving feedback
+    // Goals vary by person and situation
+    var diana_goal = mem(function({speaker}) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    })
+
+    // What word a speaker says given their true feeling and their goal
+    // Uses literal_meaning to compute how well each word matches the true feeling,
+    // then adjusts the distribution based on the speaker's goal:
+    //   - Honest: say what matches the true feeling
+    //   - Nice: bias toward words that rate higher than the truth
+    //   - Mean: bias toward words that rate lower than the truth
+    var diana_said = function({speaker, hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var goal = diana_goal({speaker: speaker})
+            var word = uniformDraw(words)
+
+            // Base probability: how well the word literally describes the true feeling
+            var lm = literal_meaning({word: word, hearts: hearts})
+
+            if (goal == 'honest') {
+                // Say what you really think; weight by literal match quality
+                factor(Math.log(lm + 0.01))
+            } else if (goal == 'nice') {
+                // Boost words that rate higher than the true feeling
+                var nice_boost = mapIndexed(function(i, w) {
+                    return word_hearts[i] > hearts ? 3 : 0.3
+                }, words)
+                factor(sum(mapIndexed(function(i, w) {
+                    return w == word ? Math.log(nice_boost[i]) : 0
+                }, words)))
+            } else {
+                // Mean: boost words that rate lower than the true feeling
+                var mean_boost = mapIndexed(function(i, w) {
+                    return word_hearts[i] < hearts ? 3 : 0.3
+                }, words)
+                factor(sum(mapIndexed(function(i, w) {
+                    return w == word ? Math.log(mean_boost[i]) : 0
+                }, words)))
+            }
+
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Diana actually felt that Ann's monologue deserved 4 out of 5 hearts.
+    condition(diana_hearts({speaker: 'diana'}) == 4)
+    // "Your monologue was okay," Diana said to Ann.
+    observe(diana_said({speaker: 'diana', hearts: 4}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: diana_goal({speaker: 'diana'}) == 'honest',
+        query2: diana_goal({speaker: 'diana'}) == 'nice',
+        query3: diana_goal({speaker: 'diana'}) == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

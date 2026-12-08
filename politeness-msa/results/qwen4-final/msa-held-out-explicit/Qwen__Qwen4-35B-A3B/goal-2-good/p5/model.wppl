@@ -1,0 +1,81 @@
+<START_WEBPPL_MODEL>
+// Model of Stephanie's word choice given her true feeling and communicative goals
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Stephanie could use
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Heart ratings corresponding to each word on the 1-5 scale
+    var word_hearts = [1, 2, 3, 4, 5]
+
+    // Stephanie's actual felt rating: how many hearts the cookie deserved (1-5 scale)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each goal matters to Stephanie in this situation (0 to 1 scale)
+    // These are independent continuous values drawn from a bell-shaped prior centered around 0.5
+    var goal_weights = mem(function() {
+        return {
+            honest: (uniform(0, 1) + uniform(0, 1)) / 2,
+            nice: (uniform(0, 1) + uniform(0, 1)) / 2,
+            mean: (uniform(0, 1) + uniform(0, 1)) / 2
+        }
+    })
+
+    // Temperature parameter for softmax over word utilities
+    var temperature = 0.5
+
+    // Utility of saying each candidate word, given the true feeling and goal weights
+    // Uses literal_meaning which maps a word and hearts count to a 0-1 score
+    var word_utility = function(word) {
+        var h = hearts()
+        var gw = goal_weights()
+
+        // How well the word describes the true feeling (honesty component)
+        var honesty_score = literal_meaning({word: word, hearts: h})
+
+        // Niceness: how much the word inflates the perceived quality above the truth
+        // A word that implies more hearts than the true feeling makes Barbara feel better
+        var niceness_score = Math.max(0, (literal_meaning({word: word, hearts: 5}) - literal_meaning({word: word, hearts: h})) * 2)
+
+        // Meanness: how much the word deflates the perceived quality below the truth
+        // A word that implies fewer hearts than the true feeling makes Barbara feel worse
+        var meanness_score = Math.max(0, (literal_meaning({word: word, hearts: 1}) - literal_meaning({word: word, hearts: h})) * 2)
+
+        // Combined utility is weighted sum of all three goals
+        return gw.honest * honesty_score + gw.nice * niceness_score + gw.mean * meanness_score
+    }
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's cookie deserved 2 out of 5 hearts.
+    condition(hearts() === 2)
+
+    // "Your cookie was good," Stephanie said to Barbara.
+    // Compute word probabilities via softmax and apply factor directly
+    var utilities = map(function(w) { return word_utility(w) }, words)
+    var max_util = Math.max.apply(null, utilities)
+    var exp_utilities = map(function(u) { return Math.exp((u - max_util) / temperature) }, utilities)
+    var total = sum(exp_utilities)
+    var probs = map(function(e) { return e / total }, exp_utilities)
+    factor(Math.log(probs[words.indexOf("good")]))
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var gw = goal_weights()
+
+    return {
+        query1: gw.honest,
+        query2: gw.nice,
+        query3: gw.mean
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

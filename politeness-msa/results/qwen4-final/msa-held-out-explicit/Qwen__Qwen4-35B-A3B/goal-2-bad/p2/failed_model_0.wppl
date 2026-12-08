@@ -1,0 +1,99 @@
+/* ERROR:
+Error: Too many arguments. Distributions take at most one argument.
+    at original-msa-replication/node_modules/webppl/src/dists/index.js:142
+
+141|         if (arguments.length > 4) {
+142|             throw new Error('Too many arguments. Distributions take at most one argument.');
+     ------------------^
+143|         }
+
+    at /tmp/tmp4ifcw3ru.wppl:63
+
+62|   // Honesty tends to be somewhat more common than meanness.
+63|   var colin_honesty_weight = mem(function() { return Beta(5, 2) })
+    -----------------------------------------------------^
+64|   var colin_niceness_weight = mem(function() { return Beta(3, 3) })
+*/
+<START_WEBPPL_MODEL>
+// Helper functions (provided)
+var argMax = function(f, ar){ return maxWith(f, ar)[0] };
+var max = function(f, ar){ return maxWith(f, ar)[1] };
+var argMin = function(f, ar){ return minWith(f, ar)[0] };
+var min = function(f, ar){ return minWith(f, ar)[1] };
+var mean = function(ar){ return sum(ar) / ar.length };
+
+// The set of words Colin could use to describe the solo.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Speaker model: given how many hearts Colin actually felt (1-5),
+// returns a distribution over what word Colin would say.
+// Colin's goal (honest, nice, mean) shifts his effective target hearts,
+// and he picks a word weighted by literal_meaning fit and goal strength.
+var speaker_model = function(hearts) {
+  // Colin's communicative goal in this situation.
+  var colin_goal = mem(function() {
+    return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+  })
+
+  // How strongly each goal matters to Colin (weights between 0 and 1).
+  // Honesty tends to be somewhat more common than meanness.
+  var colin_honesty_weight = mem(function() { return Beta(5, 2) })
+  var colin_niceness_weight = mem(function() { return Beta(3, 3) })
+  var colin_meanness_weight = mem(function() { return Beta(2, 5) })
+
+  // Normalize weights so they sum to 1.
+  var raw_weights = [colin_honesty_weight(), colin_niceness_weight(), colin_meanness_weight()]
+  var total_weight = sum(raw_weights)
+  var normalized_weights = map(function(w) { return w / total_weight }, raw_weights)
+
+  // Target hearts depends on goal:
+  //   honest -> use actual hearts
+  //   nice   -> shift up by 1 (make Greg feel better)
+  //   mean   -> shift down by 1 (make Greg feel worse)
+  var target_heart = colin_goal() === 'honest' ? hearts :
+                    colin_goal() === 'nice' ? Math.min(5, hearts + 1) :
+                    Math.max(1, hearts - 1)
+
+  // Compute probability of each word: literal meaning fit * goal weight.
+  var word_probs = mapIndexed(function(i, word) {
+    var lm = literal_meaning({word: word, hearts: target_heart})
+    return lm * normalized_weights[i]
+  }, words)
+
+  // Normalize to get a proper distribution.
+  var prob_sum = sum(word_probs)
+  var final_probs = map(function(p) { return p / prob_sum }, word_probs)
+
+  return categorical(final_probs, words)
+}
+
+var model = function() {
+  // Colin's true feeling about the solo (1 heart = worst, 5 hearts = best).
+  var colin_hearts = mem(function() { return 2 })
+
+  // CONDITIONS
+  // Colin actually felt that Greg's solo deserved 2 out of 5 hearts.
+  condition(colin_hearts() == 2)
+  // "Your solo was bad," Colin said to Greg.
+  observe(speaker_model(colin_hearts()), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var colin_goal = Infer({method: 'enumerate', model: function() {
+    return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+  }})
+
+  return {
+    query1: colin_goal.score('honest') > -Infinity ? Math.exp(colin_goal.logProb('honest')) : 0,
+    query2: colin_goal.score('nice') > -Infinity ? Math.exp(colin_goal.logProb('nice')) : 0,
+    query3: colin_goal.score('mean') > -Infinity ? Math.exp(colin_goal.logProb('mean')) : 0
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,131 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Oliver's true feeling about the monologue, on a scale of 1 to 5 hearts.
+    // Drawn from a uniform prior over {1, 2, 3, 4, 5}.
+    var oliver_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // How much Oliver cares about being accurate (honesty goal). Varies per person/situation.
+    // Weight drawn uniformly from [0, 1].
+    var honesty_weight = mem(function() {
+        return uniform(0, 1)
+    })
+
+    // How much Oliver cares about making Robert feel good (niceness goal).
+    var niceness_weight = mem(function() {
+        return uniform(0, 1)
+    })
+
+    // How much Oliver cares about making Robert feel bad (meanness goal).
+    var meanness_weight = mem(function() {
+        return uniform(0, 1)
+    })
+
+    // Whether Oliver's meanness goal was dominant — high meanness weight relative to other goals.
+    var wanted_to_be_mean = function(name) {
+        return meanness_weight() > honesty_weight() && meanness_weight() > niceness_weight()
+    }
+
+    // The five possible utterances Oliver could choose from.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // For each utterance, compute the utility Oliver assigns to saying it.
+    // Utility combines:
+    //   - Honesty: how well the word matches his true feeling (literal_meaning score)
+    //   - Niceness: how positive the word is (makes Robert feel good)
+    //   - Meanness: how negative the word is (makes Robert feel bad)
+    // Positive words get higher niceness utility; negative words get higher meanness utility.
+    var utterance_utility = function(utt) {
+        var hearts = oliver_hearts()
+        var hw = honesty_weight()
+        var nw = niceness_weight()
+        var mw = meanness_weight()
+
+        // How well this word literally describes Oliver's true feeling (0 to 1)
+        var literal_score = literal_meaning({word: utt, hearts: hearts})
+
+        // Positivity of the word: terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1.0
+        var positivity = _.indexOf(['terrible', 'bad', 'okay', 'good', 'amazing'], utt) / 4.0
+
+        // Niceness utility: higher when the word is positive (makes Robert feel good)
+        var niceness_utility = positivity
+
+        // Meanness utility: higher when the word is negative (makes Robert feel bad)
+        var meanness_utility = 1.0 - positivity
+
+        // Combined utility: weighted sum of all three goals
+        return hw * literal_score + nw * niceness_utility + mw * meanness_utility
+    }
+
+    // What Oliver actually said: chosen via softmax over utterance utilities.
+    // Temperature controls randomness in the choice.
+    var what_oliver_said = mem(function() {
+        var utilities = map(utterance_utility, utterances)
+        var temperature = 0.5
+        var scaled_utilities = map(function(u) { return u / temperature }, utilities)
+        return categorical({vs: utterances, ps: scaled_utilities})
+    })
+
+    // CONDITIONS
+    // Oliver wanted to be mean.
+    condition(wanted_to_be_mean('oliver'))
+    // "Your monologue was good," Oliver said to Robert.
+    condition(what_oliver_said() == "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Oliver actually felt about Robert's monologue?
+    return {
+        query1: oliver_hearts()
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,101 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpqewh5qtu.wppl:112
+
+111|     // "Your presentation was terrible," Karen said to Jenny.
+112|     observe(karen_said('karen', 'jenny'), "terrible")
+     ----^
+113|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances about a presentation
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Karen's actual feeling about Jenny's presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Uniform prior since we have no information about how she felt before hearing what she said.
+    var actual_feeling = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for honesty, niceness, and meanness. These vary from person to person and situation to situation.
+    // Each weight is drawn from a Beta distribution centered around moderate importance.
+    var goal_weights = mem(function({person}) {
+        return {
+            honesty: gamma({shape: 2, scale: 0.5}),   // mean ~1.0
+            niceness: gamma({shape: 2, scale: 0.5}),  // mean ~1.0
+            meanness: gamma({shape: 2, scale: 0.5})   // mean ~1.0
+        }
+    })
+
+    // Whether a person wanted to be nice: their niceness weight is high relative to other goals.
+    var wanted_to_be_nice = function(person) {
+        var weights = goal_weights({person: person})
+        return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+    }
+
+    // Utility of each utterance given the speaker's actual feeling and goal weights.
+    // Combines three goals:
+    //   - Honesty: prefer words whose literal meaning matches the true feeling
+    //   - Niceness: prefer positive-sounding words (to make the listener feel good)
+    //   - Meanness: prefer negative-sounding words (to make the listener feel bad)
+    var utterance_utility = function(hearts, weights, utt) {
+        // How well this word literally describes the true feeling (0 to 1)
+        var lit = literal_meaning({word: utt, hearts: hearts})
+
+        // How positive or negative the word sounds (from -1 very negative to +1 very positive)
+        var positivity = categorical({vs: [-1, -0.5, 0, 0.5, 1], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+        // We use a fixed mapping instead: map each utterance to its valence
+        var valence = utt === 'terrible' ? -1 :
+                      utt === 'bad' ? -0.5 :
+                      utt === 'okay' ? 0 :
+                      utt === 'good' ? 0.5 :
+                      1
+
+        // Weighted combination of goals
+        return weights.honesty * lit +
+               weights.niceness * valence +
+               weights.meanness * (-valence)
+    }
+
+    // Distribution over what Karen could say, given her actual feeling and goal weights.
+    // Uses a softmax (rational choice) over utilities with noise parameter beta.
+    var karen_said = function(speaker, listener) {
+        var hearts = actual_feeling({person: speaker})
+        var weights = goal_weights({person: speaker})
+        var beta = 5  // rationality / noise parameter
+
+        return categorical(
+            map(function(utt) {
+                return Math.exp(beta * utterance_utility(hearts, weights, utt))
+            }, utterances),
+            utterances
+        )
+    }
+
+    // CONDITIONS
+    // Karen wanted to be nice.
+    condition(wanted_to_be_nice('karen'))
+    // "Your presentation was terrible," Karen said to Jenny.
+    observe(karen_said('karen', 'jenny'), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Karen actually felt about Jenny's presentation?
+    return {
+        query1: actual_feeling({person: 'karen'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

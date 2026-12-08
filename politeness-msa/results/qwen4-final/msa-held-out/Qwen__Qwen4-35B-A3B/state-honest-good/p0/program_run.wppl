@@ -1,0 +1,110 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Sarah's true feeling about Lucy's monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over the five levels before any social considerations.
+    var felt_hearts = mem(function({person, about}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Sarah wants to be honest. We give a prior that most people generally want to be honest.
+    var wanted_to_be_honest = mem(function(person) {
+      return flip(0.7)
+    })
+
+    // The set of words Sarah could use to describe the monologue.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How Sarah chooses what to say given her felt hearts and honesty disposition.
+    // If she wants to be honest, she picks the word whose literal meaning best matches her true feeling.
+    // If she does not want to be honest, she may shift her assessment upward (to be nicer).
+    var said_about_monologue = mem(function({person, about}) {
+      var hearts = felt_hearts({person: person, about: about})
+      var honest = wanted_to_be_honest(person)
+
+      return Infer({method: 'enumerate', model: function() {
+        var word = categorical({vs: utterances, ps: map(function(w) { return 1 }, utterances)})
+        // Compute how well each word fits the true feeling via literal_meaning
+        var fit = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, utterances)
+
+        if (honest) {
+          // Honest speaker: weight by how well the word matches their true feeling
+          factor(sum(mapIndexed(function(i, f) {
+            return Math.log(Math.max(f, 0.001))
+          }, fit)))
+        } else {
+          // Dishonest speaker: may inflate (say something better than they feel)
+          // Use a shifted hearts value (one level up) as the basis for word choice
+          var inflated_hearts = Math.min(hearts + 1, 5)
+          var inflated_fit = map(function(w) { return literal_meaning({word: w, hearts: inflated_hearts}) }, utterances)
+          factor(sum(mapIndexed(function(i, f) {
+            return Math.log(Math.max(f, 0.001))
+          }, inflated_fit)))
+        }
+
+        return word
+      }})
+    })
+
+    // CONDITIONS
+    // Sarah wanted to be honest.
+    condition(wanted_to_be_honest('sarah'))
+    // "Your monologue was good," Sarah said to Lucy.
+    observe(said_about_monologue({person: 'sarah', about: 'lucy'}), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's monologue?
+    return {
+      query1: felt_hearts({person: 'sarah', about: 'lucy'})
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

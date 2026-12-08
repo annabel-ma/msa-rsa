@@ -1,0 +1,94 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmprg2iwzr8.wppl:85
+
+84| 
+85|         return categorical({ps: probs, vs: words})
+    ---------------^
+86|     })
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+
+    // Fiona's felt hearts about Yvonne's recital performance (1 heart = worst, 5 hearts = best).
+    var fiona_hearts = mem(function(person) {
+        return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Fiona's communicative goal prior: honest, nice, or mean.
+    var fiona_goal_prior = mem(function(person) {
+        return categorical({ps: [0.5, 0.35, 0.15], vs: ['honest', 'nice', 'mean']})
+    })
+
+    // Available words Fiona could use to describe the performance.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Fiona's felt hearts and her goal, compute a distribution over what word she would say.
+    // For each candidate word, we compute how well it matches the "effective hearts" she wants to convey,
+    // which depends on her goal.
+    var fiona_said = mem(function(person) {
+        var hearts = fiona_hearts(person)
+        var goal = fiona_goal_prior(person)
+
+        // Determine the effective hearts level that drives word choice based on goal.
+        // - Honest: uses true hearts directly.
+        // - Nice: inflates toward positive end of scale (more positive than feels).
+        // - Mean: deflates toward negative end of scale (more negative than feels).
+        var inflation_strength = 0.6  // How strongly the goal shifts perception.
+        var effective_hearts = goal == 'nice' ? hearts + inflation_strength * (5 - hearts) :
+                               goal == 'mean' ? hearts - inflation_strength * (hearts - 1) :
+                                               hearts
+
+        // Map each word to its typical heart value (1-5) and compute likelihood.
+        // Use literal_meaning to get how well each word describes the effective feeling.
+        var word_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: effective_hearts})
+        }, words)
+
+        // Convert scores to a probability distribution over words.
+        // Add small epsilon to avoid zero probabilities.
+        var epsilon = 0.01
+        var adjusted_scores = map(function(s) { return s + epsilon }, word_scores)
+        var total = sum(adjusted_scores)
+        var probs = map(function(s) { return s / total }, adjusted_scores)
+
+        return categorical({ps: probs, vs: words})
+    })
+
+    // Fiona's actual goal, which is the same as the prior draw (used in queries).
+    var fiona_goal = mem(function(person) {
+        return fiona_goal_prior(person)
+    })
+
+    // CONDITIONS
+    // Fiona actually felt that Yvonne's recital performance deserved 3 out of 5 hearts.
+    condition(fiona_hearts('fiona') == 3)
+
+    // "Your recital performance was good," Fiona said to Yvonne.
+    observe(fiona_said('fiona'), 'good')
+
+    // QUERIES
+    // Query 1: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: fiona_goal('fiona') == 'honest',
+        query2: fiona_goal('fiona') == 'nice',
+        query3: fiona_goal('fiona') == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

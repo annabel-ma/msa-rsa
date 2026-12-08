@@ -1,0 +1,96 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 72: Unexpected token ===
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.expect (original-msa-replication/node_modules/esprima/dist/esprima.js:716:19)
+    at Parser.expectCommaSeparator (original-msa-replication/node_modules/esprima/dist/esprima.js:735:19)
+    at Parser.parseObjectInitializer (original-msa-replication/node_modules/esprima/dist/esprima.js:1135:23)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:905:38)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37) {
+  index: 2452,
+  lineNumber: 72,
+  description: 'Unexpected token ==='
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Bob's communicative goal inference given his true hearts and utterance
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Bob's true evaluation of John's presentation on a 1-5 heart scale (1=worst, 5=best).
+    var bobs_hearts = mem(function(about) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior over Bob's communicative goals: honest, nice, or mean.
+    var bobs_goal_prior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    }
+
+    // Bob's communicative goal is drawn from the prior.
+    var bobs_goal = mem(function(about) {
+      return bobs_goal_prior()
+    })
+
+    // The set of words Bob could use to describe the presentation.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Bob's true hearts and his goal, what word does he say?
+    // Uses factor() to weight words based on goal-appropriate biases and literal meaning.
+    var bobs_speech = function({hearts, goal}) {
+      Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(words)
+
+        // Base bias toward certain words depending on goal
+        var goal_bias = conditionals({
+          goal === 'honest' ? 0 :
+          goal === 'nice'   ? [0.02, 0.05, 0.15, 0.38, 0.40][words.indexOf(word)] :
+                              [0.40, 0.38, 0.15, 0.05, 0.02][words.indexOf(word)],
+          _ : 0
+        })
+
+        // How well the word matches the true feeling (for honest speakers this dominates;
+        // for nice/mean speakers it provides a small secondary signal)
+        var lm_weight = goal === 'honest' ? 10 : 0.1
+        var lm = literal_meaning({word: word, hearts: hearts})
+
+        factor(goal_bias + lm_weight * lm)
+        return word
+      }})
+    }
+
+    // CONDITIONS
+    // Bob actually felt that John's presentation deserved 1 out of 5 hearts.
+    condition(bobs_hearts('john') == 1)
+    // "Your presentation was amazing," Bob said to John.
+    observe(bobs_speech({hearts: bobs_hearts('john'), goal: bobs_goal('john')}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Bob said, how likely do you think it is that Bob's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Bob said, how likely do you think it is that Bob's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Bob said, how likely do you think it is that Bob's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: bobs_goal('john') == 'honest',
+        query2: bobs_goal('john') == 'nice',
+        query3: bobs_goal('john') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key changes:**
+1. **Replaced `if/else if/else` with `conditionals`**: Instead of branching into separate `categorical` calls, `bobs_speech` now always runs a single `Infer` block with `factor()`, returning a proper enumerable distribution that supports `.score()`.
+2. **Used `factor` instead of manual probability normalization**: The `factor` call adds log-probability weights for each word based on the goal-specific bias and the `literal_meaning` match, avoiding the need to manually construct normalized probability vectors.
+3. **Honest speaker behavior preserved**: With `lm_weight = 10` and no goal bias, the honest speaker's word choice is dominated by `literal_meaning`, making "amazing" very unlikely when hearts = 1. Nice and mean speakers get strong fixed biases toward positive/negative words respectively, with a small literal-meaning component (`lm_weight = 0.1`).
+<END_WEBPPL_MODEL>

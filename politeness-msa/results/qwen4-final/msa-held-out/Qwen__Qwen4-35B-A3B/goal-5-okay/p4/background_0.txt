@@ -1,0 +1,110 @@
+# score: 4.0
+<START_SCRATCHPAD>
+Grace has just seen Heather's presentation. Her genuine feeling about it is captured as a number of hearts on a scale from 1 (worst) to 5 (best). This true feeling is what Grace internally experienced.
+
+When asked how the presentation was, Grace must choose both a goal and an utterance. Grace's goal can be one of three things: honest, nice, or mean. The prior probability of each goal is drawn uniformly (or near-uniformly) — each goal starts with equal likelihood before considering context.
+
+Grace's choice of words depends on her goal and her true feeling. If Grace's goal is to be honest, she picks a word whose literal meaning best matches her true feeling. The mapping from hearts to words uses the `literal_meaning` function: given a candidate word and a heart rating, it returns how well that word describes the feeling (between 0 and 1). For example, "amazing" would have high literal meaning at 5 hearts, while "terrible" would have low literal meaning at 5 hearts. When being honest, Grace selects the word that maximizes its literal meaning for her true feeling, with some noise (she doesn't always pick perfectly).
+
+If Grace's goal is to be nice, she picks a positive-sounding word regardless of her true feeling. She might say "good" or "amazing" even if she truly felt the presentation was mediocre. The specific word chosen when being nice still depends somewhat on her true feeling but is biased upward — she prefers words with higher literal meaning than her feeling warrants.
+
+If Grace's goal is to be mean, she picks a negative-sounding word regardless of her true feeling. She might say "bad" or "terrible" even if she truly thought the presentation was great. Again, the specific word is biased downward relative to her true feeling.
+
+The key inference problem: we observe that Grace said "okay" and we know her true feeling was 5 hearts. Saying "okay" when you genuinely felt it deserved 5 hearts is inconsistent with being fully honest (an honest person with 5 hearts would likely say "amazing" or "good"). It is also inconsistent with being nice (a nice person would exaggerate upward, not downplay). But it could be consistent with being mean — deliberately underselling something good to hurt the presenter's feelings. However, there may be other explanations too: perhaps Grace had secondary considerations, or the noise in honest communication is large enough that "okay" is not impossible under honesty.
+
+So the model works as follows: Grace's true hearts are observed (conditioned on 5). Grace's goal is drawn from a prior over {honest, nice, mean}. Given the goal and the true hearts, Grace chooses a word from {terrible, bad, okay, good, amazing} according to a distribution that depends on the goal. Under honesty, the word distribution peaks at the word with highest literal meaning for 5 hearts (i.e., "amazing") but spreads probability to neighboring words. Under niceness, the distribution shifts toward positive words. Under meanness, the distribution shifts toward negative words. We then observe that Grace said "okay," which updates our beliefs about her goal.
+
+More specifically:
+- Grace's true hearts: conditioned to be 5.
+- Grace's goal: categorical over {honest, nice, mean} with uniform prior.
+- Given goal and hearts, Grace's utterance distribution:
+  - Honest: weight each word by its literal_meaning({word: w, hearts: hearts}), normalized. So "amazing" gets highest weight at 5 hearts.
+  - Nice: weight each word by (1 - literal_meaning({word: w, hearts: hearts})) + small epsilon, or equivalently boost positive words. Actually, better: nice means Grace wants Heather to feel good, so she picks words with high valence. Weight by literal_meaning({word: w, hearts: 5}) regardless of true feeling, or shift the effective hearts upward. A cleaner approach: under nice, use literal_meaning with a boosted hearts value (e.g., hearts + 2, capped at 5), so she talks up the presentation. Under mean, use literal_meaning with a reduced hearts value (e.g., hearts - 2, floored at 1), so she talks down.
+  
+  Actually, let me reconsider. The goal determines how Grace maps her true feeling to words:
+  - Honest: P(word | hearts) ∝ literal_meaning({word, hearts})
+  - Nice: P(word | hearts) ∝ literal_meaning({word, max(hearts, some_positive_threshold)}) — she inflates her assessment. Or more naturally, she weights words by their positivity rather than their match to truth. Let's say: nice means she weights words proportional to their own positivity (how positive the word is on its own), independent of her true feeling. So "amazing" and "good" get high weight, "terrible" and "bad" get low weight.
+  - Mean: P(word | hearts) ∝ words weighted by their negativity, independent of true feeling. So "terrible" and "bad" get high weight.
+
+  But this seems too strong — even a mean person wouldn't necessarily say the most negative word possible. Let me think about this differently. Perhaps:
+  - Honest: P(word) ∝ literal_meaning({word, hearts})
+  - Nice: P(word) ∝ literal_meaning({word, 5}) — she evaluates as if it were perfect, regardless of true feeling. But wait, her true feeling IS 5 here, so this wouldn't differentiate. 
+  
+  Better approach: The goal affects how much Grace adjusts her report away from the truth:
+  - Honest: reports truthfully, P(word) ∝ literal_meaning({word, hearts})
+  - Nice: inflates, P(word) ∝ literal_meaning({word, min(hearts + adjustment, 5)}) where adjustment pushes toward positive. Since hearts=5 already, maybe nice means she uses a very positive frame: P(word) ∝ literal_meaning({word, 5}) with less noise/sharper peak on positive words.
+  - Mean: deflates, P(word) ∝ literal_meaning({word, max(hearts - adjustment, 1)}). With hearts=5 and adjustment=3, she'd evaluate as if hearts=2, making "bad" or "okay" more likely.
+
+  Hmm, but since hearts=5 is already the maximum, the nice case would look identical to honest. That's actually fine — it means observing "okay" rules out both honest AND nice (since both would predict positive words when hearts=5), leaving mean as the most likely explanation. But we should still allow some probability for all goals.
+
+  Let me refine: perhaps the adjustment is multiplicative or additive on the hearts scale:
+  - Honest: effective_hearts = hearts (no change)
+  - Nice: effective_hearts = min(hearts + 1, 5) — slight inflation. At hearts=5, stays 5.
+  - Mean: effective_hearts = max(hearts - 3, 1) — significant deflation. At hearts=5, becomes 2.
+
+  Then P(word | goal, hearts) ∝ literal_meaning({word: word, hearts: effective_hearts})
+
+  With hearts=5:
+  - Honest: effective=5, so "amazing" most likely
+  - Nice: effective=5, so "amazing" most likely  
+  - Mean: effective=2, so "bad" or "okay" more likely
+
+  Observing "okay" would then strongly favor mean over honest/nice.
+
+  Actually, I want to add some temperature/noise parameter so it's not deterministic. Let's raise the literal_meaning values to some power (like 3 or 4) to control sharpness, then normalize.
+
+  Also, I should consider that even a mean person might not always say the worst thing — there's residual randomness. And even an honest person might occasionally misspeak. So the temperature parameter handles this.
+
+  Let me also consider: maybe the goals aren't just about truth-distortion but also about social motivations. Being "nice" could mean Grace avoids saying something that would hurt Heather's feelings. Being "mean" could mean Grace wants to bring Heather down. Being "honest" means Grace just reports her true assessment.
+
+  Final structure:
+  - hearts('grace'): the true feeling, conditioned to 5
+  - grace_goal(): categorical over {honest, nice, mean}, uniform prior
+  - grace_said_to_heather(): distribution over {terrible, bad, okay, good, amazing} depending on goal and hearts
+    - Compute effective_hearts based on goal
+    - Compute P(word) ∝ literal_meaning({word, effective_hearts})^temperature, normalized
+  - observe(grace_said_to_heather(), "okay")
+  - condition(hearts('grace') == 5)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts
+- grace_goal
+  - depends on: (prior only)
+- effective_hearts
+  - depends on: hearts, grace_goal
+- word_distribution
+  - depends on: effective_hearts, literal_meaning
+- grace_said_to_heather
+  - depends on: word_distribution
+</START_CONCEPT_TRACE>
+
+Wait, I need to re-examine the concept trace format. Looking at the examples, concepts listed are function names, and dependencies show which functions they call. Let me redo this properly.
+
+Actually, looking more carefully at the parse, the functions needed are:
+- `hearts('grace')` — used in condition
+- `grace_said_to_heather()` — used in observe
+- `grace_goal()` — used in queries
+
+Let me restructure the concept trace to match these function names:
+
+<START_CONCEPT_TRACE>
+- hearts
+- grace_goal
+- grace_said_to_heather
+  - depends on: hearts, grace_goal, literal_meaning
+</START_CONCEPT_TRACE>
+
+Hmm, but `grace_goal` doesn't depend on anything else — it's just a prior draw. And `hearts` is also just a prior/conditioned variable. Let me look at how the examples handle this...
+
+In the apple example, `state` depends on `statePrior`, and `access` depends on `accessPrior`. In the diving example, `intrinsic_skill` is standalone. So standalone variables are fine.
+
+But `grace_said_to_heather` needs to depend on both `hearts` and `grace_goal` to compute the word distribution. Let me finalize:
+
+<START_CONCEPT_TRACE>
+- hearts
+- grace_goal
+- grace_said_to_heather
+  - depends on: hearts, grace_goal, literal_meaning
+</START_CONCEPT_TRACE>
+<END_SCRATCHPAD>

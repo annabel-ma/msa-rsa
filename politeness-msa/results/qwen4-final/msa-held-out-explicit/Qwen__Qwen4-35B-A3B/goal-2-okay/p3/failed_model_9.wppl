@@ -1,0 +1,79 @@
+/* ERROR:
+exit code 0
+*/
+<START_WEBPPL_MODEL>
+// Mika's true feeling about Hailey's app: 1 heart (worst) to 5 hearts (best).
+var mika_hearts = function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// The five possible utterances and the typical hearts value each one conveys.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Each goal has a weight; how much honesty, niceness, and meanness matter to Mika here.
+var goal_weights = function() {
+  var w0 = gamma({shape: 2, scale: 1})
+  var w1 = gamma({shape: 2, scale: 1})
+  var w2 = gamma({shape: 2, scale: 1})
+  return {honest: w0, nice: w1, mean: w2}
+}
+
+// Which of the three goals carries the most weight.
+var dominant_goal = function(weights) {
+  return argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+}
+
+// The effective hearts value Mika aims for when choosing words.
+// Honesty centers on the true rating; niceness shifts upward; meanness shifts downward.
+// Shift magnitude is proportional to how much the dominant goal exceeds the average weight.
+var effective_hearts = function(true_hearts, weights) {
+  var dom = dominant_goal(weights)
+  var avg_weight = mean(map(function(g) { return weights[g] }, ['honest', 'nice', 'mean']))
+  var shift_magnitude = Math.max(weights[dom] - avg_weight, 0)
+  var direction = dom === 'nice' ? 1 : dom === 'mean' ? -1 : 0
+  return true_hearts + direction * shift_magnitude
+}
+
+// Mika's utterance given their true feeling and goal weights.
+// Uses literal_meaning scores with a floor to avoid zero-probability issues.
+var mika_said = function(true_hearts, weights) {
+  return Infer({method: 'enumerate', model: function() {
+    var eff = effective_hearts(true_hearts, weights)
+    // Clamp eff_hearts to [1, 5] so literal_meaning always gets a valid input
+    var clamped = Math.min(Math.max(eff, 1), 5)
+    var utt = uniformDraw(utterances)
+    var lm = literal_meaning({word: utt, hearts: clamped})
+    // Use log(lm + small_floor) as the factor so that unlikely-but-not-impossible words still have some chance
+    // Guard against NaN by ensuring lm is a finite number
+    var safe_lm = (typeof lm === 'number' && isFinite(lm)) ? lm : 0
+    factor(Math.log(safe_lm + 0.05))
+    return utt
+  }})
+}
+
+var model = function() {
+  // Draw Mika's true feeling and goal weights inside the model
+  var true_hearts = mika_hearts('hailey')
+  var weights = goal_weights()
+
+  // CONDITIONS
+  // Mika actually felt that Hailey's app deserved 2 out of 5 hearts.
+  condition(mika_hearts('hailey') == 2)
+  // "Your app was okay," Mika said to Hailey.
+  observe(mika_said(true_hearts, weights), 'okay')
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: dominant_goal(weights) == 'honest',
+    query2: dominant_goal(weights) == 'nice',
+    query3: dominant_goal(weights) == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,75 @@
+<START_WEBPPL_MODEL>
+// Helper: map from word to the heart value it literally conveys (1-5 scale)
+var word_to_hearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+var all_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Colin's prior over how many hearts he actually feels about the app (1-5), roughly uniform
+var colin_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Colin wants to be mean or nice (roughly equally likely as baseline)
+var wanted_to_be_mean = function(speaker) {
+  return flip(0.5)
+}
+
+// Pragmatic speaker model: given actual hearts and whether they want to be mean,
+// choose a word balancing accuracy (literal meaning match) and social goal.
+// Returns a distribution over utterances so that observe() can use it.
+var speaker_said = cache(function({speaker, words, hearts, mean}) {
+  // For each possible word, compute utility
+  var utilities = map(function(word) {
+    var word_heart_value = word_to_hearts[word]
+
+    // Accuracy component: how well does this word match the true feeling?
+    // literal_meaning returns how well a word describes a feeling (0-1)
+    var accuracy = literal_meaning({word: word, hearts: hearts})
+
+    // Social goal component: if mean, prefer lower-heart words; if nice, prefer higher-heart words
+    var social_bonus = mean ? (6 - word_heart_value) / 5.0 : (word_heart_value - 1) / 5.0
+
+    // Combine: weight accuracy and social goal
+    return accuracy + social_bonus
+  }, all_words)
+
+  // Convert to probabilities via softmax-like approach
+  var max_util = max(function(w) { return w }, utilities)
+  var probs = map(function(u) { return Math.exp(u - max_util) }, utilities)
+  var total = sum(probs)
+  var normalized_probs = map(function(p) { return p / total }, probs)
+
+  // Return an Infer-wrapped distribution so that observe() can call .score() on it
+  return Infer({method: 'enumerate', model: function() {
+    categorical({vs: all_words, ps: normalized_probs})
+  }})
+})
+
+var model = function() {
+  // Colin's actual feeling about the app (1-5 hearts)
+  var colin_hearts = colin_hearts_prior()
+
+  // CONDITIONS
+  // Colin wanted to be mean.
+  condition(wanted_to_be_mean('colin'))
+
+  // "Your app was amazing," Colin said to Greg.
+  observe(speaker_said({speaker: 'colin', words: 'amazing', hearts: colin_hearts, mean: wanted_to_be_mean('colin')}), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Colin actually felt about Greg's app?
+  return {
+    query1: colin_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

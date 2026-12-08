@@ -1,0 +1,101 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, Tom has heard Bill's cello solo and is being asked for his opinion. We need to model Tom's internal assessment of the performance, his communicative goal, and how that goal interacts with his true feelings to produce an utterance.
+
+Tom's actual feeling about the solo is represented as a "hearts" value on a scale from 1 (worst) to 5 (best). This is given as evidence: Tom felt it deserved 5 hearts.
+
+Tom has a communicative goal when answering Bill's question. His goal could be to be honest (report his true opinion accurately), to be nice (say something positive regardless of his true feelings, perhaps to spare Bill's feelings or be polite), or to be mean (say something negative, perhaps to hurt Bill or be sarcastic). The prior probability of each goal can be modeled as roughly equal, though social norms might make "nice" slightly more common than "mean."
+
+Given Tom's goal and his true hearts rating, Tom chooses a word from the set {terrible, bad, okay, good, amazing}. Each word corresponds to a range of hearts values. The `literal_meaning` function maps a word and a hearts value to a score between 0 and 1 indicating how well the word describes that feeling level. A speaker selects a word based on their goal:
+- If honest: Tom picks the word whose literal meaning best matches his actual hearts rating.
+- If nice: Tom picks the most positive word he can reasonably justify, even if his true feeling is lower (but here his feeling is already 5/5, so nice and honest may converge).
+- If mean: Tom picks a negative word, even if his true feeling is high.
+
+The key reasoning challenge is that we observe Tom said "amazing" and know his true feeling was 5 hearts. We must infer which goal is most likely given both pieces of evidence. Since 5 hearts genuinely deserves "amazing," an honest speaker would say "amazing." A nice speaker would also say "amazing" (since the feeling is already great). A mean speaker would be unlikely to say "amazing" because that contradicts meanness. So the posterior should strongly favor honest and nice over mean.
+
+<START_CONCEPT_TRACE>
+- hearts
+  - depends on: nothing (given by condition)
+
+- tom_goal_prior
+  - categorical distribution over ['honest', 'nice', 'mean']
+
+- word_for_hearts
+  - depends on: hearts, tom_goal
+
+- speaker
+  - depends on: tom_goal_prior, word_for_hearts
+
+- tom_goal
+  - depends on: tom_goal_prior, word_for_hearts
+
+- tom_word
+  - depends on: tom_goal, word_for_hearts
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: map hearts to words via literal_meaning
+var wordForHearts = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    // Score each word by how well it matches the hearts value, modulated by goal
+    return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(words);
+        var match = literal_meaning({word: word, hearts: hearts});
+        if (goal === 'honest') {
+            // Honest speakers pick the word that best matches their true feeling
+            factor(match * 10);
+        } else if (goal === 'nice') {
+            // Nice speakers prefer positive words; weight by positivity + some match
+            var positivity = indexOf(word, ['terrible','bad','okay','good','amazing']) / 4;
+            factor((positivity * 5) + (match * 3));
+        } else if (goal === 'mean') {
+            // Mean speakers prefer negative words
+            var negativity = 1 - (indexOf(word, ['terrible','bad','okay','good','amazing']) / 4);
+            factor((negativity * 5) + (match * 2));
+        }
+        return word;
+    }});
+};
+
+var indexOf = function(item, list) {
+    // Find index of item in list
+    var found = mapIndexed(function(i, x) { return x === item ? i : -1; }, list);
+    return argMax(function(x) { return x; }, found);
+};
+
+var model = function() {
+    // Tom's true feeling: conditioned to be 5 hearts
+    var tom_hearts = mem(function() { return 5; });
+    condition(tom_hearts === 5);
+    
+    // Tom's goal
+    var tom_goal = mem(function() {
+        return categorical([0.4, 0.4, 0.2], ['honest', 'nice', 'mean']);
+    });
+    
+    // Tom says a word based on his goal and hearts
+    var tom_word_dist = wordForHearts(tom_hearts, tom_goal);
+    var tom_word = mem(function() { return sample(tom_word_dist); });
+    
+    // Observe that Tom said "amazing"
+    observe(tom_word_dist, 'amazing');
+    
+    return {tom_goal: tom_goal, tom_word: tom_word};
+};
+
+// Query 1: likelihood goal was honest
+var dist1 = Infer({method: 'rejection', samples: 5000, model: model});
+var q1 = dist1.filter(function(s) { return s.tom_goal === 'honest'; }).length / dist1.length;
+console.log("Query 1 - P(honest):", q1);
+
+// Query 2: likelihood goal was nice
+var q2 = dist1.filter(function(s) { return s.tom_goal === 'nice'; }).length / dist1.length;
+console.log("Query 2 - P(nice):", q2);
+
+// Query 3: likelihood goal was mean
+var q3 = dist1.filter(function(s) { return s.tom_goal === 'mean'; }).length / dist1.length;
+console.log("Query 3 - P(mean):", q3);
+```
+<END_SCRATCHPAD>

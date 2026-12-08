@@ -1,0 +1,58 @@
+<START_WEBPPL_MODEL>
+// Helper: the set of possible utterances and their canonical heart values
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_hearts = [1, 2, 3, 4, 5]
+
+// Steven's actual feeling about the song (1-5 hearts), uniform prior
+var stevens_hearts = mem(function({speaker}) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Steven's honesty disposition
+var honesty = mem(function({speaker}) {
+  return categorical({vs: ['honest', 'polite', 'unkind'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Given actual hearts and a disposition, what does the speaker say?
+// Uses literal_meaning to score each utterance against the (possibly shifted) hearts.
+var speaker_said = function({speaker, listener, topic}) {
+  var hearts = stevens_hearts({speaker: speaker})
+  var disposition = honesty({speaker: speaker})
+
+  // Shift hearts based on disposition: polite shifts up, unkind shifts down
+  var effective_hearts = disposition === 'polite' ? Math.min(hearts + 1, 5) :
+                         disposition === 'unkind' ? Math.max(hearts - 1, 1) :
+                         hearts
+
+  // Return an Infer-based distribution so that .score() works properly
+  return Infer({method: 'enumerate', model: function() {
+    var chosen = uniformDraw(utterances)
+    var lm = literal_meaning({word: chosen, hearts: effective_hearts})
+    // Add a small floor so no word has exactly zero probability
+    factor(Math.log(lm + 0.01))
+    return chosen
+  }})
+}
+
+var model = function() {
+  // Draw latent variables
+  var hearts = stevens_hearts({speaker: 'steven'})
+  var disp = honesty({speaker: 'steven'})
+
+  // CONDITIONS
+  // Steven wanted to be honest.
+  condition(honesty({speaker: 'steven'}) == 'honest')
+  // "Your song was good," Steven said to Zack.
+  observe(speaker_said({speaker: 'steven', listener: 'zack', topic: 'song'}), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's song?
+  return {
+    query1: stevens_hearts({speaker: 'steven'})
+  }
+}
+
+var posterior = Infer({model: model, method: "enumerate"})
+viz(posterior)
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,115 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpti4iyjn7.wppl:122
+
+121|   // "Your presentation was bad," Kelly said to Justine.
+122|   observe(kelly_said(), "bad")
+     --^
+123|
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of words Kelly could use, ordered from worst to best.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given Kelly's actual feeling (hearts) and her goal intensities,
+// compute the probability distribution over words she might say.
+// Each goal "pushes" toward certain words:
+// - Honesty pushes toward the word matching the true feeling.
+// - Niceness pushes toward words more positive than the true feeling.
+// - Meanness pushes toward words more negative than the true feeling.
+var kellyWordChoiceDist = function(hearts, honest_intensity, nice_intensity, mean_intensity) {
+  var logProbs = map(function(word) {
+    // Find the center heart value for this word (1-5 scale)
+    var heartLevels = [1, 2, 3, 4, 5]
+    var word_heart = argMax(function(h) { return literal_meaning({word: word, hearts: h}) }, heartLevels)
+
+    // Honesty component: how well does this word match the true feeling?
+    var honesty_score = Math.pow(literal_meaning({word: word, hearts: hearts}), honest_intensity + 1)
+
+    // Niceness component: words more positive than the feeling get boosted.
+    var niceness_shift = Math.max(0, word_heart - hearts) / 4
+    var niceness_score = Math.exp(niceness_shift * nice_intensity)
+
+    // Meanness component: words more negative than the feeling get boosted.
+    var meanness_shift = Math.max(0, hearts - word_heart) / 4
+    var meanness_score = Math.exp(meanness_shift * mean_intensity)
+
+    // Combined score: product of all three components
+    var combinedScore = honesty_score * niceness_score * meanness_score
+    return Math.log(combinedScore)
+  }, words)
+
+  // Normalize log-probabilities
+  var maxLog = max(function(w) { return w }, logProbs)
+  var probs = map(function(lp) { return Math.exp(lp - maxLog) }, logProbs)
+  var total = sum(probs)
+  var normProbs = map(function(p) { return p / total }, probs)
+
+  return categorical({vs: words, ps: normProbs})
+}
+
+var model = function() {
+  // Kelly's actual feeling about the presentation (1-5 hearts scale)
+  var kelly_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Kelly's goal intensities (how much each goal matters in this situation).
+  // Each is drawn independently from a gamma distribution (positive, right-skewed).
+  // Gamma(shape=2, scale=2) gives mean ~4, variance ~8.
+  var honest_intensity = mem(function() {
+    return gamma({shape: 2, scale: 2})
+  })
+  var nice_intensity = mem(function() {
+    return gamma({shape: 2, scale: 2})
+  })
+  var mean_intensity = mem(function() {
+    return gamma({shape: 2, scale: 2})
+  })
+
+  // Determine which word Kelly said based on her feeling and goals.
+  var kelly_said = mem(function() {
+    return kellyWordChoiceDist(kelly_hearts(), honest_intensity(), nice_intensity(), mean_intensity())
+  })
+
+  // Determine the dominant goal by comparing intensities.
+  // Probability proportional to intensity relative to max (softmax-like).
+  var dominant_goal = mem(function() {
+    var h = honest_intensity()
+    var n = nice_intensity()
+    var m = mean_intensity()
+    var max_val = Math.max(h, n, m)
+    var probs = [Math.exp(h - max_val), Math.exp(n - max_val), Math.exp(m - max_val)]
+    var total = sum(probs)
+    var norm_probs = map(function(p) { return p / total }, probs)
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: norm_probs})
+  })
+
+  // CONDITIONS
+  // Kelly actually felt that Justine's presentation deserved 4 out of 5 hearts.
+  condition(kelly_hearts() == 4)
+  // "Your presentation was bad," Kelly said to Justine.
+  observe(kelly_said(), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: dominant_goal() == 'honest',
+    query2: dominant_goal() == 'nice',
+    query3: dominant_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

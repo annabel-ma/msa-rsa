@@ -1,0 +1,69 @@
+# score: 8.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Justine) has an internal feeling about someone else's (Kelly's) performance, and then chooses what to say based on that feeling and her communicative goals.
+
+**Internal feeling (hearts):** Justine has a private evaluation of the recital performance on a scale from 1 heart (worst) to 5 hearts (best). This is conditioned to be exactly 4 hearts in our case. The hearts represent how much she genuinely thinks the performance deserved.
+
+**Communicative goals:** Justine has a set of goals that influence what she says. These include:
+- **Honest:** She wants to accurately convey how good the performance really was.
+- **Nice:** She wants to make Kelly feel good about the performance.
+- **Mean:** She wants to make Kelly feel bad about the performance.
+
+Each goal has a weight/importance that varies by person and situation. The relative importance of these goals determines which utterance she produces. We model this as a categorical choice over goals, where each goal has some prior probability, and then the chosen goal interacts with the hearts to determine the utterance.
+
+**Utterance selection:** Given the hearts (her true feeling) and the dominant goal, Justine selects one of five possible utterances: "terrible," "bad," "okay," "good," or "amazing." The mapping from hearts to utterances depends on the goal:
+- If being **honest**, she picks the utterance whose literal meaning best matches the actual hearts level. The `literal_meaning` function tells us how well each word describes a given hearts level (e.g., for 4 hearts, "good" might have high literal meaning, "amazing" moderate, "okay" lower, etc.). She chooses among words proportional to their literal meaning match.
+- If being **nice**, she tends to choose words that are more positive than the actual feeling would warrant — she inflates the evaluation. She might pick a word whose implied hearts level is higher than the true hearts.
+- If being **mean**, she tends to choose words that are more negative than warranted — she deflates the evaluation.
+
+More precisely, we can model the speaker's utility for saying word w when the true feeling is h hearts under goal g:
+- Under honesty: utility = literal_meaning({word: w, hearts: h}) — she wants the word to accurately reflect her feeling.
+- Under niceness: utility involves wanting the listener to feel good, so she prefers positive words regardless of truth. The utility could be modeled as preferring words that imply a higher hearts rating than the truth.
+- Under meanness: utility involves wanting the listener to feel bad, so she prefers negative words.
+
+We can formalize this: for each goal, there is a target hearts value that the speaker wants the listener to infer. Under honesty, the target equals the true hearts. Under niceness, the target is shifted upward (e.g., +1 or +2 hearts). Under meanness, the target is shifted downward. Then the speaker chooses the word that maximizes literal_meaning({word: w, hearts: target}), possibly with some noise/softmax.
+
+Alternatively, we can think of it as: each goal has a different "effective hearts" that drives word choice. For honest, effective_hearts = true hearts. For nice, effective_hearts = min(5, true_hearts + bonus). For mean, effective_hearts = max(1, true_hearts - penalty). Then the word is chosen with probability proportional to literal_meaning({word: w, hearts: effective_hearts}).
+
+The bonus/penalty amounts can vary per person/situation, drawn from some distribution.
+
+**Listener inference:** Kelly (or an observer) hears the utterance "good" and must reason backwards: given that Justine said "good," what is the probability that each goal was dominant? The listener knows the base rates of goals but doesn't know the true hearts. However, in our case, we condition on hearts = 4, so the observer also knows this. The key inference is: given hearts = 4 and the utterance "good," which goal is most likely? With 4 hearts, "good" is a very natural honest description (high literal meaning), so honesty gets boosted. But "good" could also arise under niceness if the true feeling were lower — however since we condition on hearts = 4, niceness wouldn't need to inflate much. Under meanness, saying "good" with 4 hearts seems unlikely unless the meanness drive is very weak.
+
+**Model structure summary:**
+1. Draw goal weights/importance (categorical over goals: honest, nice, mean).
+2. Hearts is conditioned to 4.
+3. Given the goal and hearts, compute effective hearts (shifted by goal-specific bonus/penalty).
+4. Choose word with probability proportional to literal_meaning({word: w, hearts: effective_hearts}).
+5. Observe that the word said was "good."
+6. Query the posterior over goals.
+
+<START_CONCEPT_TRACE>
+- goalPrior
+  - Categorical distribution over goals: 'honest', 'nice', 'mean'
+
+- goalBonus
+  - Depends on: goal
+  - How many hearts above/below the true feeling the speaker shifts toward, depending on the goal. For honest: 0 shift. For nice: positive shift (makes them say something better). For mean: negative shift (makes them say something worse).
+
+- effectiveHearts
+  - Depends on: hearts, goal, goalBonus
+  - The hearts value that actually drives word choice: hearts + goalBonus(goal)
+
+- wordChoice
+  - Depends on: effectiveHearts
+  - Chooses among ['terrible', 'bad', 'okay', 'good', 'amazing'] with probability proportional to literal_meaning({word: w, hearts: effectiveHearts})
+
+- justine_said
+  - Depends on: goalPrior, hearts, goalBonus, effectiveHearts, wordChoice
+  - The full distribution over what Justine says, integrating over goal uncertainty
+
+- hearts_justine
+  - Conditioned to 4 (the true feeling)
+
+- justine_said
+  - observe(justine_said, "good")
+
+- goal
+  - Depends on: goalPrior (posterior after observing the utterance)
+</END_CONCEPT_TRACE>
+<END_SCRATCHPAD>

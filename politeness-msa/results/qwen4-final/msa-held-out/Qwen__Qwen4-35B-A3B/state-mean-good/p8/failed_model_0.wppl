@@ -1,0 +1,110 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3431
+	            throw error;
+	            ^
+Error: Line 49: Illegal return statement
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.tolerateError (original-msa-replication/node_modules/esprima/dist/esprima.js:3426:27)
+    at Parser.tolerateError (original-msa-replication/node_modules/esprima/dist/esprima.js:509:28)
+    at Parser.parseReturnStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2329:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2539:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24)
+    at parse (original-msa-replication/node_modules/webppl/src/main.js:57:21) {
+  index: 1419,
+  lineNumber: 49,
+  description: 'Illegal return statement'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// CONDITIONS
+// Oliver wanted to be mean.
+condition(wanted_to_be_mean('oliver'))
+// "Your monologue was good," Oliver said to Robert.
+observe(speaker_oliver(), "good")
+
+// QUERIES
+// Query 1: On a scale from 1 to 5 hearts, how do you think Oliver actually felt about Robert's monologue?
+return {query1: oliver_hearts}
+
+</START_WEBPPL_MODEL>
+
+```webppl
+// Prior: Oliver's social goal — nice or mean, equally likely
+var wanted_to_be_mean = function(person) {
+  return flip(0.5)
+}
+
+// Prior: Oliver's true feeling about the monologue on a 1–5 heart scale
+var oliver_heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Literal listener: takes an utterance at face value as a hearts rating
+var literalListener = cache(function(utt) {
+  var uttToHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  return Infer({model: function() {
+    var h = uniformDraw([1, 2, 3, 4, 5])
+    condition(literal_meaning({word: utt, hearts: h}) > 0)
+    return h
+  }})
+})
+
+// Pragmatic speaker: Oliver chooses what to say based on his true hearts
+// and whether he wants to be nice or mean.
+// Nice → exaggerate positively; Mean → understate negatively.
+var speaker_oliver = cache(function() {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = oliver_heartsPrior()
+    var mean = wanted_to_be_mean('oliver')
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utt = uniformDraw(utterances)
+    // Utility of saying this utterance given what the literal listener infers
+    var inferred_hearts = literalListener(utt).expectation(function(h) { return h })
+    if (mean) {
+      // Being mean: prefer utterances that imply lower hearts than truth
+      factor((inferred_hearts - hearts) * 0.5)
+    } else {
+      // Being nice: prefer utterances that imply higher hearts than truth
+      factor((hearts - inferred_hearts) * 0.5)
+    }
+    return utt
+  }})
+})
+
+var model = function() {
+  var oliver_hearts = oliver_heartsPrior()
+
+  // CONDITIONS
+  // Oliver wanted to be mean.
+  condition(wanted_to_be_mean('oliver'))
+  // "Your monologue was good," Oliver said to Robert.
+  observe(speaker_oliver(), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Oliver actually felt about Robert's monologue?
+  return {
+    query1: oliver_hearts
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+```
+
+**Key modeling decisions:**
+
+- **`wanted_to_be_mean`**: Binary, 50/50 prior. We condition on `true`.
+- **`oliver_heartsPrior`**: Uniform over {1,2,3,4,5} — no prior information about the performance quality.
+- **`literalListener`**: Uses the provided `literal_meaning` helper to determine which heart values are compatible with each word. This gives us a distribution over what a naive listener would infer.
+- **`speaker_oliver`**: A pragmatic speaker whose utility depends on the gap between what the literal listener would infer and Oliver's true feeling:
+  - **Mean** (`factor((inferred − hearts) × 0.5)`): Prefers utterances implying *lower* hearts than truth (understatement/sarcasm).
+  - **Nice** (`factor((hearts − inferred) × 0.5)`): Prefers utterances implying *higher* hearts than truth (exaggeration).
+
+**Intuition for the answer**: Since Oliver wanted to be mean but still said "good" (implying ~4 hearts), his true feeling must have been quite high. If his true feeling were low (e.g., 2 hearts), being mean would push him toward "terrible" or "bad." Saying "good" while wanting to be mean suggests his genuine impression was strong enough that even his "mean" version remained positive — so we expect the posterior to shift upward, centering around 4–5 hearts.
+<END_WEBPPL_MODEL>

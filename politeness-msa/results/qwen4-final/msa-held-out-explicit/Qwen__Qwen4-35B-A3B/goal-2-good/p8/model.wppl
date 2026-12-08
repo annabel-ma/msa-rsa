@@ -1,0 +1,70 @@
+<START_WEBPPL_MODEL>
+// Helper: literal_meaning({word: 'good', hearts: 4}) returns how well a word describes a feeling, between 0 and 1.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Justine could use to describe the song.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Goals are drawn independently from Beta distributions over [0, 1].
+    // Each goal represents how much that motivation matters to this person in this situation.
+    var goalsPrior = function() {
+        var honesty = beta(2, 2)   // centered around 0.5, moderate variance
+        var niceness = beta(2, 2)  // centered around 0.5, moderate variance
+        var meanness = beta(2, 2)  // centered around 0.5, moderate variance
+        return {honesty: honesty, niceness: niceness, meanness: meanness}
+    }
+
+    // A pragmatic speaker chooses an utterance based on three competing goals:
+    // - Honesty: prefers words whose implied hearts match the actual feeling.
+    // - Niceness: prefers words with high positive valence (make Kelly feel good).
+    // - Meanness: prefers words with low/negative valence (make Kelly feel bad).
+    // The score for each utterance is a weighted combination of these three utilities.
+    var speaker_said = cache(function(hearts, honesty, niceness, meanness) {
+        return Infer({method: 'enumerate', model: function() {
+            var utterance = uniformDraw(utterances)
+
+            // How well does this word describe the actual feeling? (honesty alignment)
+            var honest_alignment = literal_meaning({word: utterance, hearts: hearts})
+
+            // How positive is this word? (niceness alignment — higher literal meaning = more positive)
+            var nice_alignment = literal_meaning({word: utterance, hearts: 5})
+
+            // How negative is this word? (meanness alignment — lower literal meaning = more negative)
+            var mean_alignment = 1 - literal_meaning({word: utterance, hearts: 5})
+
+            // Combined utility: weighted sum of the three goal alignments.
+            var total_utility = honesty * honest_alignment +
+                               niceness * nice_alignment +
+                               meanness * mean_alignment
+
+            factor(total_utility)
+            return utterance
+        }})
+    })
+
+    // CONDITIONS
+    // Justine actually felt that Kelly's song deserved 2 out of 5 hearts.
+    var hearts = mem(function() { return uniformDraw([1, 2, 3, 4, 5]) })
+    condition(hearts() == 2)
+
+    // "Your song was good," Justine said to Kelly.
+    var goals = mem(function() { return goalsPrior() })
+    observe(speaker_said(hearts(), goals().honesty, goals().niceness, goals().meanness), "good")
+
+    // QUERIES
+    // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goals().honesty,
+        query2: goals().niceness,
+        query3: goals().meanness
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

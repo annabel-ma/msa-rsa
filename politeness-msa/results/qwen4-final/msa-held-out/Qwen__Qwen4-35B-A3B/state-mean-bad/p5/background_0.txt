@@ -1,0 +1,87 @@
+# score: 8.0
+<START_SCRATCHPAD>
+
+Bill's true feeling about the app is a number of hearts from 1 (worst) to 5 (best), drawn uniformly since Tom had no prior information and Bill has just looked at the app.
+
+Bill has a dispositional tendency toward meanness: with some probability he wants to be mean in this interaction, and with the remaining probability he wants to be honest or neutral. This desire-to-be-mean state is drawn before he speaks.
+
+Given his true feeling (in hearts) and whether he wants to be mean, Bill chooses an utterance from {terrible, bad, okay, good, amazing}. If he wants to be honest, he picks the word whose literal meaning best matches his heart rating — using a soft mapping so that higher-rated feelings are more likely to get positive words but there is some noise. If he wants to be mean, he shifts his word choice downward: he is more likely to pick a negative word than his true feeling warrants, with the degree of shift also noisy. The result is a distribution over the five possible utterances conditioned on both the true feeling and the meanness desire.
+
+A listener (or observer) reasons backward: given the utterance "bad," they infer the true feeling by marginalizing over the meanness state and considering how each possible true feeling could have produced that utterance under either the honest or the mean speaking strategy. A speaker who wanted to be mean would say "bad" even if their true feeling was somewhat higher, so observing "bad" from someone known to want to be mean should push the inferred true feeling upward relative to what the same utterance would imply from an honest speaker.
+
+<START_CONCEPT_TRACE>
+- app_felt_hearts_prior
+  - uniform over [1,2,3,4,5]
+
+- wanted_to_be_mean
+  - Bernoulli draw; base rate ~0.3
+
+- utterance_options
+  - ['terrible','bad','okay','good','amazing']
+
+- literal_meaning_of_utterance
+  - maps each utterance to a heart level: terrible=1, bad=2, okay=3, good=4, amazing=5
+
+- speaker_distribution
+  - depends on: app_felt_hearts_prior, wanted_to_be_mean, utterance_options, literal_meaning_of_utterance
+  - Given true hearts and meanness desire, returns a distribution over utterances. Honest mode uses literal_meaning as a soft target; mean mode shifts the target downward.
+
+- app_felt_hearts
+  - depends on: app_felt_hearts_prior
+
+- bill_wanted_to_be_mean
+  - depends on: wanted_to_be_mean
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+// --- Prior over Bill's true feeling ---
+var app_felt_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// --- Whether Bill wants to be mean ---
+var wanted_to_be_mean_fn = function() {
+  return flip(0.3);
+};
+
+// --- Utterance options and their heart levels ---
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var utterance_heart_levels = [1, 2, 3, 4, 5];
+
+// --- Speaker distribution: given true hearts and meanness, choose an utterance ---
+var speaker_distribution = function(hearts, mean_desire) {
+  // Target heart level for the utterance
+  var target_hearts = mean_desire ? Math.max(1, hearts - 1.5) : hearts;
+
+  // Compute log-probabilities: closer match to target => higher prob, with noise
+  var log_probs = map(function(word_heart) {
+    var distance = Math.abs(word_heart - target_hearts);
+    return -distance * distance / 1.0; // Gaussian-like kernel
+  }, utterance_heart_levels);
+
+  // Convert to probabilities via softmax
+  var max_lp = max(function(x){return x;}, log_probs);
+  var exps = map(function(lp) { return Math.exp(lp - max_lp); }, log_probs);
+  var total = sum(exps);
+  var probs = map(function(e) { return e / total; }, exps);
+
+  return categorical(probs, utterance_options);
+};
+
+// --- Model ---
+var model = function() {
+  var app_felt_hearts = mem(app_felt_hearts_prior());
+  var bill_mean = mem(wanted_to_be_mean_fn());
+
+  observe(speaker_distribution(app_felt_hearts, bill_mean), "bad");
+
+  return {
+    app_felt_hearts: app_felt_hearts
+  };
+};
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's app?
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

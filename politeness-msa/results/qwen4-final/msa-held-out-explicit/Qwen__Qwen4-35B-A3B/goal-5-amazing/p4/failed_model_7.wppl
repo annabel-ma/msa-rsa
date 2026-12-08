@@ -1,0 +1,100 @@
+/* ERROR:
+ReferenceError: categoricalFromFn is not defined
+    at /tmp/tmpfqqhkv5m.wppl:95
+
+94| 
+95|   return utterance_distribution({
+    ---------^
+96|     hearts: hearts,
+*/
+<START_WEBPPL_MODEL>
+// Model of how a speaker (Sean) chooses what to say about Chris's movie,
+// balancing honesty, niceness, and meanness goals.
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How Sean actually felt about the movie: 1 heart (worst) to 5 hearts (best).
+var sean_hearts = cache(function(person) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+})
+
+// Each goal has an importance level drawn independently from a uniform distribution over [0, 1].
+var goal_importance = cache(function({person, goal}) {
+  return uniform(0, 1)
+})
+
+// The utility of saying a given word, combining three goals weighted by their importances.
+var utterance_utility = function({hearts, honest_weight, nice_weight, mean_weight, word}) {
+  // How well this word describes the true feeling (0 to 1).
+  var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+  // Niceness: how positive the word sounds (makes the person feel good).
+  var niceness_score = literal_meaning({word: word, hearts: 5})
+
+  // Meanness: how negative the word sounds (makes the person feel bad).
+  var meanness_score = literal_meaning({word: word, hearts: 1})
+
+  // Combined utility: weighted sum of the three goal contributions.
+  return honest_weight * honesty_score +
+         nice_weight * niceness_score +
+         mean_weight * meanness_score
+}
+
+// Compute the probability distribution over utterances given hearts and goal weights.
+// Uses categoricalFromFn with exponential weighting (Boltzmann distribution) to ensure valid probabilities.
+var utterance_distribution = function({hearts, honest_w, nice_w, mean_w}) {
+  return categoricalFromFn(function(word) {
+    return Math.exp(utterance_utility({
+      hearts: hearts,
+      honest_weight: honest_w,
+      nice_weight: nice_w,
+      mean_weight: mean_w,
+      word: word
+    }))
+  }, utterances)
+}
+
+// What Sean said depends on his true feeling and his goal importances.
+// Returns a distribution so that observe() can work with it.
+var sean_said = function(person, listener) {
+  var hearts = mem(sean_hearts(person))
+  var honest_w = mem(goal_importance({person: person, goal: 'honest'}))
+  var nice_w = mem(goal_importance({person: person, goal: 'nice'}))
+  var mean_w = mem(goal_importance({person: person, goal: 'mean'}))
+
+  return utterance_distribution({
+    hearts: hearts,
+    honest_w: honest_w,
+    nice_w: nice_w,
+    mean_w: mean_w
+  })
+}
+
+var model = function() {
+  // Draw all random variables inside the model using mem().
+  var hearts_sean = mem(sean_hearts('sean'))
+  var honest_goal = mem(goal_importance({person: 'sean', goal: 'honest'}))
+  var nice_goal = mem(goal_importance({person: 'sean', goal: 'nice'}))
+  var mean_goal = mem(goal_importance({person: 'sean', goal: 'mean'}))
+
+  // CONDITIONS
+  // Sean actually felt that Chris's movie deserved 5 out of 5 hearts.
+  condition(sean_hearts('sean') == 5)
+  // "Your movie was amazing," Sean said to Chris.
+  observe(sean_said('sean', 'chris'), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honest_goal,
+    query2: nice_goal,
+    query3: mean_goal
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

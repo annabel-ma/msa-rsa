@@ -1,0 +1,79 @@
+<START_WEBPPL_MODEL>
+// Model: Ann evaluates Diana's painting and chooses what to say based on her communicative goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The available words Ann could use, ordered from worst (1 heart) to best (5 hearts).
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Ann's actual feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over the five levels; we condition on it later.
+    var hearts = mem(function(person) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Ann's communicative goal: honest (tell the truth), nice (make them feel good), or mean (make them feel bad).
+    // Each person/situation has different weights for these goals.
+    var goal = mem(function(person) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+    })
+
+    // How many "effective hearts" Ann communicates given her true feeling and her goal.
+    // Honest: communicates her true feeling unchanged.
+    // Nice: inflates the rating upward (shifts toward positive).
+    // Mean: deflates the rating downward (shifts toward negative).
+    var effective_hearts = function(hearts_val, goal_val) {
+        return goal_val === 'honest' ? hearts_val :
+               goal_val === 'nice'   ? Math.min(hearts_val + 2, 5) :
+                                      Math.max(hearts_val - 2, 1)
+    }
+
+    // What Ann actually says to Diana. She picks a word probabilistically based on how well
+    // each word matches her effective hearts value, using literal_meaning to get the fit.
+    // A noise parameter controls how precisely she maps her effective feeling to a word.
+    var what_ann_said = mem(function(person) {
+        var h = hearts(person)
+        var g = goal(person)
+        var eff_h = effective_hearts(h, g)
+
+        // Compute how well each word describes the effective feeling.
+        var word_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: eff_h})
+        }, words)
+
+        // Use a softmax-like selection: raise scores to a precision power and normalize.
+        // Higher precision means more deterministic mapping from feeling to word.
+        var precision = 5
+        var powered = map(function(s) { return Math.pow(Math.max(s, 0.001), precision) }, word_scores)
+        var total = sum(powered)
+        var probs = map(function(s) { return s / total }, powered)
+
+        // Return the chosen word via Infer so that observe() can call .score() on the result.
+        return Infer({method: 'enumerate', model: function() {
+            var w = categorical({vs: words, ps: probs})
+            return w
+        }})
+    })
+
+    // CONDITIONS
+    // Ann actually felt that Diana's painting deserved 2 out of 5 hearts.
+    condition(hearts('ann') == 2)
+    // "Your painting was good," Ann said to Diana.
+    observe(what_ann_said('ann'), "good")
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal('ann') == "honest",
+        query2: goal('ann') == "nice",
+        query3: goal('ann') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

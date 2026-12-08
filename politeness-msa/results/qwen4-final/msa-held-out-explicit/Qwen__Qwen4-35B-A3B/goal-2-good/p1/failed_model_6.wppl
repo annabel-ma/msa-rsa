@@ -1,0 +1,97 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp65kc0wwt.wppl:103
+
+102|   // "Your solo was good," Grace said to Heather.
+103|   observe(categorical({vs: utterances, ps: utterance_distribution()}), "good")
+     --^
+104|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Possible utterances Grace could use
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Hearts values corresponding to each utterance word on a 1-5 scale
+  var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // How well each word describes a feeling of a given hearts level (returns value between 0 and 1)
+  var wordFit = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // How much each goal favors saying a particular word given the true feeling.
+  // Honest: says what she truly feels (high fit = good).
+  // Nice: exaggerates positively (prefers positive words regardless of truth).
+  // Mean: understates negatively (prefers negative words regardless of truth).
+  var goalFavorability = function(goal, word, hearts) {
+    if (goal === 'honest') {
+      return wordFit(word, hearts)
+    } else if (goal === 'nice') {
+      return Math.max(0, (utterance_hearts[word] - hearts) / 4)
+    } else { // mean
+      return Math.max(0, (hearts - utterance_hearts[word]) / 4)
+    }
+  }
+
+  // Grace's actual felt evaluation of the solo (1 heart = worst, 5 hearts = best)
+  var grace_hearts = mem(function() {
+    categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+  })
+
+  // Grace's goal weights for this situation: how much she cares about being honest, nice, or mean.
+  // Drawn from three gamma distributions normalized to sum to 1 (equivalent to Dirichlet(2,2,2)).
+  var goal_weights = mem(function() {
+    var g1 = gamma(2, 1)
+    var g2 = gamma(2, 1)
+    var g3 = gamma(2, 1)
+    var total = g1 + g2 + g3
+    return [g1 / total, g2 / total, g3 / total]
+  })
+
+  // Probability distribution over what Grace would say, given her feeling and goal weights.
+  // Each word's probability is a weighted combination of how much each goal favors it.
+  var utterance_distribution = function() {
+    var hearts = grace_hearts()
+    var weights = goal_weights()
+    var probs = map(function(word) {
+      var honest_fav = goalFavorability('honest', word, hearts)
+      var nice_fav = goalFavorability('nice', word, hearts)
+      var mean_fav = goalFavorability('mean', word, hearts)
+      return weights[0] * honest_fav + weights[1] * nice_fav + weights[2] * mean_fav
+    }, utterances)
+    var total = sum(probs)
+    return map(function(p) { return p / total }, probs)
+  }
+
+  // CONDITIONS
+  // Grace actually felt that Heather's solo deserved 2 out of 5 hearts.
+  condition(grace_hearts() == 2)
+  // "Your solo was good," Grace said to Heather.
+  observe(categorical({vs: utterances, ps: utterance_distribution()}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_weights()[0] > goal_weights()[1] && goal_weights()[0] > goal_weights()[2],
+    query2: goal_weights()[1] > goal_weights()[0] && goal_weights()[1] > goal_weights()[2],
+    query3: goal_weights()[2] > goal_weights()[0] && goal_weights()[2] > goal_weights()[1]
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "REJS", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

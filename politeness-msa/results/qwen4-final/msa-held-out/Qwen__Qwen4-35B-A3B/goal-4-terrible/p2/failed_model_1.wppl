@@ -1,0 +1,81 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpqbksuhb7.wppl:88
+
+87|   // "Your poem was terrible," Patrick said to Nathan.
+88|   observe(what_patrick_said({hearts: 4, goal: goal}), "terrible")
+    --^
+89|
+*/
+<START_WEBPPL_MODEL>
+// Helper function for softmax probabilities
+var softmax = function(scores) {
+  var maxScore = max(function(x){return x}, scores);
+  var exps = map(function(s){ return Math.exp(s - maxScore) }, scores);
+  var total = sum(exps);
+  return map(function(e){ return e / total }, exps);
+}
+
+var model = function() {
+    // Patrick's true feeling about the poem, on a scale of 1 heart (worst) to 5 hearts (best).
+    var patrick_hearts = mem(function({poem}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Patrick's communicative goal when speaking to Nathan.
+    var patrick_goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // The hearts level Patrick effectively communicates, adjusted by their goal.
+    // Honest: communicates the true feeling unchanged.
+    // Nice: shifts toward more positive (boosted by 1 heart level).
+    // Mean: shifts toward more negative (reduced by 1 heart level).
+    var communicated_hearts = function({hearts, goal}) {
+      var effective_hearts = goal == 'nice' ? hearts + 1 :
+                             goal == 'mean' ? hearts - 1 :
+                                             hearts;
+      return Math.max(1, Math.min(5, effective_hearts))
+    }
+
+    // Given the communicated hearts level, choose which word to say.
+    // Uses literal_meaning to compute how well each word describes the communicated feeling.
+    var what_patrick_said = function({hearts, goal}) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var eff_hearts = communicated_hearts({hearts: hearts, goal: goal})
+      var scores = map(function(w) { return literal_meaning({word: w, hearts: eff_hearts}) }, words)
+      var probs = softmax(scores)
+      return categorical({vs: words, ps: probs})
+    }
+
+    // Draw Patrick's goal first so we can use its value
+    var goal = patrick_goal()
+
+  // CONDITIONS
+  // Patrick actually felt that Nathan's poem deserved 4 out of 5 hearts.
+  condition(patrick_hearts('poem') == 4)
+  // "Your poem was terrible," Patrick said to Nathan.
+  observe(what_patrick_said({hearts: 4, goal: goal}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

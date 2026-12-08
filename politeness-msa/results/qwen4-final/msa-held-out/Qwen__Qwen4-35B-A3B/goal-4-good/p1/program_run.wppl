@@ -1,0 +1,107 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Word distribution given Kelly's internal feeling (hearts) and communicative goal.
+// Uses literal_meaning to get baseline appropriateness of each word for the feeling,
+// then adjusts with a goal-dependent bias toward positive or negative words.
+var word_distribution_given_goal = function(hearts, goal) {
+  var base_probs = map(function(word) {
+    return Math.pow(literal_meaning({word: word, hearts: hearts}), 3) + 0.001
+  }, words)
+
+  // Goal-based bias: shifts probability mass toward more positive or negative words.
+  // Bias ranges from -1 (most negative word) to +1 (most positive word).
+  var bias = goal === 'nice' ? 0.5 : goal === 'mean' ? -0.5 : 0
+  var adjusted_probs = mapIndexed(function(i, p) {
+    return p * Math.exp(bias * (i - 2))
+  }, base_probs)
+
+  var total = sum(adjusted_probs)
+  var normalized_probs = map(function(p) { return p / total }, adjusted_probs)
+
+  // Wrap in Infer so that observe() can call .score() on the result
+  return Infer({method: 'enumerate', model: function() {
+    var word = categorical(normalized_probs, words)
+    return word
+  }})
+}
+
+var model = function() {
+  // Kelly's internal feeling about the presentation, in hearts (1=worst to 5=best)
+  var kelly_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Kelly's communicative goal when responding
+  var kelly_goal = mem(function(person) {
+    return categorical({ps: [0.5, 0.3, 0.2], vs: ['honest', 'nice', 'mean']})
+  })
+
+  // What Kelly actually said to Justine
+  var kelly_said = function(person) {
+    return word_distribution_given_goal(kelly_hearts(person), kelly_goal(person))
+  }
+
+  // CONDITIONS
+  // Kelly actually felt that Justine's presentation deserved 4 out of 5 hearts.
+  condition(kelly_hearts('kelly') == 4)
+  // "Your presentation was good," Kelly said to Justine.
+  observe(kelly_said('kelly'), "good")
+
+  // QUERIES
+  // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: kelly_goal('kelly') == 'honest',
+    query2: kelly_goal('kelly') == 'nice',
+    query3: kelly_goal('kelly') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

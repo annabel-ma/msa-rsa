@@ -1,0 +1,71 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The true quality of the cookie on a scale from 0 (worst) to 1 (best).
+    // Emma had no idea how it turned out, so we use a uniform prior over discrete levels.
+    var cookie_quality = mem(function() {
+        return uniformDraw([0, 1, 2, 3, 4]) / 4
+    })
+
+    // Wendy's actual feeling about the cookie, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Stochastically determined by the cookie's true quality with some noise for personal taste variation.
+    var wendys_feeling = mem(function() {
+        var quality = cookie_quality()
+        // Map quality [0,1] to expected hearts [1,5]
+        var expected_hearts = 1 + 4 * quality
+        // Build probability distribution over heart values 1-5 centered on expected value
+        var heart_values = [1, 2, 3, 4, 5]
+        var probs = map(function(h) {
+            return Math.exp(-Math.pow(h - expected_hearts, 2) / 1.28)
+        }, heart_values)
+        var total = sum(probs)
+        var normalized_probs = map(function(p) { return p / total }, probs)
+        return categorical({vs: heart_values, ps: normalized_probs})
+    })
+
+    // Whether Wendy wants to be mean in this interaction (binary disposition).
+    var wanted_to_be_mean = mem(function(who) {
+        return flip(0.5)
+    })
+
+    // What Wendy actually said to Emma about the cookie.
+    // Returns a distribution over utterances based on her true feeling and whether she wants to be mean.
+    var what_wendy_said = mem(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var feeling = wendys_feeling()
+            var is_mean = wanted_to_be_mean('wendy')
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            // literal_meaning({word: word, hearts: h}) returns probability in [0,1]
+            // indicating how well each word describes the given feeling level
+            var word = uniformDraw(words)
+            var lm = literal_meaning({word: word, hearts: feeling})
+            if (is_mean) {
+                // Mean speaker: boost words that imply worse-than-feeling ratings
+                // Use a small floor instead of log(0)
+                var mean_boost = 1 - literal_meaning({word: word, hearts: 1})
+                factor(Math.log(Math.pow(lm, 0.5) * Math.pow(mean_boost, 2) + 0.001))
+            } else {
+                // Honest speaker: select word most aligned with genuine feeling
+                factor(Math.log(Math.pow(lm, 3) + 0.001))
+            }
+            return word
+        }})
+    })
+
+    // CONDITIONS
+    // Wendy wanted to be mean.
+    condition(wanted_to_be_mean('wendy'))
+    // "Your cookie was terrible," Wendy said to Emma.
+    observe(what_wendy_said(), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Wendy actually felt about Emma's cookie?
+    return {
+        query1: wendys_feeling()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

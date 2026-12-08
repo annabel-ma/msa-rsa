@@ -1,0 +1,96 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpob84a_me.wppl:104
+
+103|   // Barbara wanted to be mean.
+104|   condition(wanted_to_be_mean('barbara', g))
+     --^
+105|   // "Your review was terrible," Barbara said to Stephanie.
+*/
+<START_WEBPPL_MODEL>
+// Barbara's actual feeling about the review (1-5 hearts)
+var statePrior = function() {
+  // Uniform prior over heart levels 1 through 5
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Barbara's communicative goals: honesty, niceness, and meanness
+// Each drawn from a discrete set of possible strength levels
+var goal_levels = [0.1, 0.3, 0.5, 0.7, 0.9]
+
+var goals = function() {
+  return {
+    honesty: uniformDraw(goal_levels),
+    niceness: uniformDraw(goal_levels),
+    meanness: uniformDraw(goal_levels)
+  }
+}
+
+// Whether someone wanted to be mean: their meanness goal is high relative to other goals
+var wanted_to_be_mean = function(person, g) {
+  return g.meanness > g.honesty && g.meanness > g.niceness && g.meanness >= 0.7
+}
+
+// The set of possible utterances and their corresponding heart values
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_hearts = [1, 2, 3, 4, 5]
+
+// Utility that Barbara gets from saying a given utterance, depending on her true feeling and goals
+var utterance_utility = function(state, utt, g) {
+  var idx = utterances.indexOf(utt)
+  // How literally accurate this word is for her true feeling (honesty component)
+  var honesty_utility = literal_meaning({word: utt, hearts: state})
+  // Niceness: how positive the word makes things seem (higher heart word = nicer)
+  var niceness_utility = utterance_hearts[idx] / 5
+  // Meanness: how negative the word makes things seem (lower heart word = meaner)
+  var meanness_utility = 1 - utterance_hearts[idx] / 5
+
+  // Weighted combination of goals
+  var total_goal_weight = g.honesty + g.niceness + g.meanness
+  return (g.honesty * honesty_utility + g.niceness * niceness_utility + g.meanness * meanness_utility) / total_goal_weight
+}
+
+// Pragmatic speaker model: Barbara chooses an utterance based on her state and goals
+// Returns a distribution over utterances
+var said = function(speaker_name, listener_name) {
+  return Infer({method: 'enumerate', model: function() {
+    var state = mem(statePrior)
+    var g = mem(goals)
+    condition(wanted_to_be_mean(speaker_name, g))
+    // Choose utterance with probability proportional to exp(alpha * utility)
+    var alphas = map(function(utt) {
+      return Math.exp(5 * utterance_utility(state, utt, g))
+    }, utterances)
+    categorical({vs: utterances, ps: alphas})
+  }})
+}
+
+var model = function() {
+  var state = mem(statePrior)
+  var g = mem(goals)
+
+  // CONDITIONS
+  // Barbara wanted to be mean.
+  condition(wanted_to_be_mean('barbara', g))
+  // "Your review was terrible," Barbara said to Stephanie.
+  observe(said('barbara', 'stephanie'), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Barbara actually felt about Stephanie's review?
+  return {
+    query1: state
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,116 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: the set of possible utterances
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The speaker's goal prior: equally likely to be honest, nice, or mean
+var goalPrior = function() {
+  return uniformDraw(['honest', 'nice', 'mean'])
+}
+
+// Given hearts (1-5) and a goal, compute the distribution over utterances.
+// For each word, we compute how well it matches the "intended communicated sentiment"
+// under that goal, using literal_meaning.
+// - Honest: Justine tries to convey her true feeling, so she picks the word whose
+//   literal meaning best matches her actual hearts level.
+// - Nice: Justine inflates the rating upward (toward 4 hearts), so she picks the word
+//   whose literal meaning best matches a more positive feeling.
+// - Mean: Justine deflates the rating downward (toward 1 heart), so she picks the word
+//   whose literal meaning best matches a more negative feeling.
+var utteranceDistribution = function({hearts, goal}) {
+  // Determine the "target hearts" that Justine is trying to communicate
+  var target_hearts = goal == 'honest' ? hearts :
+                      goal == 'nice' ? Math.min(hearts + 2, 5) :
+                      Math.max(hearts - 2, 1)
+
+  // For each word, compute how well it describes the target feeling
+  // literal_meaning returns a value between 0 and 1
+  var scores = map(function(word) {
+    return literal_meaning({word: word, hearts: target_hearts})
+  }, words)
+
+  // Convert to probabilities via normalization
+  // Add a small epsilon to avoid zero probabilities
+  var total = sum(scores) + 0.001 * words.length
+  var probs = map(function(s) { return (s + 0.001) / total }, scores)
+
+  // Return an enumerable distribution so that observe() can call .score() on it
+  return Infer({method: 'enumerate', model: function() {
+    return categorical({vs: words, ps: probs})
+  }})
+}
+
+var model = function() {
+  // Justine's internal feeling about the song (1-5 hearts scale)
+  var hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Justine's communicative goal
+  var goal = mem(function(person) {
+    return goalPrior()
+  })
+
+  // CONDITIONS
+  // Justine actually felt that Kelly's song deserved 2 out of 5 hearts.
+  condition(hearts('justine') == 2)
+
+  // "Your song was good," Justine said to Kelly.
+  observe(utteranceDistribution({hearts: 2, goal: goal('justine')}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal('justine') == 'honest',
+    query2: goal('justine') == 'nice',
+    query3: goal('justine') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

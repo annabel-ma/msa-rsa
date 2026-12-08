@@ -1,0 +1,98 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmprz480nrf.wppl:72
+
+71| 
+72|   return categorical(probs, WORDS);
+    ---------^
+73| };
+*/
+<START_WEBPPL_MODEL>
+// Helper: map hearts (1-5) to ordered word indices (0=terrible ... 4=amazing)
+var WORDS = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Map a word to its position on the valence scale (0..1)
+var wordValence = function(word) {
+  return WORDS.indexOf(word) / 4; // 0=terrible, 0.25=bad, 0.5=okay, 0.75=good, 1=amazing
+};
+
+// Compute the utterance distribution given hearts and goal weights
+// Uses literal_meaning for the honesty component and valence for nice/mean components
+var utteranceDistribution = function(hearts, honestyWeight, nicenessWeight, meannessWeight) {
+  var logProbs = map(function(word) {
+    // Honesty component: how well the word matches the literal meaning of the true feeling (0..1)
+    var lm = literal_meaning({word: word, hearts: hearts});
+    // Valence component: position on positive-negative scale (0=terrible .. 1=amazing)
+    var val = wordValence(word);
+
+    // Combine three additive pressures in log space
+    var honestScore = honestyWeight * lm;
+    var niceScore   = nicenessWeight * val;
+    var meanScore   = meannessWeight * (1 - val);
+
+    return honestScore + niceScore + meanScore;
+  }, WORDS);
+
+  // Softmax normalization
+  var maxLog = max(function(w) { return w; }, logProbs);
+  var expScores = map(function(lp) { return Math.exp(lp - maxLog); }, logProbs);
+  var sumExp = sum(expScores);
+  var probs = map(function(e) { return e / sumExp; }, expScores);
+
+  return categorical(probs, WORDS);
+};
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Hearts: Kara's genuine feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Goal: which communicative goal dominates Kara's word choice.
+  var goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+
+  // Goal weights: each goal has a base weight drawn from a discrete set.
+  // The dominant goal receives an additional boost.
+  var hW = mem(function() { return uniformDraw([0.1, 0.3, 0.5, 1.0, 1.5]); });
+  var nW = mem(function() { return uniformDraw([0.1, 0.3, 0.5, 1.0, 1.5]); });
+  var mW = mem(function() { return uniformDraw([0.1, 0.3, 0.5, 1.0, 1.5]); });
+
+  // Boost the weight of the chosen dominant goal by 1.0
+  var honestyWeight  = goal === 'honest' ? hW + 1.0 : hW;
+  var nicenessWeight = goal === 'nice'   ? nW + 1.0 : nW;
+  var meannessWeight = goal === 'mean'   ? mW + 1.0 : mW;
+
+  // Generate the utterance distribution based on hearts and goal-weighted pressures
+  var dist = utteranceDistribution(hearts(), honestyWeight, nicenessWeight, meannessWeight);
+
+  // CONDITIONS
+  // Kara actually felt that Molly's solo deserved 3 out of 5 hearts.
+  condition(hearts() == 3)
+  // "Your solo was good," Kara said to Molly.
+  observe(dist, "good")
+
+  // QUERIES
+  // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal() == 'honest',
+    query2: goal() == 'nice',
+    query3: goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

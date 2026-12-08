@@ -1,0 +1,85 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp9o8v0eop.wppl:92
+
+91|     // "Your app was terrible," Ann said to Diana.
+92|     observe(what_ann_said_dist, "terrible")
+    ----^
+93|
+*/
+<START_WEBPPL_MODEL>
+// Helper: compute a word's score under each goal, then combine via softmax
+var word_score = function(word, hearts, honesty_goal, niceness_goal, meanness_goal) {
+    var w = literal_meaning({word: word, hearts: hearts})
+    // Honesty: how well the word literally describes the true feeling
+    var honesty_component = w
+    // Niceness: preference for words that rate the work higher than it truly deserved
+    var niceness_component = 1 - w
+    // Meanness: preference for words that rate the work lower than it truly deserved
+    var meanness_component = 1 - w
+    return honesty_goal * honesty_component + niceness_goal * niceness_component + meanness_goal * meanness_component
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible words Ann could use
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Ann actually felt that Diana's app deserved some number of hearts (1-5 scale).
+    var ann_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Ann's communicative goals vary from person to person and situation to situation.
+    // Each goal weight is drawn independently from a Beta distribution over [0, 1].
+    var honesty_goal = mem(function() {
+        return beta(2, 2)
+    })
+    var niceness_goal = mem(function() {
+        return beta(2, 2)
+    })
+    var meanness_goal = mem(function() {
+        return beta(2, 2)
+    })
+
+    // Sample what Ann said based on her true feeling and goal weights.
+    // Given Ann's true feeling and her goal weights, she selects the word whose
+    // combined goal-satisfaction score is highest (with some stochasticity).
+    var h = ann_hearts()
+    var hg = honesty_goal()
+    var ng = niceness_goal()
+    var mg = meanness_goal()
+    var scores = map(function(w) {
+        return word_score(w, h, hg, ng, mg)
+    }, words)
+    var what_ann_said_dist = categorical({vs: words, ps: normalize(scores)})
+
+    // CONDITIONS
+    // Ann actually felt that Diana's app deserved 1 out of 5 hearts.
+    condition(ann_hearts() == 1)
+
+    // "Your app was terrible," Ann said to Diana.
+    observe(what_ann_said_dist, "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honesty_goal(),
+        query2: niceness_goal(),
+        query3: meanness_goal()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

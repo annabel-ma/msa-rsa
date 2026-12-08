@@ -1,0 +1,127 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Barbara's true feeling about the review (1 heart = worst, 5 hearts = best)
+var statePrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Barbara's disposition: mean or nice
+var dispositionPrior = function() {
+  categorical({vs: ['mean', 'nice'], ps: [0.5, 0.5]})
+}
+
+// Given a true feeling (hearts) and a disposition, what utterance does Barbara say?
+// The utterance set is {terrible, bad, okay, good, amazing}, mapping to heart levels 1-5.
+// A mean speaker shifts downward (says something harsher than she feels).
+// A nice speaker shifts upward (says something kinder than she feels).
+var utteranceModel = mem(function(state, disposition) {
+  // Map each possible utterance to its "natural" heart level
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var naturalHearts = [1, 2, 3, 4, 5]
+
+  // For each utterance, compute how far it is from the true feeling, adjusted by disposition
+  // Mean: bias toward saying worse things (shift target down by 1)
+  // Nice: bias toward saying better things (shift target up by 1)
+  var shift = disposition === 'mean' ? -1 : (disposition === 'nice' ? 1 : 0)
+  var effectiveTarget = Math.max(1, Math.min(5, state + shift))
+
+  // Probability of each utterance decreases with distance from the effective target
+  // Use a softmax-like model: closer utterances are more likely
+  var distances = map(function(naturalHeart) {
+    return Math.abs(naturalHeart - effectiveTarget)
+  }, naturalHearts)
+
+  // Convert distances to probabilities using exponential decay
+  var temperature = 0.7
+  var logProbs = map(function(d) {
+    return -d / temperature
+  }, distances)
+
+  // Normalize to get probabilities
+  var maxLog = max(function(x) { return x }, logProbs)
+  var exps = map(function(lp) { return Math.exp(lp - maxLog) }, logProbs)
+  var totalExp = sum(exps)
+  var probs = map(function(e) { return e / totalExp }, exps)
+
+  return categorical({vs: utterances, ps: probs})
+})
+
+// Function that returns the distribution over what Barbara could say
+var speaker_said = function({speaker, listener}) {
+  return Infer({method: 'enumerate', model: function() {
+    var state = statePrior()
+    var disposition = dispositionPrior()
+    return utteranceModel(state, disposition)
+  }})
+}
+
+// Whether Barbara wanted to be mean
+var wanted_to_be_mean = function(name) {
+  return Infer({method: 'enumerate', model: function() {
+    var disposition = dispositionPrior()
+    return disposition === 'mean'
+  }})
+}
+
+var model = function() {
+  var state = statePrior()
+  var disposition = dispositionPrior()
+  var utterance = utteranceModel(state, disposition)
+
+  // CONDITIONS
+  // Barbara wanted to be mean.
+  condition(wanted_to_be_mean('barbara'))
+  // "Your review was terrible," Barbara said to Stephanie.
+  observe(speaker_said({speaker: 'barbara', listener: 'stephanie'}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Barbara actually felt about Stephanie's review?
+  return {
+    query1: state
+  }
+}
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

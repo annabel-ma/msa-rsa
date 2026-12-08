@@ -1,0 +1,66 @@
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic inferences in probabilistic terms.
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Grace's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+var hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Prior over Grace's communicative goal when giving feedback on someone's personal work.
+// Most people lean toward honesty or niceness rather than meanness.
+var grace_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.45, 0.15]})
+}
+
+// Given Grace's true feeling (in hearts) and her goal, compute the probability of each utterance.
+// An honest speaker picks the word whose literal meaning best matches her true hearts.
+// A nice speaker targets one heart level above her true feeling (to spare feelings).
+// A mean speaker targets one heart level below her true feeling (to be harsh).
+var utterance_probs = function(h, goal) {
+  var target_hearts = goal == 'nice' ? Math.min(h + 1, 5) :
+                      goal == 'mean' ? Math.max(h - 1, 1) :
+                                       h
+  // Compute how well each word describes the target sentiment (returns value between 0 and 1)
+  var raw_scores = map(function(u) {
+    return literal_meaning({word: u, hearts: target_hearts})
+  }, utterances)
+  // Add noise floor so every utterance has some small probability
+  var noisy_scores = map(function(s) { return s + 0.05 }, raw_scores)
+  // Normalize to get a proper probability distribution
+  var total = sum(noisy_scores)
+  return map(function(s) { return s / total }, noisy_scores)
+}
+
+// Grace chooses an utterance based on her true feeling and communicative goal.
+var grace_said = Infer({method: 'enumerate', model: function() {
+  var h = hearts('grace')
+  var goal = grace_goal_prior()
+  var probs = utterance_probs(h, goal)
+  var utt = categorical({vs: utterances, ps: probs})
+  return utt
+}})
+
+var model = function() {
+  // CONDITIONS
+  // Grace actually felt that Heather's poem deserved 2 out of 5 hearts.
+  condition(hearts('grace') == 2)
+  // "Your poem was okay," Grace said to Heather.
+  observe(grace_said, "okay")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: grace_goal_prior() == "honest",
+    query2: grace_goal_prior() == "nice",
+    query3: grace_goal_prior() == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

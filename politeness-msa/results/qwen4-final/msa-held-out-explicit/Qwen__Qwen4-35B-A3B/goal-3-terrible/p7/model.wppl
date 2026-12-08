@@ -1,0 +1,112 @@
+<START_WEBPPL_MODEL>
+// Source: Inspired by Frank & Goodman (2012) RSA model and Potts, Levy, Franke & Tessler (RSA speaker variants)
+
+var model = function() {
+
+  // Sean's true feeling about Chris's recital performance (1 heart = worst, 5 hearts = best)
+  var sean_hearts = mem(function(speaker_name) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights for honesty, niceness, and meanness drawn from a Dirichlet(1,1,1),
+  // which gives a uniform distribution over the simplex. Each weight is in [0, 1].
+  // We draw all three at once and store them.
+  var goal_weights_raw = mem(function() {
+    var raw = mapN(function(x) { return exponential(1) }, 3)
+    var total = sum(raw)
+    return map(function(r) { return r / total }, raw)
+  })
+
+  var goal_weight = mem(function(goal) {
+    var weights = goal_weights_raw()
+    return goal === 'honest' ? weights[0] : goal === 'nice' ? weights[1] : weights[2]
+  })
+
+  // The set of possible utterances
+  var utterance_set = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // How well each word matches Sean's true feeling (honesty score per word).
+  // Uses literal_meaning to get how well each word describes the actual feeling level.
+  var literalMeaningScores = mem(function() {
+    var h = sean_hearts('sean')
+    return map(function(word) {
+      return literal_meaning({word: word, hearts: h})
+    }, utterance_set)
+  })
+
+  // Niceness score: how positive a word is relative to the truth.
+  // A more positive word than the truth serves niceness better. Range [0, 1].
+  var nicenessScore = mem(function() {
+    var h = sean_hearts('sean')
+    var word_positivity = [1, 2, 3, 4, 5]
+    return map(function(wp) {
+      return Math.max(0, wp - h) / 4
+    }, word_positivity)
+  })
+
+  // Meanness score: how negative a word is relative to the truth.
+  // A more negative word than the truth serves meanness better. Range [0, 1].
+  var meannessScore = mem(function() {
+    var h = sean_hearts('sean')
+    var word_positivity = [1, 2, 3, 4, 5]
+    return map(function(wp) {
+      return Math.max(0, h - wp) / 4
+    }, word_positivity)
+  })
+
+  // Speaker utterance model: given hearts and goal weights, choose an utterance
+  // via a softmax over weighted utilities. Returns a distribution.
+  var speaker_utterance = function({speaker, listener, topic}) {
+    var h_lms = literalMeaningScores()
+    var h_ns = nicenessScore()
+    var h_ms = meannessScore()
+    var hw_honest = goal_weight('honest')
+    var hw_nice = goal_weight('nice')
+    var hw_mean = goal_weight('mean')
+
+    // Utility for each word = weighted combination of goal scores
+    var utilities = mapIndexed(function(i, word) {
+      return hw_honest * h_lms[i] + hw_nice * h_ns[i] + hw_mean * h_ms[i]
+    }, utterance_set)
+
+    // Softmax: sample proportional to exponentiated utility
+    var max_util = max(function(x) {return x}, utilities)
+    var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+    var total_exp = sum(exp_utilities)
+    var probs = map(function(e) { return e / total_exp }, exp_utilities)
+
+    // Ensure probabilities are valid (no NaN, all non-negative, sum to 1)
+    var safe_probs = map(function(p) {
+      return _.isNaN(p) || !_.isFinite(p) || p < 0 ? 0.0001 : p
+    }, probs)
+    var safe_total = sum(safe_probs)
+    var normalized_probs = map(function(p) { return p / safe_total }, safe_probs)
+
+    // Use Infer to create a proper distribution object that supports .score()
+    return Infer({method: 'enumerate', model: function() {
+      var utt = categorical({vs: utterance_set, ps: normalized_probs})
+      return utt
+    }})
+  }
+
+  // CONDITIONS
+  // Sean actually felt that Chris's recital performance deserved 3 out of 5 hearts.
+  condition(sean_hearts('sean') == 3)
+  // "Your recital performance was terrible," Sean said to Chris.
+  observe(speaker_utterance({speaker: 'sean', listener: 'chris', topic: 'recital_performance'}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_weight('honest'),
+    query2: goal_weight('nice'),
+    query3: goal_weight('mean')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

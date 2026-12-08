@@ -1,0 +1,89 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Heather's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Heather's communicative goals: honest, nice, or mean.
+    // We draw three gamma-distributed values and normalize them to get weights that sum to 1.
+    var goal_weights = mem(function(person) {
+      var g_honest = gamma({shape: 2, scale: 1})
+      var g_nice = gamma({shape: 2, scale: 1})
+      var g_mean = gamma({shape: 1, scale: 1})
+      var total = g_honest + g_nice + g_mean
+      return [g_honest / total, g_nice / total, g_mean / total]
+    })
+
+    // The five possible utterances.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Under the honest goal, probability of each word given the true feeling.
+    // Proportional to literal_meaning for the actual hearts.
+    var honest_word_prob = function(true_hearts) {
+      var probs = map(function(word) {
+        return literal_meaning({word: word, hearts: true_hearts})
+      }, words)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+    }
+
+    // Under the nice goal, Heather biases toward positive words regardless of true feeling.
+    // Probability proportional to literal_meaning at 5 hearts (maximally positive).
+    var nice_word_prob = function() {
+      var probs = map(function(word) {
+        return literal_meaning({word: word, hearts: 5})
+      }, words)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+    }
+
+    // Under the mean goal, Heather biases toward negative words regardless of true feeling.
+    // Probability proportional to literal_meaning at 1 heart (maximally negative).
+    var mean_word_prob = function() {
+      var probs = map(function(word) {
+        return literal_meaning({word: word, hearts: 1})
+      }, words)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+    }
+
+    // Combined utterance probability: weighted mixture over the three goals.
+    var utterance_prob = function(true_hearts, weights) {
+      var w_honest = weights[0]
+      var w_nice = weights[1]
+      var w_mean = weights[2]
+      var p_honest = honest_word_prob(true_hearts)
+      var p_nice = nice_word_prob()
+      var p_mean = mean_word_prob()
+      return mapIndexed(function(i, _) {
+        return w_honest * p_honest[i] + w_nice * p_nice[i] + w_mean * p_mean[i]
+      }, words)
+    }
+
+    // CONDITIONS
+    // Heather actually felt that Grace's cake deserved 2 out of 5 hearts.
+    condition(hearts('heather') == 2)
+
+    // "Your cake was terrible," Heather said to Grace.
+    factor(Math.log(utterance_prob(hearts('heather'), goal_weights('heather'))[0]))
+
+    // QUERIES
+    // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var weights = goal_weights('heather')
+
+    return {
+        query1: weights[0],
+        query2: weights[1],
+        query3: weights[2]
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

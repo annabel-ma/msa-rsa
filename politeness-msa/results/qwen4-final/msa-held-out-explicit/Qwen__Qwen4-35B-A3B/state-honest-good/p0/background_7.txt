@@ -1,0 +1,108 @@
+# score: 5.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Sarah) has observed a performance (Lucy's monologue) and must communicate her evaluation to the performer (Lucy). The underlying model involves several layers of mental states and communicative reasoning.
+
+**Sarah's true feeling:** Sarah forms an internal evaluation of Lucy's monologue on a scale from 1 heart (terrible) to 5 hearts (amazing). This is her genuine, private assessment before any social filtering occurs. Her true feeling depends on how good she thought the monologue actually was — a quality judgment drawn from common-sense priors about school plays (most are decent but not outstanding, so the prior centers around 2–4 hearts).
+
+**Sarah's communicative goals:** When deciding what to say, Sarah balances multiple goals that vary by person and situation:
+- **Honesty**: the desire to accurately convey her true evaluation. Higher honesty means choosing words closer to her literal feeling.
+- **Niceness**: the desire to make the listener feel good. Higher niceness means inflating the evaluation beyond what she truly felt.
+- **Meanness**: the desire to make the listener feel bad. Higher meanness means deflating the evaluation below what she truly felt.
+
+Each goal has a weight that varies across people and situations. In this case, we are told Sarah "wanted to be honest," which constrains or biases her honesty weight toward being high relative to the other goals.
+
+**Word selection:** Given her true feeling (in hearts) and her goal weights, Sarah selects one of five possible utterances: "terrible," "bad," "okay," "good," or "amazing." Each word corresponds to a range of hearts (1 heart ≈ terrible, 2 ≈ bad, 3 ≈ okay, 4 ≈ good, 5 ≈ amazing). The probability of choosing each word depends on how well it matches her true feeling (via the `literal_meaning` function, which maps hearts to word appropriateness) modulated by her goal weights. A highly honest speaker picks the word closest to her true hearts; a nice speaker shifts upward; a mean speaker shifts downward.
+
+**Lucy's perspective (pragmatic listener):** Lucy hears Sarah's utterance and wants to infer Sarah's true feeling. She reasons pragmatically: she considers what Sarah's true feeling might have been, what communicative goals Sarah might have had, and whether those would have led Sarah to say what she did. If Sarah said "good" and was honest, Lucy infers Sarah probably felt around 4 hearts. But if Sarah might have been nice, Lucy might infer the true feeling was lower (e.g., 3 hearts) and Sarah inflated it.
+
+**Key dependencies:**
+- Sarah's true feeling is drawn from a prior over hearts based on general expectations about monologue quality.
+- Sarah's goal weights (honesty, niceness, meanness) are drawn from priors, with the condition that she wanted to be honest biasing the honesty weight upward.
+- Sarah's utterance is chosen probabilistically based on her true feeling and goal weights, using `literal_meaning` to score how well each word represents her feeling, adjusted for social goals.
+- The pragmatic listener (us/Lucy) infers the true hearts by reasoning backward from the utterance through the speaker model.
+
+<START_CONCEPT_TRACE>
+- felt_hearts
+- goal_weights
+- wanted_to_be_honest
+- said
+  - depends on: felt_hearts, goal_weights
+- literalListener
+  - depends on: felt_hearts
+- pragmaticListener
+  - depends on: felt_hearts, goal_weights, said
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: prior over how many hearts someone feels about a school play monologue
+var felt_hearts = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Helper: draw goal weights for honesty, niceness, meanness
+var goal_weights = function() {
+  var h = Beta(2, 1); // honesty tends to be high
+  var n = Beta(1, 2); // niceness tends to be moderate-low
+  var m = Beta(1, 3); // meanness tends to be low
+  var total = h + n + m;
+  return {honesty: h / total, niceness: n / total, meanness: m / total};
+};
+
+// Condition: Sarah wanted to be honest
+var wanted_to_be_honest = function(person) {
+  // Returns True if the person's honesty weight is high
+  var w = goal_weights();
+  return w.honesty > 0.5;
+};
+
+condition(wanted_to_be_honest('sarah'));
+
+// Speaker model: given true hearts and goal weights, choose an utterance
+var said = function(params) {
+  var hearts = mem(function() { return felt_hearts(); });
+  var weights = mem(function() { return goal_weights(); });
+  
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heartValues = [1, 2, 3, 4, 5];
+  
+  // Score each word: how well does it match the true feeling?
+  // literal_meaning gives us how appropriate each word is for each heart level
+  var wordScores = map(function(word) {
+    // Base score from literal meaning
+    var baseScore = literal_meaning({word: word, hearts: hearts});
+    
+    // Adjust for social goals
+    // Niceness pushes toward better words, meanness pushes toward worse words
+    var heartIndex = indexOf(heartValues, hearts);
+    var wordIndex = indexOf(words, word);
+    
+    // Shift factor: how much better/worse is this word than the truth?
+    var shift = wordIndex - heartIndex; // positive = inflating, negative = deflating
+    
+    // Nice goal rewards inflating, meanness goal rewards deflating
+    var socialBonus = weights.niceness * Math.max(0, shift) + weights.meanness * Math.max(0, -shift);
+    
+    // Honest goal rewards matching the truth
+    var honestBonus = weights.honesty * baseScore;
+    
+    return baseScore + socialBonus + honestBonus;
+  }, words);
+  
+  // Normalize scores to probabilities
+  var maxScore = max(function(x) { return x; }, wordScores);
+  var expScores = map(function(s) { return Math.exp(s - maxScore); }, wordScores);
+  var sumExp = sum(expScores);
+  var probs = map(function(s) { return s / sumExp; }, expScores);
+  
+  return categorical(probs, words);
+};
+
+// Observe: "Your monologue was good," Sarah said to Lucy.
+observe(said({speaker: 'sarah', listener: 'lucy'}), "good");
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's monologue?
+mem(function() { return felt_hearts(); });
+```
+<END_SCRATCHPAD>

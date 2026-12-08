@@ -1,0 +1,86 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmphm5w67br.wppl:97
+
+96|     // "Your poem was terrible," Justine said to Kelly.
+97|     observe(justine_speech(), "terrible")
+    ----^
+98|
+*/
+<START_WEBPPL_MODEL>
+// Model: Kelly asked Justine about her poem. Justine's feedback is modeled as a pragmatic speaker
+// balancing honesty, niceness, and meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Justine's genuine feeling about the poem on a scale from 1 heart (worst) to 5 hearts (best).
+    // Since we have no information about the poem itself, the prior is uniform over {1,2,3,4,5}.
+    var justine_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Justine's goal weights for each communicative goal, drawn independently from Beta(1,1) = Uniform(0,1).
+    // These represent how much each goal matters to Justine in this situation.
+    var justine_honest_goal = mem(function() {
+        return uniform(0, 1)
+    })
+
+    var justine_nice_goal = mem(function() {
+        return uniform(0, 1)
+    })
+
+    var justine_mean_goal = mem(function() {
+        return uniform(0, 1)
+    })
+
+    // The five possible utterances Justine could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Utility of saying each word given Justine's true hearts and goal weights.
+    // literal_meaning returns how well a word describes a feeling (0 to 1).
+    // Honesty pushes toward the word that matches the true feeling.
+    // Niceness pushes toward positive words regardless of truth.
+    // Meanness pushes toward negative words regardless of truth.
+    var justine_word_utility = function({word}) {
+        var lm = literal_meaning({word: word, hearts: justine_hearts()})
+        var utility = justine_honest_goal() * lm
+                    + justine_nice_goal() * (1 - lm)
+                    + justine_mean_goal() * (1 - lm)
+        return utility
+    }
+
+    // Justine's speech: she chooses a word with probability proportional to exp(alpha * utility).
+    // alpha controls speaker rationality; higher alpha means more optimal word choice.
+    var justine_speech = mem(function() {
+        var alpha = 5
+        var utilities = map(function(word) {
+            return justine_word_utility({word: word})
+        }, words)
+        return categorical({vs: words, ps: map(function(u) { return Math.exp(alpha * u) }, utilities)})
+    })
+
+    // CONDITIONS
+    // Justine wanted to be mean.
+    condition(justine_mean_goal() >= 0.5)
+    // "Your poem was terrible," Justine said to Kelly.
+    observe(justine_speech(), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Justine actually felt about Kelly's poem?
+    return {
+        query1: justine_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

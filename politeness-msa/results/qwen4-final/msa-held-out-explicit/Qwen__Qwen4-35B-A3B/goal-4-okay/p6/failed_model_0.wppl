@@ -1,0 +1,113 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp7u2frkc7.wppl:95
+
+94|       // Normalize to get probabilities via softmax.
+95|       return categorical({vs: utterances, ps: normalize(map(function(lp) { return Math.exp(lp) }, log_probs))})
+    -------------^
+96|     }
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, Chapter 3, https://www.problang.org/chapters/03-pragmatics.html
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible utterances Peter could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Peter's actual feeling about Ed's movie on a hearts scale (1=worst, 5=best).
+    var peter_hearts = mem(function({movie}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+    })
+
+    // Peter's goal intensities for honesty, niceness, and meanness.
+    // Each is drawn independently from a Beta-like distribution over [0, 1].
+    // These represent how strongly each goal motivates Peter in this situation.
+    var peter_goal_intensities = mem(function() {
+      var honest_intensity = beta(2, 2)   // centered around 0.5
+      var nice_intensity = beta(2, 2)     // centered around 0.5
+      var mean_intensity = beta(1, 4)     // skewed low; meanness is less common
+      return {honest: honest_intensity, nice: nice_intensity, mean: mean_intensity}
+    })
+
+    // Given Peter's true feeling (hearts) and his goal intensities, compute the
+    // probability distribution over utterances. Each goal contributes a utility
+    // for each word, weighted by its intensity.
+    var utterance_distribution = function({movie, hearts}) {
+      var goals = peter_goal_intensities()
+
+      // For each candidate utterance, compute the weighted utility.
+      var log_probs = map(function(utt) {
+        // How well does this word match the truth? (honesty utility)
+        var honesty_utility = literal_meaning({word: utt, hearts: hearts})
+
+        // Niceness utility: how much does this word make the speaker feel good?
+        // A word that implies more hearts than the truth is "nice."
+        // We measure niceness as how much the word overstates the truth.
+        var implied_hearts_utt = _.range(1,6)[argMax(function(h) { return literal_meaning({word: utt, hearts: h}) }, _.range(1,6))]
+        var niceness_utility = Math.max(0, implied_hearts_utt - hearts) / 4
+
+        // Meanness utility: how much does this word make the speaker feel bad?
+        // A word that implies fewer hearts than the truth is "mean."
+        var meanness_utility = Math.max(0, hearts - implied_hearts_utt) / 4
+
+        // Weighted combination of utilities (log-linear model).
+        // Add small epsilon to avoid log(0).
+        var total_utility = goals.honest * honesty_utility +
+                            goals.nice * niceness_utility +
+                            goals.mean * meanness_utility +
+                            0.001
+
+        return Math.log(total_utility)
+      }, utterances)
+
+      // Normalize to get probabilities via softmax.
+      return categorical({vs: utterances, ps: normalize(map(function(lp) { return Math.exp(lp) }, log_probs))})
+    }
+
+    // What Peter said to Ed, given the movie and Peter's true feelings and goals.
+    var peter_said = function({movie, hearts}) {
+      return utterance_distribution({movie: movie, hearts: hearts})
+    }
+
+    // Query helper: which goal was most dominant? Returns the name of the goal
+    // with the highest intensity.
+    var peter_goal = function({goal}) {
+      var goals = peter_goal_intensities()
+      // Return whether this specific goal has the highest intensity among all three.
+      var intensities = [goals.honest, goals.nice, goals.mean]
+      var goal_values = [goals.honest, goals.nice, goals.mean]
+      var max_val = Math.max(goals.honest, goals.nice, goals.mean)
+      if (goal == 'honest') return goals.honest >= max_val ? 1 : 0
+      if (goal == 'nice') return goals.nice >= max_val ? 1 : 0
+      if (goal == 'mean') return goals.mean >= max_val ? 1 : 0
+    }
+
+    // CONDITIONS
+    // Peter actually felt that Ed's movie deserved 4 out of 5 hearts.
+    condition(peter_hearts({movie: 'ed_movie'}) == 4)
+    // "Your movie was okay," Peter said to Ed.
+    observe(peter_said({movie: 'ed_movie', hearts: 4}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: peter_goal({goal: 'honest'}),
+        query2: peter_goal({goal: 'nice'}),
+        query3: peter_goal({goal: 'mean'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

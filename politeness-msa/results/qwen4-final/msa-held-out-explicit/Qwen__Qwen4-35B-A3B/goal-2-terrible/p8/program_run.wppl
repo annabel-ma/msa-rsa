@@ -1,0 +1,131 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Heather's true feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Heather's communicative goals: honest, nice, or mean.
+    // We draw three gamma-distributed values and normalize them to get weights that sum to 1.
+    var goal_weights = mem(function(person) {
+      var g_honest = gamma({shape: 2, scale: 1})
+      var g_nice = gamma({shape: 2, scale: 1})
+      var g_mean = gamma({shape: 1, scale: 1})
+      var total = g_honest + g_nice + g_mean
+      return [g_honest / total, g_nice / total, g_mean / total]
+    })
+
+    // The five possible utterances.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Under the honest goal, probability of each word given the true feeling.
+    // Proportional to literal_meaning for the actual hearts.
+    var honest_word_prob = function(true_hearts) {
+      var probs = map(function(word) {
+        return literal_meaning({word: word, hearts: true_hearts})
+      }, words)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+    }
+
+    // Under the nice goal, Heather biases toward positive words regardless of true feeling.
+    // Probability proportional to literal_meaning at 5 hearts (maximally positive).
+    var nice_word_prob = function() {
+      var probs = map(function(word) {
+        return literal_meaning({word: word, hearts: 5})
+      }, words)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+    }
+
+    // Under the mean goal, Heather biases toward negative words regardless of true feeling.
+    // Probability proportional to literal_meaning at 1 heart (maximally negative).
+    var mean_word_prob = function() {
+      var probs = map(function(word) {
+        return literal_meaning({word: word, hearts: 1})
+      }, words)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+    }
+
+    // Combined utterance probability: weighted mixture over the three goals.
+    var utterance_prob = function(true_hearts, weights) {
+      var w_honest = weights[0]
+      var w_nice = weights[1]
+      var w_mean = weights[2]
+      var p_honest = honest_word_prob(true_hearts)
+      var p_nice = nice_word_prob()
+      var p_mean = mean_word_prob()
+      return mapIndexed(function(i, _) {
+        return w_honest * p_honest[i] + w_nice * p_nice[i] + w_mean * p_mean[i]
+      }, words)
+    }
+
+    // CONDITIONS
+    // Heather actually felt that Grace's cake deserved 2 out of 5 hearts.
+    condition(hearts('heather') == 2)
+
+    // "Your cake was terrible," Heather said to Grace.
+    factor(Math.log(utterance_prob(hearts('heather'), goal_weights('heather'))[0]))
+
+    // QUERIES
+    // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var weights = goal_weights('heather')
+
+    return {
+        query1: weights[0],
+        query2: weights[1],
+        query3: weights[2]
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

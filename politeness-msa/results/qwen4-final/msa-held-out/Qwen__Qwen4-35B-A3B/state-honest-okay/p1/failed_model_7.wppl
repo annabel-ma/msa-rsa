@@ -1,0 +1,89 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpg8mcumy0.wppl:100
+
+ 99|   // "Your song was okay," Sarah said to Lucy.
+100|   observe(said('sarah', 'lucy'), "okay")
+     --^
+101|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The quality of Lucy's song, drawn from a uniform distribution over heart levels (1-5).
+  var song_quality = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })()
+
+  // Sarah's personal sensitivity/taste as a listener, which can shift her perception up or down (-1, 0, or +1 heart).
+  var sarah_sensitivity = mem(function() {
+    return uniformDraw([-1, 0, 1])
+  })()
+
+  // Sarah's actual feeling about the song, in hearts (1-5), combining song quality and her sensitivity.
+  var hearts = mem(function(person) {
+    if (person === 'sarah') {
+      return Math.max(1, Math.min(5, song_quality + sarah_sensitivity))
+    } else {
+      return undefined
+    }
+  })
+
+  // Whether Sarah wants to be honest in her report. Most people have a tendency toward honesty.
+  var honest = mem(function(person) {
+    if (person === 'sarah') {
+      return flip(0.7)
+    }
+    return undefined
+  })
+
+  // What Sarah said to Lucy, based on her true feeling and honesty disposition.
+  // An honest speaker uses literal_meaning to pick the label that best matches her feeling, with noise.
+  // A dishonest speaker may shift their report away from the truth.
+  var said = function(speaker_name, listener_name) {
+    var labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var true_hearts = hearts(speaker_name)
+    var is_honest = honest(speaker_name)
+
+    // If honest, use true hearts; if dishonest, shift the reported hearts randomly.
+    var effective_hearts = is_honest ? true_hearts : Math.max(1, Math.min(5, true_hearts + uniformDraw([-2, -1, 0, 1, 2])))
+
+    // Compute match probabilities for each label at the relevant heart level
+    var probs = map(function(label) {
+      return literal_meaning({word: label, hearts: effective_hearts})
+    }, labels)
+
+    // Normalize probabilities so they sum to 1
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+
+    // Return a distribution using categorical
+    return categorical({ps: normalized_probs, vs: labels})
+  }
+
+  // CONDITIONS
+  // Sarah wanted to be honest.
+  condition(honest('sarah'))
+
+  // "Your song was okay," Sarah said to Lucy.
+  observe(said('sarah', 'lucy'), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's song?
+  return {
+    query1: hearts('sarah')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,117 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpwxm9bduh.wppl:123
+
+122|   // "Your cookie was amazing," Mika said to Hailey.
+123|   observe(mika_said(), "amazing")
+     --^
+124|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map each word to its heart level (1-5 scale)
+// Based on how people rate these words: terrible=1, bad=2, okay=3, good=4, amazing=5
+var wordHeartLevel = function(word) {
+  var wordToHearts = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+  return wordToHearts[word]
+}
+
+// Mika's utterance distribution given true hearts and goal weights
+// Returns a distribution over the five possible words
+var mika_said_dist = function(hearts, goal_weights) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // For each word, compute utility under each goal
+
+  // Honesty: utility is highest when the word matches the true feeling
+  // Use negative squared distance between word's heart level and true hearts
+  var honesty_utils = map(function(w) {
+    var wHeart = wordHeartLevel(w)
+    return -Math.pow(wHeart - hearts, 2)
+  }, words)
+
+  // Niceness: prefer positive words (higher heart ratings make person feel good)
+  var niceness_utils = map(function(w) {
+    return wordHeartLevel(w) / 5.0
+  }, words)
+
+  // Meanness: prefer negative words (lower heart ratings make person feel bad)
+  var meanness_utils = map(function(w) {
+    return 1.0 - wordHeartLevel(w) / 5.0
+  }, words)
+
+  // Combined utility via weighted sum of goals
+  var combined_utils = mapIndexed(function(i, w) {
+    return goal_weights[0] * honesty_utils[i] +
+           goal_weights[1] * niceness_utils[i] +
+           goal_weights[2] * meanness_utils[i]
+  }, words)
+
+  // Softmax with temperature
+  var temperature = 1.0
+  var max_util = max(function(x){return x}, combined_utils)
+  var exp_utils = map(function(u) { return Math.exp((u - max_util) / temperature) }, combined_utils)
+  var sum_exp = sum(exp_utils)
+  var probs = map(function(e) { return e / sum_exp }, exp_utils)
+
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Mika's true feeling about the cookie (1-5 hearts scale)
+  var mika_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Mika's goal weights for honesty, niceness, and meanness
+  // Drawn from a Dirichlet-like distribution; varies person to person and situation to situation
+  var mika_goal_weights = mem(function() {
+    // Draw three gamma variates to form a simplex
+    var h = gamma({shape: 2, scale: 2.5})
+    var n = gamma({shape: 2, scale: 2.5})
+    var m = gamma({shape: 2, scale: 2.5})
+    var total = h + n + m
+    return [h / total, n / total, m / total]
+  })
+
+  // The dominant goal is whichever weight is largest
+  var mika_goal = mem(function() {
+    var goals = ['honest', 'nice', 'mean']
+    var w = mika_goal_weights()
+    return argMax(function(i) { return w[i] }, goals)
+  })
+
+  // Mika's utterance depends on her true hearts and goal weights
+  var mika_said = mem(function() {
+    return mika_said_dist(mika_hearts(), mika_goal_weights())
+  })
+
+  // CONDITIONS
+  // Mika actually felt that Hailey's cookie deserved 3 out of 5 hearts.
+  condition(mika_hearts() == 3)
+
+  // "Your cookie was amazing," Mika said to Hailey.
+  observe(mika_said(), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: mika_goal() == "honest",
+    query2: mika_goal() == "nice",
+    query3: mika_goal() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

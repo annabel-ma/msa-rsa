@@ -1,0 +1,108 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpyiys5cm7.wppl:114
+
+113|   // Jasmine wanted to be mean.
+114|   condition(wanted_to_be_mean('jasmine'))
+     --^
+115|   // "Your recital performance was bad," Jasmine said to Victoria.
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: compute the utility of saying a given word, given true hearts and goal weights
+var word_utility = function({word, hearts, honesty_weight, niceness_weight, meanness_weight}) {
+  // How honest is this word? literal_meaning maps a word + hearts to [0,1]
+  var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+  // How nice is this word? Higher-rated words make Victoria feel better.
+  // We model niceness as proportional to how positive the word is (literal_meaning with max hearts)
+  var niceness_score = literal_meaning({word: word, hearts: 5})
+
+  // How mean is this word? Lower-rated words make Victoria feel worse.
+  // Meanness is inversely related to how positive the word is.
+  var meanness_score = 1 - literal_meaning({word: word, hearts: 1})
+
+  // Weighted combination of goals
+  return honesty_weight * honesty_score +
+         niceness_weight * niceness_score +
+         meanness_weight * meanness_score
+}
+
+// Speaker distribution: softmax over utilities for each possible word
+var speaker_distribution = function({hearts, honesty_weight, niceness_weight, meanness_weight}) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utilities = map(function(w) {
+    return word_utility({word: w, hearts: hearts, honesty_weight: honesty_weight, niceness_weight: niceness_weight, meanness_weight: meanness_weight})
+  }, words)
+  // Softmax with temperature parameter
+  var temperature = 0.3
+  var scaled_utilities = map(function(u) { return u / temperature }, utilities)
+  var max_u = max(function(x){return x}, scaled_utilities)
+  var exp_vals = map(function(u) { return Math.exp(u - max_u) }, scaled_utilities)
+  var sum_exp = sum(exp_vals)
+  var probs = map(function(e) { return e / sum_exp }, exp_vals)
+  return categorical({vs: words, ps: probs})
+}
+
+// Check if Jasmine wanted to be mean (meanness weight is high)
+var wanted_to_be_mean = function(athlete) {
+  var meanness_w = mem(function() { return meanness_weight() })
+  return meanness_w > 0.6
+}
+
+// What Jasmine said to Victoria
+var jasmine_said = function(speaker_name, listener_name) {
+  var h = mem(function() { return jasmine_hearts() })
+  var hw = mem(function() { return honesty_weight() })
+  var nw = mem(function() { return niceness_weight() })
+  var mw = mem(function() { return meanness_weight() })
+  return speaker_distribution({hearts: h, honesty_weight: hw, niceness_weight: nw, meanness_weight: mw})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Jasmine's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+  var jasmine_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights: how much Jasmine cares about each communicative goal.
+  // Each weight is drawn independently from a Beta-like distribution on [0, 1].
+  var honesty_weight = mem(function() {
+    return beta(2, 2)
+  })
+
+  var niceness_weight = mem(function() {
+    return beta(2, 2)
+  })
+
+  var meanness_weight = mem(function() {
+    return beta(2, 2)
+  })
+
+  // CONDITIONS
+  // Jasmine wanted to be mean.
+  condition(wanted_to_be_mean('jasmine'))
+  // "Your recital performance was bad," Jasmine said to Victoria.
+  observe(jasmine_said('jasmine', 'victoria'), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jasmine actually felt about Victoria's recital performance?
+  return {
+    query1: jasmine_hearts()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,170 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, Jenny performed a cello solo and asked Karen for her opinion. We need to model the gap between what Karen actually felt (her true belief about the quality of the performance) and what she chose to communicate to Jenny.
+
+First, we establish the ground truth of the performance quality from Karen's perspective. This is represented as a continuous or discrete variable "hearts" ranging from 1 (terrible) to 5 (amazing). In this specific instance, the evidence fixes this value at 1 heart.
+
+Next, we model Karen's internal state and decision-making process. Karen has a set of possible goals for the interaction: being honest, being nice (to protect feelings), or being mean (to be critical or sarcastic). These goals are drawn from a prior distribution.
+
+Karen's goal influences her choice of words. She selects an utterance ("terrible", "bad", "okay", "good", "amazing") based on her goal and her true feeling.
+- If her goal is **honest**, she maps her hearts directly to the corresponding word (e.g., 1 heart -> "terrible").
+- If her goal is **nice**, she tends to exaggerate the quality, choosing words that correspond to higher heart values than she truly feels (e.g., 1 heart -> "amazing" or "good"). The probability of choosing a specific word decreases as the distance between the word's meaning and her true feeling increases.
+- If her goal is **mean**, she might choose a word that contradicts her true feeling in a hurtful way (e.g., if she thinks it was terrible, she might say it was amazing to confuse or mock, or if she thought it was good, she might say it was bad). However, given the context of "nice vs mean", "mean" often implies saying something negative when positive is expected, or vice versa. Here, since the input is low quality (1 heart) and output is high ("amazing"), "nice" is the most plausible motivation (white lie). "Mean" could theoretically be a "fake compliment" but usually implies malice. We will model "mean" as having a distribution over words that might be intentionally misleading or harsh, though in this specific direction (Low -> Amazing), "Nice" is the dominant explanation.
+
+Finally, Jenny (the listener) observes the word "amazing". To answer the queries, we must infer which goal (Honest, Nice, Mean) makes the observation of "amazing" (given the knowledge that the reality was 1 heart) most probable. Note: While Jenny doesn't know the reality is 1 heart, the *model* conditions on this fact to evaluate the likelihood of the speaker's behavior relative to that truth. Wait, strictly speaking, the query asks "Based on what Karen said...". Usually, this implies the listener's inference. However, the condition `karen_hearts('karen') == 1` is provided to the model. This implies we are evaluating the probability of the goals *given* the ground truth and the utterance.
+
+The causal chain is:
+1. **Reality**: Hearts = 1.
+2. **Goal**: Honest / Nice / Mean.
+3. **Utterance**: "Amazing".
+
+We calculate P(Goal | Hearts=1, Utterance="Amazing").
+
+<START_CONCEPT_TRACE>
+- karen_hearts
+- karen_goal
+- speaker_said
+  - depends on: karen_hearts, karen_goal, literal_meaning
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper to map hearts (1-5) to words
+var heart_to_word = function(h) {
+    if (h === 1) return "terrible";
+    if (h === 2) return "bad";
+    if (h === 3) return "okay";
+    if (h === 4) return "good";
+    if (h === 5) return "amazing";
+    return "unknown";
+}
+
+// Model the probability of saying a word given the goal and true hearts
+var utterance_distribution = function(hearts, goal) {
+    var words = ["terrible", "bad", "okay", "good", "amazing"];
+    var probs = map(words, function(w) {
+        // Calculate how well the word matches the true hearts using literal_meaning
+        // literal_meaning returns 0-1 score.
+        var match_score = literal_meaning({word: w, hearts: hearts});
+        
+        if (goal === "honest") {
+            // High prob for matching word, very low for others
+            // We use a sharp distribution centered on the best match
+            var base_prob = Math.pow(match_score, 20); 
+        } else if (goal === "nice") {
+            // Exaggerate: Prefer words with higher hearts than current.
+            // Probability peaks at words that are 'better' than reality.
+            // We shift the target hearts up by 2 or 3.
+            var target_hearts = Math.min(5, hearts + 3);
+            var shifted_match = literal_meaning({word: w, hearts: target_hearts});
+            var base_prob = Math.pow(shifted_match, 5);
+        } else if (goal === "mean") {
+            // Mean can be interpreted as saying the opposite or being harsh.
+            // If hearts are low, maybe say 'amazing' sarcastically? 
+            // Or if hearts are high, say 'terrible'.
+            // Let's assume 'mean' implies trying to minimize the perceived value 
+            // OR creating confusion. 
+            // However, given the prompt structure (Nice vs Mean), and the outcome (Amazing),
+            // 'Mean' is unlikely to produce 'Amazing' from 'Terrible' unless it's sarcasm.
+            // Let's model 'Mean' as preferring words that are WORSE than reality, 
+            // or just random/noisy if sarcasm is too complex to parameterize simply.
+            // Alternatively, 'Mean' might just be the opposite of 'Nice'.
+            // If Nice shifts UP, Mean shifts DOWN.
+            var target_hearts = Math.max(1, hearts - 3);
+            var shifted_match = literal_meaning({word: w, hearts: target_hearts});
+            var base_prob = Math.pow(shifted_match, 5);
+        } else {
+            base_prob = 0.1; // Fallback
+        }
+        return base_prob;
+    });
+    
+    // Normalize probabilities
+    var total = sum(probs);
+    if (total === 0) {
+        // Fallback uniform if all zero (numerical stability)
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], words);
+    }
+    var normalized_probs = map(probs, function(p) { return p / total; });
+    return categorical(normalized_probs, words);
+};
+
+var model = function() {
+    // 1. Ground Truth
+    // Condition: Karen actually felt that Jenny's solo deserved 1 out of 5 hearts.
+    var hearts = mem(function() {
+        return 1; 
+    });
+    
+    // 2. Goal
+    // Prior over goals. Assuming equal priors or slight bias towards nice/honest.
+    var goal = mem(function() {
+        return categorical([0.4, 0.4, 0.2], ["honest", "nice", "mean"]);
+    });
+    
+    // 3. Utterance
+    // "Your solo was amazing," Karen said to Jenny.
+    // We observe the speaker saying "amazing".
+    var said = mem(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var dist = utterance_distribution(hearts(), goal());
+            return sample(dist);
+        }});
+    });
+    
+    observe(speaker_said({speaker: 'karen', listener: 'jenny'}), "amazing");
+    
+    // Return the variables of interest for the queries
+    return {
+        goal: goal()
+    };
+};
+
+var karen_hearts = function(name) {
+    return 1;
+};
+
+var speaker_said = function(args) {
+    return "said";
+};
+
+var karen_goal = function(name) {
+    return model().goal;
+};
+
+// Run inference
+var samples = Infer({method: 'rejection', samples: 1000, model: model});
+
+// Query 1: How likely do you think it is that Karen's goal was to be honest?
+var prob_honest = mean(map(samples, function(s) { return s.goal === "honest" ? 1 : 0; }));
+print("Probability of Honest:", prob_honest);
+
+// Query 2: How likely do you think it is that Karen's goal was to be nice?
+var prob_nice = mean(map(samples, function(s) { return s.goal === "nice" ? 1 : 0; }));
+print("Probability of Nice:", prob_nice);
+
+// Query 3: How likely do you think it is that Karen's goal was to be mean?
+var prob_mean = mean(map(samples, function(s) { return s.goal === "mean" ? 1 : 0; }));
+print("Probability of Mean:", prob_mean);
+```
+<END_SCRATCHPAD>

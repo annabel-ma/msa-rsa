@@ -1,0 +1,88 @@
+/* ERROR:
+TypeError: t is not a function
+    at original-msa-replication/node_modules/webppl/src/util.js:44
+
+43|       while (t) {
+44|         t = t()
+    ------------^
+45|       }
+
+    at /tmp/tmp3mwly97h.wppl:74
+
+73|       // Ensure all probabilities are non-negative and sum to a positive value
+74|       var safe_ps = mapIndexed(function(i, p) {
+    --------------------^
+75|         return (isNaN(p) || p < 0) ? 0.0001 : p
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker/listener model applied to expressive communication
+
+var model = function() {
+    // Movie quality is some underlying property; we have no information about it, so use a broad prior.
+    var movie_quality = mem(function() {
+      return gaussian(3, 1.5)
+    })
+
+    // Greg's actual feeling about the movie, influenced by movie quality plus personal variation.
+    // On a scale from 1 heart (worst) to 5 hearts (best).
+    var actual_feeling_hearts = mem(function({person}) {
+      var quality = movie_quality()
+      var noise = gaussian(0, 0.8)
+      return Math.min(Math.max(Math.round(quality + noise), 1), 5)
+    })
+
+    // Whether Greg wants to be mean in his response (binary disposition).
+    var wanted_to_be_mean = mem(function({person}) {
+      return flip(0.5)
+    })
+
+    // The five possible utterances Greg could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How much Greg shifts his perceived feeling downward when wanting to be mean.
+    var meanness_shift = 2
+
+    // Compute the probability of each utterance given effective hearts level.
+    var computeUtteranceProbs = function(effective_hearts) {
+      var raw_ps = map(function(word) {
+        return literal_meaning({word: word, hearts: effective_hearts})
+      }, utterances)
+      // Ensure all probabilities are non-negative and sum to a positive value
+      var safe_ps = mapIndexed(function(i, p) {
+        return (isNaN(p) || p < 0) ? 0.0001 : p
+      }, raw_ps)
+      var total = sum(safe_ps)
+      var normalized_ps = mapIndexed(function(i, p) {
+        return total > 0 ? p / total : 1 / utterances.length
+      }, safe_ps)
+      return normalized_ps
+    }
+
+    // Greg's choice of what to say depends on his actual feeling and whether he wants to be mean.
+    // If not mean, he uses literal meanings of words for his true feeling.
+    // If mean, he evaluates literal meanings as if his feeling were shifted lower.
+    var speaker_said = function({speaker, listener, question}) {
+      var feeling = actual_feeling_hearts({person: speaker})
+      var is_mean = wanted_to_be_mean({person: speaker})
+      var effective_hearts = is_mean ? Math.max(feeling - meanness_shift, 1) : feeling
+      var normalized_ps = computeUtteranceProbs(effective_hearts)
+      return categorical({vs: utterances, ps: normalized_ps})
+    }
+
+  // CONDITIONS
+  // Greg wanted to be mean.
+  condition(wanted_to_be_mean({person: 'greg'}))
+  // "Your movie was terrible," Greg said to Colin.
+  observe(speaker_said({speaker: 'greg', listener: 'colin', question: 'how_was_my_movie'}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Greg actually felt about Colin's movie?
+  return {
+    query1: actual_feeling_hearts({person: 'greg'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp86tyfxwr.wppl:95
+
+94|     // "Your dance was okay," Bob said to John.
+95|     observe(mean_speaker_utterance_distribution(bob_felt_hearts(), wanted_to_be_mean('bob')), "okay")
+    ----^
+96|
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by Frank, M.C. (2016) "Pragmatic language interpretation as probabilistic inference," and the literal_meaning helper from the WebPPL RSA framework.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Bob could use to describe the dance.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Map each word to its implied heart value for comparison purposes.
+    var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Whether Bob wanted to be mean (a dispositional tendency).
+    // Deterministic per person so it is consistent across all uses.
+    var wanted_to_be_mean = function(person) {
+        return person === 'bob'
+    }
+
+    // Bob's actual felt hearts about John's dance on a 1-to-5 heart scale (1=worst, 5=best).
+    // Prior: uniform over hearts since we have no strong prior about how good tap dances generally are.
+    var bob_felt_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // A pragmatic/mean speaker chooses an utterance based on their true feeling and their desire to be mean.
+    // When Bob wants to be mean, he is more likely to pick words that make John think the dance was worse than it actually was.
+    // We model this by shifting the weight toward lower-hearts words when Bob is mean.
+    var mean_speaker_utterance_distribution = function(hearts, is_mean) {
+        // Compute log-probability of each utterance given Bob's true feeling and meanness.
+        var log_probs = map(function(utt) {
+            // Base likelihood: how well does this word match Bob's true feeling?
+            var lm = literal_meaning({word: utt, hearts: hearts})
+            var implied_hearts = word_hearts[utt]
+            var is_understatement = implied_hearts < hearts ? 1 : 0
+            var is_overstatement = implied_hearts > hearts ? 1 : 0
+            // Factor in the base meaning match
+            var lp = Math.log(lm + 0.01)
+            // If mean, boost understatement (saying something worse than truth) and penalize overstatement
+            var meanness_factor = is_mean
+                ? (is_understatement * 1.5 + is_overstatement * (-1.5))
+                : ((1 - is_understatement - is_overstatement) * 0.5)
+            return lp + meanness_factor
+        }, utterances)
+        // Normalize log-probs into a probability distribution
+        var max_lp = max(function(x) {return x}, log_probs)
+        var probs = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+        var sum_probs = sum(probs)
+        var normalized_probs = map(function(p) { return p / sum_probs }, probs)
+        return categorical({ps: normalized_probs, vs: utterances})
+    }
+
+    // CONDITIONS
+    // Bob wanted to be mean.
+    condition(wanted_to_be_mean('bob'))
+    // "Your dance was okay," Bob said to John.
+    observe(mean_speaker_utterance_distribution(bob_felt_hearts(), wanted_to_be_mean('bob')), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bob actually felt about John's dance?
+    return {
+        query1: bob_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

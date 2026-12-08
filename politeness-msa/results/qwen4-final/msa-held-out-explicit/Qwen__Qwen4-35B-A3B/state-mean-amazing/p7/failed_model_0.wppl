@@ -1,0 +1,82 @@
+/* ERROR:
+TypeError: t.softmax is not a function
+    at original-msa-replication/node_modules/adnn/ad/functions.js:542
+
+541| 	forward: function(t) {
+542| 		return t.softmax();
+     -----------^
+543| 	},
+
+    at /tmp/tmp63wvmd0u.wppl:83
+
+82|     }, words)
+83|     return categorical({vs: words, ps: softmax(log_probs)})
+    ---------------------------------------^
+84|   }
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: how well a word describes a feeling (0-1 scale), provided by the framework
+// literal_meaning({word: 'good', hearts: 4}) returns how well 'good' describes 4 hearts
+
+var model = function() {
+
+  // Actual feeling: Cheryl's true opinion of the movie, on a 1-5 heart scale
+  // Prior is uniform over all five levels
+  var actual_feeling_prior = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goals: each person has three goal dimensions drawn from Beta distributions
+  // These vary by person and situation
+  var goals = mem(function({person}) {
+    return {
+      honesty: beta(2, 2),   // desire to accurately convey true feeling
+      niceness: beta(2, 2),  // desire to make the other person feel good
+      meanness: beta(2, 2)   // desire to make the other person feel bad
+    }
+  })
+
+  // Whether a person wanted to be mean (meanness goal is notably high)
+  var wanted_to_be_mean = function(person) {
+    return goals({person: person}).meanness > 0.6
+  }
+
+  // Pragmatic speaker model: given true feeling and goals, choose an utterance
+  // Each word is scored by how well it serves each goal:
+  //   - Honesty: literal_match between word and true feeling
+  //   - Niceness: how positive the word makes Rebecca feel (literal_match with 5 hearts)
+  //   - Meanness: how negative the word makes Rebecca feel (1 - literal_match with 5 hearts)
+  var speaker_said = function({person, word}) {
+    var feeling = actual_feeling_prior({person: person})
+    var g = goals({person: person})
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var log_probs = map(function(w) {
+      var lm = literal_meaning({word: w, hearts: feeling})
+      var nm = literal_meaning({word: w, hearts: 5})
+      return g.honesty * Math.log(lm + 0.01)
+           + g.niceness * Math.log(nm + 0.01)
+           + g.meanness * Math.log(1 - nm + 0.01)
+    }, words)
+    return categorical({vs: words, ps: softmax(log_probs)})
+  }
+
+  // CONDITIONS
+  // Cheryl wanted to be mean.
+  condition(wanted_to_be_mean('cheryl'))
+  // "Your movie was amazing," Cheryl said to Rebecca.
+  observe(speaker_said({person: 'cheryl', word: 'amazing'}), 'amazing')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Cheryl actually felt about Rebecca's movie?
+  return {
+    query1: actual_feeling_prior({person: 'cheryl'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,106 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmprfjtxxhl.wppl:102
+
+101|                 var mean_ps = normalizePs(mean_raw)
+102|                 var word = categorical({vs: words, ps: mean_ps})
+     ---------------------------^
+103|             }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The possible words Bob could use, ordered from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Bob's genuine feeling about the presentation, in hearts (1 = worst, 5 = best).
+    var bobs_hearts = mem(function(presentation) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Helper: normalize an array so it sums to 1 and all values are strictly positive.
+    var normalizePs = function(raw) {
+        var clamped = map(function(x) { return Math.max(x, 0.001) }, raw)
+        var total = sum(clamped)
+        var normalized = map(function(p) { return p / total }, clamped)
+        // Ensure every probability is strictly positive for categorical
+        return map(function(p) { return Math.max(p, 0.001) }, normalized)
+    }
+
+    // How well each word literally matches a given heart level, using the literal_meaning helper.
+    // Returns a list of probabilities over the five words for a given number of hearts.
+    var literalMeaning = function(hearts) {
+        var ps = map(function(word) {
+            return Math.max(literal_meaning({word: word, hearts: hearts}), 0.001)
+        }, words)
+        return normalizePs(ps)
+    }
+
+    // Bob's communicative goals: which single goal dominates his speech choice.
+    // Drawn uniformly from honest, nice, or mean.
+    var bob_goal = mem(function() {
+        return uniformDraw(['honest', 'nice', 'mean'])
+    })
+
+    // Given Bob's hearts and his dominant goal, what word does he say?
+    // - Honest: follows the literal meaning closely.
+    // - Nice: inflates toward positive words regardless of true feeling.
+    // - Mean: deflates toward negative words regardless of true feeling.
+    var bobs_speech = function({hearts}) {
+        Infer({method: 'enumerate', model: function() {
+            var goal = bob_goal()
+            var base_ps = literalMeaning(hearts)
+
+            if (goal == 'honest') {
+                // Follow the literal meaning of the true feeling
+                var word = categorical({vs: words, ps: base_ps})
+            } else if (goal == 'nice') {
+                // Inflate toward positive words: boost later words
+                var nice_raw = mapIndexed(function(i, p) {
+                    var boost = Math.exp(0.8 * i)
+                    return p * boost + 0.01
+                }, words)
+                var nice_ps = normalizePs(nice_raw)
+                var word = categorical({vs: words, ps: nice_ps})
+            } else {
+                // Deflate toward negative words: boost earlier words
+                var mean_raw = mapIndexed(function(i, p) {
+                    var boost = Math.exp(0.8 * (words.length - 1 - i))
+                    return p * boost + 0.01
+                }, words)
+                var mean_ps = normalizePs(mean_raw)
+                var word = categorical({vs: words, ps: mean_ps})
+            }
+
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Bob actually felt that John's presentation deserved 1 out of 5 hearts.
+    condition(bobs_hearts('johns_presentation') == 1)
+    // "Your presentation was amazing," Bob said to John.
+    observe(bobs_speech({hearts: bobs_hearts('johns_presentation')}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Bob said, how likely do you think it is that Bob's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Bob said, how likely do you think it is that Bob's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Bob said, how likely do you think it is that Bob's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: bob_goal() == 'honest',
+        query2: bob_goal() == 'nice',
+        query3: bob_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

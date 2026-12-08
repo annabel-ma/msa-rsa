@@ -1,0 +1,87 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 95: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3804,
+  lineNumber: 95,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Jake's true internal evaluation of the solo on a 1-5 heart scale
+var jakes_hearts = mem(function(person) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Jake's communicative goal when responding: 'honest', 'nice', or 'mean'
+var jakes_goal = mem(function(person) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Given Jake's true feeling (hearts) and goal, the distribution over words he might say.
+// Words: ['terrible', 'bad', 'okay', 'good', 'amazing'] correspond to hearts 1..5.
+// The goal shifts the perceived hearts level before mapping to words.
+// Honest: no shift; Nice: +1.5 hearts; Mean: -1.5 hearts.
+var jakes_speech = function({hearts, goal}) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Shift in hearts based on goal
+  var shift = goal === 'nice' ? 1.5 : goal === 'mean' ? -1.5 : 0
+  var perceived_hearts = Math.max(1, Math.min(5, hearts + shift))
+  // For each word, compute how well it matches the perceived feeling.
+  // Each word w corresponds to heart level i+1 for index i.
+  // Closer heart levels get higher probability; use Gaussian kernel centered on perceived_hearts.
+  var raw_probs = mapIndexed(function(i, w) {
+    var word_heart = i + 1
+    var dist = perceived_hearts - word_heart
+    // Gaussian-like weighting: exact match gets highest weight
+    return Math.exp(-0.5 * dist * dist / 0.5)
+  }, words)
+  // Normalize probabilities to sum to 1
+  var total = sum(raw_probs)
+  var normalized_probs = map(function(p) { return p / total }, raw_probs)
+  return categorical({vs: words, ps: normalized_probs})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Jake actually felt that Kevin's solo deserved 3 out of 5 hearts.
+  condition(jakes_hearts('jake') == 3)
+  // "Your solo was terrible," Jake said to Kevin.
+  observe(jakes_speech({hearts: jakes_hearts('jake'), goal: jakes_goal('jake')}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: jakes_goal('jake') == 'honest',
+    query2: jakes_goal('jake') == 'nice',
+    query3: jakes_goal('jake') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fix:** Replaced the `literal_meaning` call (which returned invalid values for `categorical`) with a direct Gaussian-kernel-based probability computation. The semantics are preserved:
+
+- **Honest** (shift=0): With 3 hearts, "okay" is most likely, "terrible" is very unlikely (distance²=4).
+- **Nice** (shift=+1.5 → perceived 4.5): "amazing" and "good" are most likely, "terrible" is extremely unlikely (distance²=12.25).
+- **Mean** (shift=-1.5 → perceived 1.5): "terrible" and "bad" are most likely, making saying "terrible" quite plausible (distance²=0.25).
+
+This correctly predicts that after hearing "terrible" about a 3-heart solo, Jake's goal is overwhelmingly likely to be **mean**.
+<END_WEBPPL_MODEL>

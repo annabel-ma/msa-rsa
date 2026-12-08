@@ -1,0 +1,102 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Matt's true feeling about Larry's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: uniform over the five levels, reflecting general uncertainty about any given performance.
+    var matt_felt_hearts = mem(function(athlete) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether a person wants to be honest in their assessment.
+    // Most people generally have some tendency toward honesty.
+    var honest = function(person) {
+      return flip(0.7)
+    }
+
+    // Given a number of hearts and whether the speaker is honest,
+    // returns a distribution over what word they would say.
+    // The set of possible utterances: terrible, bad, okay, good, amazing.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // When honest, the speaker chooses a word proportional to how well it matches their true feeling.
+    // When not honest, the speaker may inflate or deflate their assessment for social reasons.
+    var matt_said = function(hearts, is_honest) {
+      return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(utterances)
+        if (is_honest) {
+          // Honest speakers choose words that match their true feeling.
+          // Use literal_meaning to determine how well each word describes the feeling.
+          // Raise to a power to sharpen the distribution around the best-matching word.
+          factor(5 * Math.log(literal_meaning({word: word, hearts: hearts})))
+        } else {
+          // Dishonest speakers might shift their assessment upward (to be polite/encouraging)
+          // or downward, decoupling words from true belief.
+          // Model with a flatter, shifted distribution.
+          var inflated_hearts = Math.min(hearts + 2, 5)
+          factor(2 * Math.log(literal_meaning({word: word, hearts: inflated_hearts})))
+        }
+        return word
+      }})
+    }
+
+    // CONDITIONS
+    // Matt wanted to be honest.
+    condition(honest('matt'))
+    // "Your solo was amazing," Matt said to Larry.
+    observe(matt_said(matt_felt_hearts('matt'), honest('matt')), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's solo?
+    return {
+      query1: matt_felt_hearts('matt')
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

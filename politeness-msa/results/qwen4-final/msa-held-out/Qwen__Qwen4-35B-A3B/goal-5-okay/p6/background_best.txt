@@ -1,0 +1,186 @@
+<START_SCRATCHPAD>
+In this scenario, Jasmine performed a cello solo and asked Victoria for her opinion. We need to model the relationship between Victoria's true feelings about the performance, her social goal in responding, and the utterance she actually produced.
+
+**Victoria's True Feeling:**
+The model begins with Victoria's internal assessment of the solo. This is represented as a continuous variable or an integer from 1 to 5 hearts, representing quality from worst to best. In this specific instance, we are given that Victoria felt the solo deserved 5 hearts (the maximum).
+
+**Victoria's Goal:**
+Before speaking, Victoria forms a communicative goal. She chooses between three primary motivations:
+1.  **Honest:** To accurately report her true feeling.
+2.  **Nice:** To protect Jasmine's feelings or be polite, potentially exaggerating a positive sentiment or downplaying a negative one.
+3.  **Mean:** To be critical or hurtful, potentially exaggerating a negative sentiment or downplaying a positive one.
+We assume a prior distribution over these goals (e.g., equal probability) before considering the context.
+
+**The Utterance Generation (Speaker Model):**
+Victoria produces an utterance based on the interaction of her true feeling (`hearts`) and her `goal`. The set of possible utterances corresponds to the rating scale: "terrible", "bad", "okay", "good", "amazing".
+- If her goal is **Honest**, she uses a mapping function where the probability of saying a specific word depends on how well it describes her actual heart rating (using the provided `literal_meaning` helper). For example, if she feels 5 hearts, "amazing" is most likely, but she might say "good".
+- If her goal is **Nice**, she shifts the distribution towards positive words. Even if the truth is low, she might say "okay" or "good". If the truth is high (5 hearts), she is very likely to say "amazing" or "good".
+- If her goal is **Mean**, she shifts the distribution towards negative words. Even if the truth is high, she might say "bad" or "okay" to dampen the praise.
+
+**Reasoning Structure:**
+To answer the queries, we must perform Bayesian inference. We observe the evidence: Victoria said "Your solo was okay." We also condition on the ground truth: Victoria felt 5 hearts.
+We then infer the posterior probability of each goal (`honest`, `nice`, `mean`).
+- Since the truth was 5 hearts ("amazing"), saying "okay" is a significant deviation from the "Honest" mapping.
+- Saying "okay" when the truth is 5 hearts is also inconsistent with being "Nice" (who would likely emphasize the 5 hearts).
+- However, it might be consistent with being "Mean" (downplaying the success) or perhaps a specific type of "Nice" (understatement/humility), though "Mean" is the most plausible explanation for undercutting a perfect score. The model needs to capture these probabilistic mappings to determine which goal is most likely responsible for the utterance "okay" given the state of 5 hearts.
+
+<START_CONCEPT_TRACE>
+- victoria_hearts
+- victoria_goal
+- speaker_said
+  - depends on: victoria_hearts, victoria_goal
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper to get the probability of saying a specific word given hearts and goal
+var utteranceProb = function(hearts, goal, word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Map words to heart levels for literal meaning lookup
+  // terrible=1, bad=2, okay=3, good=4, amazing=5
+  var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  
+  var probs = map(words, function(w) {
+    var baseLiteral = literal_meaning({word: w, hearts: hearts})
+    
+    if (goal === 'honest') {
+      return baseLiteral
+    } else if (goal === 'nice') {
+      // Nice speakers bias towards positive words (higher index in list)
+      // Shift the weights: boost 'good' and 'amazing', reduce 'terrible' and 'bad'
+      var wordIdx = _.indexOf(words, w)
+      var heartsIdx = hearts - 1
+      // If word is more positive than truth, boost it. If less positive, penalize.
+      var diff = wordIdx - heartsIdx
+      if (diff > 0) return baseLiteral * 3.0 // Exaggerate upwards
+      if (diff < 0) return baseLiteral * 0.1 // Avoid negativity
+      return baseLiteral
+    } else if (goal === 'mean') {
+      // Mean speakers bias towards negative words
+      var wordIdx = _.indexOf(words, w)
+      var heartsIdx = hearts - 1
+      var diff = wordIdx - heartsIdx
+      if (diff < 0) return baseLiteral * 3.0 // Exaggerate downwards
+      if (diff > 0) return baseLiteral * 0.1 // Avoid positivity
+      return baseLiteral
+    }
+  })
+  
+  // Normalize probabilities
+  var sumProbs = sum(probs)
+  return map(probs, function(p) {return p / sumProbs})
+}
+
+var speaker_said = function(params) {
+  var person = params.person
+  var hearts = params.hearts
+  
+  return Infer({method: 'enumerate', model: function() {
+    var goal = mem('victoria_goal')(person)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var probs = utteranceProb(hearts, goal, words) // Note: passing full list logic handled inside via map usually, adapting here for clarity
+    
+    // Re-calculate probs for enumeration compatibility
+    var currentProbs = map(words, function(w) {
+       return utteranceProb(hearts, goal, w)
+    })
+    
+    var said = categorical(currentProbs, words)
+    return factor(1, said) // Return the word itself as the observation target
+  }})
+}
+
+// Redefining utteranceProb to work per-word for cleaner enumeration integration
+var singleWordProb = function(hearts, goal, word) {
+   var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+   var probs = map(words, function(w) {
+      var baseLiteral = literal_meaning({word: w, hearts: hearts})
+      var wordIdx = _.indexOf(words, w)
+      var heartsIdx = hearts - 1
+      
+      if (goal === 'honest') return baseLiteral
+      if (goal === 'nice') {
+         var diff = wordIdx - heartsIdx
+         if (diff > 0) return baseLiteral * 3.0
+         if (diff < 0) return baseLiteral * 0.1
+         return baseLiteral
+      }
+      if (goal === 'mean') {
+         var diff = wordIdx - heartsIdx
+         if (diff < 0) return baseLiteral * 3.0
+         if (diff > 0) return baseLiteral * 0.1
+         return baseLiteral
+      }
+   })
+   
+   var total = sum(probs)
+   var idx = _.indexOf(words, word)
+   return probs[idx] / total
+}
+
+var speaker_said_dist = function(hearts, goal) {
+   var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+   return categorical(map(words, function(w) {
+      return singleWordProb(hearts, goal, w)
+   }), words)
+}
+
+var model = function() {
+  // 1. Victoria's Goal (Prior)
+  var goal = mem(function(person) {
+     return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+  })('victoria')
+  
+  // 2. Victoria's Hearts (Conditioned in prompt, but defined here for structure)
+  var hearts = mem(function(person) {
+     return uniformDraw([1, 2, 3, 4, 5])
+  })('victoria')
+  
+  // 3. Generate Utterance
+  var said = sample(speaker_said_dist(hearts, goal))
+  
+  // CONDITIONS
+  // Victoria actually felt that Jasmine's solo deserved 5 out of 5 hearts.
+  condition(hearts === 5)
+  
+  // "Your solo was okay," Victoria said to Jasmine.
+  observe(said, 'okay')
+  
+  return {
+    goal: goal
+  }
+}
+
+var posterior = Infer({method: 'enumerate', model: model})
+
+// QUERIES
+// Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest?
+posterior.score({goal: 'honest'}) 
+
+// Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice?
+posterior.score({goal: 'nice'})
+
+// Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean?
+posterior.score({goal: 'mean'})
+```
+<END_SCRATCHPAD>

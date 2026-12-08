@@ -1,0 +1,124 @@
+/* ERROR:
+ReferenceError: hearts is not defined
+    at /tmp/tmpyah2rfzk.wppl:109
+
+108|     var grace_said = mem(function() {
+109|       var h = hearts
+     --------------^
+110|       var weights = goalWeights()
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, Chapter 3, https://www.problang.org/chapters/03-social-pragmatics.html
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible words Grace could use to describe the poem.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Grace's private feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Drawn uniformly before any goals or utterances.
+    var heartsPrior = function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Grace has three goals that determine how she chooses her words.
+    // Each goal has an importance weight drawn independently from a uniform distribution over [0, 1].
+    // These weights vary by person and situation.
+    var goalWeights = mem(function() {
+      return {
+        honest: random(),  // Importance of being accurate (0-1 scale), using random() for Uniform[0,1]
+        nice: random(),    // Importance of making Heather feel good (0-1 scale)
+        mean: random()     // Importance of making Heather feel bad (0-1 scale)
+      }
+    })
+
+    // The honest score for a word is how well that word literally describes the actual feeling.
+    // Uses literal_meaning with the hearts value, giving a measure of accuracy between 0 and 1.
+    var honestScore = function({word, hearts}) {
+      return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Helper: map each word to its implied hearts level (how many hearts it conveys).
+    // We compute this by finding which hearts value makes literal_meaning highest for that word.
+    var wordImpliedHearts = function(word) {
+      // For each possible hearts level, compute how well the word matches
+      var scores = map(function(h) { return literal_meaning({word: word, hearts: h}) }, [1, 2, 3, 4, 5])
+      // Return the hearts level with the highest match
+      return argMax(function(h) { return literal_meaning({word: word, hearts: h}) }, [1, 2, 3, 4, 5])
+    }
+
+    // Precompute implied hearts for each word
+    var terrible_hearts = wordImpliedHearts('terrible')   // Should be ~1
+    var bad_hearts = wordImpliedHearts('bad')             // Should be ~2
+    var okay_hearts = wordImpliedHearts('okay')           // Should be ~3
+    var good_hearts = wordImpliedHearts('good')           // Should be ~4
+    var amazing_hearts = wordImpliedHearts('amazing')     // Should be ~5
+
+    // The nice score for a word reflects how much saying it would make Heather feel good.
+    // A word that is more positive than warranted increases Heather's feelings.
+    var niceScore = function({word, hearts}) {
+      var implied = wordImpliedHearts(word)
+      // Nice score: how much the word overstates the quality (positive deviation from truth)
+      // Clamped to [0, 1] range
+      return Math.max(0, Math.min(1, (implied - hearts) / 4))
+    }
+
+    // The mean score for a word reflects how much saying it would make Heather feel bad.
+    // A word that is much worse than deserved scores high on meanness.
+    var meanScore = function({word, hearts}) {
+      var implied = wordImpliedHearts(word)
+      // Mean score: how much the word understates the quality (negative deviation from truth)
+      // Clamped to [0, 1] range
+      return Math.max(0, Math.min(1, (hearts - implied) / 4))
+    }
+
+    // Grace chooses among the five words with probability proportional to
+    // exp(honest_weight * honest_score + nice_weight * nice_score + mean_weight * mean_score).
+    // This is a soft-max over the weighted combination of goal scores.
+    var grace_said = mem(function() {
+      var h = hearts
+      var weights = goalWeights()
+      // Compute raw scores for each word
+      var raw_scores = map(function(word) {
+        return weights.honest * honestScore({word: word, hearts: h}) +
+               weights.nice * niceScore({word: word, hearts: h}) +
+               weights.mean * meanScore({word: word, hearts: h})
+      }, words)
+      // Normalize via softmax
+      var max_score = max(function(x) { return x }, raw_scores)
+      var exp_scores = map(function(s) { return Math.exp(s - max_score) }, raw_scores)
+      var sum_exp = sum(exp_scores)
+      var probs = map(function(s) { return s / sum_exp }, exp_scores)
+      return categorical({vs: words, ps: probs})
+    })
+
+    // Hearts is Grace's actual feeling about the poem.
+    var hearts = heartsPrior()
+
+    // probability_of_goal computes the posterior probability that the given goal had high importance (> 0.5).
+    // Since we are already in the conditioned model, we can directly evaluate the goal weight.
+    var probability_of_goal = function(goal) {
+      return goalWeights()[goal] > 0.5
+    }
+
+    // CONDITIONS
+    // Grace actually felt that Heather's poem deserved 1 out of 5 hearts.
+    condition(hearts == 1)
+    // "Your poem was amazing," Grace said to Heather.
+    observe(grace_said(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

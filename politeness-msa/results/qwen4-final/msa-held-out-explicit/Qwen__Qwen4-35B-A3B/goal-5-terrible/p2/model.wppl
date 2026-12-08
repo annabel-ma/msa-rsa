@@ -1,0 +1,83 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kevin's true feeling about Jake's cookie, measured in hearts (1 = worst, 5 = best).
+    var kevin_hearts = mem(function(speaker) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kevin's communicative goals and their relative weights.
+    // These weights differ from person to person and situation to situation.
+    var goal_weights = mem(function(speaker) {
+      var honesty_weight = gamma({shape: 2, scale: 0.5})
+      var niceness_weight = gamma({shape: 2, scale: 0.5})
+      var meanness_weight = gamma({shape: 2, scale: 0.5})
+      return {honest: honesty_weight, nice: niceness_weight, mean: meanness_weight}
+    })
+
+    // The set of words Kevin could use, each associated with a heart-level rating.
+    var literalMeanings = [
+      {word: 'terrible', hearts: 1},
+      {word: 'bad', hearts: 2},
+      {word: 'okay', hearts: 3},
+      {word: 'good', hearts: 4},
+      {word: 'amazing', hearts: 5}
+    ]
+
+    // Given Kevin's true feeling and his goal weights, compute the probability of each word.
+    var wordProbability = function(speaker) {
+      var hearts = kevin_hearts(speaker)
+      var weights = goal_weights(speaker)
+
+      var scores = map(function(wm) {
+        var honesty_score = literal_meaning(wm)
+        var niceness_score = (wm.hearts - 1) / 4
+        var meanness_score = 1 - (wm.hearts - 1) / 4
+
+        return weights.honest * honesty_score +
+               weights.nice * niceness_score +
+               weights.mean * meanness_score
+      }, literalMeanings)
+
+      var total = sum(scores)
+      return map(function(s) { return Math.max(s / total, 1e-10) }, scores)
+    }
+
+    // Kevin says something to Jake. Samples a word using factor-based approach.
+    var kevin_said_to_jake = function() {
+      var probs = wordProbability('jake')
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var word = uniformDraw(words)
+      var idx = _.indexOf(words, word)
+      factor(Math.log(probs[idx]))
+      return word
+    }
+
+    // Determine which goal dominated based on the goal weights.
+    var kevin_goal = function() {
+      var weights = goal_weights('jake')
+      return argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+    }
+
+    // CONDITIONS
+    // Kevin actually felt that Jake's cookie deserved 5 out of 5 hearts.
+    condition(kevin_hearts('jake') == 5)
+    // "Your cookie was terrible," Kevin said to Jake.
+    condition(kevin_said_to_jake() == "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kevin_goal() == 'honest',
+        query2: kevin_goal() == 'nice',
+        query3: kevin_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

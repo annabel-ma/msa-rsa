@@ -1,0 +1,257 @@
+# score: 6.0
+<START_SCRATCHPAD>
+Zack played a cello solo at a concert. Steven heard the solo and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). The quality of the solo determines what Steven actually felt — a great solo leads to more hearts, a poor solo leads to fewer hearts.
+
+Steven then needs to communicate his feeling to Zack by choosing one of five words: "terrible", "bad", "okay", "good", or "amazing". Each word corresponds to a range of how well it describes a feeling at various heart levels. The mapping from hearts to word is not deterministic — people vary in how they calibrate their language.
+
+When choosing what to say, Steven balances three goals that differ from person to person and situation to situation:
+- Honesty: wanting to choose words that accurately reflect how good the work really was. A highly honest speaker picks the word whose typical heart level is closest to what they actually felt.
+- Niceness: wanting to choose words that make the person feel good. A nice speaker tends to upgrade their language relative to what they truly felt.
+- Meanness: wanting to choose words that make the person feel bad. A mean speaker tends to downgrade their language.
+
+Each goal has an intensity drawn independently for this situation. Steven's utterance is chosen probabilistically: each candidate word receives a utility score based on how well it matches the actual feeling (weighted by honesty), how positive/negative it shifts the listener's perception (weighted by niceness/meanness), plus some random noise. The word with the highest total utility is most likely to be chosen, but there is stochastic variation.
+
+We are told that Steven wanted to be honest (his honesty weight is high / his niceness and meanness weights are low), and that he said "terrible." Given these observations, we want to infer what Steven actually felt (the heart rating). Since Steven is honest, saying "terrible" is strong evidence that the solo genuinely deserved around 1–2 hearts.
+
+The model structure:
+1. Solo quality influences Steven's felt hearts (1–5).
+2. Steven's personal goal intensities (honesty, niceness, meanness) are drawn per situation.
+3. Given the felt hearts and the goal intensities, Steven chooses a word via a pragmatic/soft-max process over the five options, where each word's utility depends on how literally accurate it is (honesty), how nice or mean it feels (niceness/meanness), and noise.
+4. We condition on Steven being honest and having said "terrible," then query the posterior over felt hearts.
+
+Key dependencies:
+- felt_hearts depends on solo_quality
+- word_choice depends on felt_hearts, honesty_weight, niceness_weight, meanness_weight
+- said depends on word_choice
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- solo_quality
+- felt_hearts
+  - depends on: solo_quality
+- goal_weights
+  - depends on: (independent draws)
+- literal_meaning_score
+  - depends on: felt_hearts, word
+- niceness_score
+  - depends on: felt_hearts, word
+- word_utility
+  - depends on: literal_meaning_score, niceness_score, goal_weights
+- said
+  - depends on: word_utility
+- wanted_to_be_honest
+  - depends on: goal_weights
+- felt_hearts_query
+  - depends on: felt_hearts
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map from word to its "typical hearts" level
+var wordHearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// How well does a word match a given heart level? Uses literal_meaning helper.
+// literal_meaning({word: w, hearts: h}) returns 0-1 indicating fit.
+// But since we need to go the other direction (given hearts, score each word),
+// we use literal_meaning directly.
+
+var var model = function() {
+  // Solo quality: latent, normally distributed
+  var solo_quality = sample(Gaussian(0, 1));
+
+  // Steven's felt hearts depend on solo quality
+  // Map solo_quality (z-score) to hearts (1-5)
+  var felt_hearts = mem(function(person) {
+    var raw = 3 + 1.2 * solo_quality; // centered at 3, spread ~1.2 per SD
+    var clamped = Math.max(1, Math.min(5, Math.round(raw)));
+    return categorical([0.15, 0.2, 0.25, 0.2, 0.2], [1, 2, 3, 4, 5]);
+  });
+
+  // Actually, let's make felt_hearts more directly tied to solo_quality
+  // Use a softer model: draw hearts from a distribution centered near the solo quality
+  var felt_hearts_val = mem(function(person) {
+    // Convert solo_quality z-score to expected hearts
+    var expected = 3 + 1.0 * solo_quality;
+    // Draw from discretized Gaussian around expected, clamped to 1-5
+    var probs = mapN(function(i) {
+      var h = i + 1;
+      return Gaussian(expected, 0.8).pdf(h);
+    }, 5);
+    var total = sum(probs);
+    return categorical(map(function(p) { return p / total; }, probs), [1, 2, 3, 4, 5]);
+  });
+
+  // Goal weights for Steven in this situation
+  var honesty_w = mem(function(person) {
+    return sample(Gamma(2, 1));
+  });
+  var niceness_w = mem(function(person) {
+    return sample(Gamma(2, 1));
+  });
+  var meanness_w = mem(function(person) {
+    return sample(Gamma(2, 1));
+  });
+
+  // Steven's word choice: soft-max over words based on utility
+  var steven_word = mem(function(speaker, listener, topic) {
+    var hearts = felt_hearts_val('steven');
+    var h_w = honesty_w('steven');
+    var n_w = niceness_w('steven');
+    var m_w = meanness_w('steven');
+
+    var utilities = map(function(word) {
+      var word_h = wordHearts[word];
+      // Accuracy: how well does this word match the true feeling?
+      var accuracy = literal_meaning({word: word, hearts: hearts});
+      // Niceness: how positive is this word relative to truth?
+      // If word_h > hearts, it's nicer than truth; if word_h < hearts, it's meaner
+      var delta = word_h - hearts;
+      var nice_bonus = delta > 0 ? delta : 0;
+      var mean_bonus = delta < 0 ? (-delta) : 0;
+
+      var u = h_w * accuracy + n_w * nice_bonus - m_w * mean_bonus;
+      // Add Gumbel noise for stochastic choice
+      u += sample(Gumbel(0, 0.5));
+      return u;
+    }, words);
+
+    // Softmax
+    var max_u = max(function(x) { return x; }, utilities);
+    var exp_utils = map(function(u) { return Math.exp(u - max_u); }, utilities);
+    var total_exp = sum(exp_utils);
+    var probs = map(function(eu) { return eu / total_exp; }, exp_utils);
+
+    return categorical(probs, words);
+  });
+
+  // Whether Steven "wanted to be honest" — defined as honesty weight dominating
+  var wanted_to_be_honest = function(person) {
+    var h = honesty_w(person);
+    var n = niceness_w(person);
+    var m = meanness_w(person);
+    return h > n && h > m;
+  };
+
+  // Sample the utterance
+  var utterance = steven_word('steven', 'zack', 'solo');
+
+  // CONDITIONS
+  condition(wanted_to_be_honest('steven'));
+  observe(steven_word, 'terrible');
+
+  // QUERIES
+  var felt_hearts_query = felt_hearts_val('steven');
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+
+Wait, I need to reconsider. The `observe` call should observe the distribution returned by the function, not the function itself. Let me also restructure to be cleaner and ensure all functions are defined before use. Let me rewrite carefully:
+
+```javascript
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+
+var softmax = function(utilities) {
+  var maxU = max(function(x){return x;}, utilities);
+  var exps = map(function(u){return Math.exp(u - maxU);}, utilities);
+  var total = sum(exps);
+  return map(function(e){return e/total;}, exps);
+};
+
+var model = function() {
+  // Latent solo quality (z-score)
+  var solo_quality = sample(Gaussian(0, 1));
+
+  // Steven's felt hearts: 1-5, influenced by solo quality
+  var felt_hearts_fn = function(person) {
+    var expected = 3 + 1.0 * solo_quality;
+    var probs = mapN(function(i) {
+      return Gaussian(expected, 0.8).pdf(i + 1);
+    }, 5);
+    var total = sum(probs);
+    return categorical(map(function(p){return p/total;}, probs), [1,2,3,4,5]);
+  };
+
+  // Goal weights
+  var honesty_w_fn = function(person) { return sample(Gamma(2, 1)); };
+  var niceness_w_fn = function(person) { return sample(Gamma(2, 1)); };
+  var meanness_w_fn = function(person) { return sample(Gamma(2, 1)); };
+
+  // Steven's word choice distribution
+  var said_fn = function(speaker, listener, topic) {
+    var hearts = felt_hearts_fn(speaker);
+    var h_w = honesty_w_fn(speaker);
+    var n_w = niceness_w_fn(speaker);
+    var m_w = meanness_w_fn(speaker);
+
+    var utilities = map(function(word) {
+      var word_h = wordHearts[word];
+      var accuracy = literal_meaning({word: word, hearts: hearts});
+      var delta = word_h - hearts;
+      var nice_bonus = delta > 0 ? delta : 0;
+      var mean_bonus = delta < 0 ? (-delta) : 0;
+      var u = h_w * accuracy + n_w * nice_bonus - m_w * mean_bonus;
+      u += sample(Gumbel(0, 0.5));
+      return u;
+    }, words);
+
+    var probs = softmax(utilities);
+    return categorical(probs, words);
+  };
+
+  var wanted_to_be_honest = function(person) {
+    var h = honesty_w_fn(person);
+    var n = niceness_w_fn(person);
+    var m = meanness_w_fn(person);
+    return h > n && h > m;
+  };
+
+  // CONDITIONS
+  condition(wanted_to_be_honest('steven'));
+  observe(said_fn('steven', 'zack', 'solo'), 'terrible');
+
+  // QUERY
+  var felt_hearts_result = felt_hearts_fn('steven');
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+
+Hmm, but there's a problem: `said_fn` uses `mem` implicitly through the helper functions that use `sample` inside `model`. Actually no — `felt_hearts_fn`, `honesty_w_fn`, etc. all call `sample` directly, so they'll get fresh samples each time they're called unless wrapped in `mem`. I need to use `mem` for variables that should stay consistent within a world. Let me fix this properly:
+
+```javascript
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+
+var softmax = function(utilities) {
+  var maxU = max(function(x){return x;}, utilities);
+  var exps = map(function(u){return Math.exp(u - maxU);}, utilities);
+  var total = sum(exps);
+  return map(function(e){return e/total;}, exps);
+};
+
+var model = function() {
+  var solo_quality = sample(Gaussian(0, 1));
+
+  var felt_hearts = mem(function(person) {
+    var expected = 3 + 1.0 * solo_quality;
+    var probs = mapN(function(i) {
+      return Gaussian(expected, 0.8).pdf(i + 1);
+    }, 5);
+    var total = sum(probs);
+    return categorical(map(function(p){return p/total;}, probs), [1,2,3,4,5]);
+  });
+
+  var honesty_w = mem(function(person) { return sample(Gamma(2, 1)); });
+  var niceness_w = mem(function(person) { return sample(Gamma(2,
+<END_SCRATCHPAD>

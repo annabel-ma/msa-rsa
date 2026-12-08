@@ -1,0 +1,83 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Stephanie's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts_felt = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Stephanie's communicative goal when responding to Barbara's question.
+    // Most people tend toward honesty or niceness; meanness is less common.
+    var stephanies_goal = mem(function() {
+        return categorical({ps: [0.45, 0.40, 0.15], vs: ["honest", "nice", "mean"]})
+    })
+
+    // The set of possible utterances Stephanie could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Given Stephanie's true feeling and her communicative goal, compute the probability distribution over utterances.
+    // Returns a distribution via Infer with enumerate so that observe() can be used on it.
+    var stephanie_said = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = hearts_felt('stephanie')
+            var goal = stephanies_goal()
+
+            // Compute how well each word literally describes her true feeling using literal_meaning.
+            var word_scores = map(function(word) {
+                return literal_meaning({word: word, hearts: hearts})
+            }, utterances)
+
+            // Honest: choose the word that best matches her true feeling (with some noise).
+            var ps_honest = map(function(score) {
+                return Math.pow(score + 0.01, 3)
+            }, word_scores)
+            var total_honest = sum(ps_honest)
+            var normalized_honest = map(function(p) { return p / total_honest }, ps_honest)
+
+            // Nice: bias toward positive words regardless of true feeling.
+            var ps_nice = mapIndexed(function(i, score) {
+                var base = Math.pow(score + 0.01, 1)
+                var bonus = i >= 3 ? 3.0 : (i <= 1 ? 0.1 : 1.0)
+                return base * bonus
+            }, word_scores)
+            var total_nice = sum(ps_nice)
+            var normalized_nice = map(function(p) { return p / total_nice }, ps_nice)
+
+            // Mean: bias toward negative words, potentially harsher than true feeling.
+            var ps_mean = mapIndexed(function(i, score) {
+                var base = Math.pow(score + 0.01, 1)
+                var bonus = i <= 1 ? 3.0 : (i >= 3 ? 0.1 : 1.0)
+                return base * bonus
+            }, word_scores)
+            var total_mean = sum(ps_mean)
+            var normalized_mean = map(function(p) { return p / total_mean }, ps_mean)
+
+            // Select the appropriate distribution based on goal.
+            var utterance_ps = goal == "honest" ? normalized_honest : (goal == "nice" ? normalized_nice : normalized_mean)
+            return categorical({vs: utterances, ps: utterance_ps})
+        }})
+    }
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's poem deserved 1 out of 5 hearts.
+    condition(hearts_felt('stephanie') == 1)
+
+    // "Your poem was terrible," Stephanie said to Barbara.
+    observe(stephanie_said(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: stephanies_goal() == "honest",
+        query2: stephanies_goal() == "nice",
+        query3: stephanies_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

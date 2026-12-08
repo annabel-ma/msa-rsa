@@ -1,0 +1,141 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model: Chris tasted Sean's cake and chose an utterance balancing honesty, niceness, and meanness.
+
+var model = function() {
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's cake?
+  var chris_hearts = mem(function(person) {
+    // Prior over true feeling: centered around 3 (okay), with moderate spread.
+    return categorical({
+      ps: [0.1, 0.2, 0.4, 0.2, 0.1],
+      vs: [1, 2, 3, 4, 5]
+    })
+  })
+
+  // Goal weights: how much each goal matters for this person in this situation.
+  var honesty_weight = mem(function(person) {
+    return gamma({shape: 2, scale: 1})  // positive continuous weight
+  })
+
+  var niceness_weight = mem(function(person) {
+    return gamma({shape: 2, scale: 1})  // positive continuous weight
+  })
+
+  var meanness_weight = mem(function(person) {
+    return gamma({shape: 2, scale: 1})  // positive continuous weight
+  })
+
+  // Whether the person wanted to be mean: meanness weight is the largest of the three.
+  var wanted_to_be_mean = function(person) {
+    var m = meanness_weight(person)
+    var h = honesty_weight(person)
+    var n = niceness_weight(person)
+    return m > h && m > n
+  }
+
+  // The five candidate utterances and their associated heart levels.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utterance_heart_levels = [1, 2, 3, 4, 5]
+
+  // Utility functions for each goal given a candidate word's heart level and the true hearts.
+  // Honesty utility: high when the word matches the true feeling, decreasing with gap.
+  var honesty_utility = function(word_hearts, true_hearts) {
+    return -Math.abs(word_hearts - true_hearts)
+  }
+
+  // Niceness utility: increases with how positive the word is relative to the truth.
+  var niceness_utility = function(word_hearts, true_hearts) {
+    return word_hearts - true_hearts
+  }
+
+  // Meanness utility: increases with how negative the word is relative to the truth.
+  var meanness_utility = function(word_hearts, true_hearts) {
+    return true_hearts - word_hearts
+  }
+
+  // Score for each candidate utterance given goals and true feeling.
+  // Returns an array of scores aligned with the utterances array.
+  var utterance_scores = function(person) {
+    var true_hearts = chris_hearts(person)
+    var h = honesty_weight(person)
+    var n = niceness_weight(person)
+    var m = meanness_weight(person)
+    return mapIndexed(function(i, word) {
+      var word_hearts = utterance_heart_levels[i]
+      return h * honesty_utility(word_hearts, true_hearts) +
+             n * niceness_utility(word_hearts, true_hearts) +
+             m * meanness_utility(word_hearts, true_hearts)
+    }, utterances)
+  }
+
+  // Speaker chooses utterance via softmax over scores, using Infer to produce a proper distribution.
+  var speaker_utterance = function(args) {
+    var person = args.person
+    var scores = utterance_scores(person)
+    return Infer({method: 'enumerate', model: function() {
+      var idx = uniformDraw(_.range(utterances.length))
+      factor(scores[idx])
+      return utterances[idx]
+    }})
+  }
+
+  // CONDITIONS
+  // Chris wanted to be mean.
+  condition(wanted_to_be_mean('chris'))
+  // "Your cake was okay," Chris said to Sean.
+  observe(speaker_utterance({person: 'chris', hearts: 3}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's cake?
+  return {
+    query1: chris_hearts('chris')
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

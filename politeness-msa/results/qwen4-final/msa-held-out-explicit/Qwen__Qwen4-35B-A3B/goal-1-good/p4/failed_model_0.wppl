@@ -1,0 +1,71 @@
+/* ERROR:
+dist { params: { a: 0, b: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C., Goodman, N.D. (2012). "Predicting pragmatic reasoning in language games."
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // The five possible utterances on the scale from terrible to amazing.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Justine's true feeling about Kelly's review, measured in hearts (1 = worst, 5 = best).
+  var feeling = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Each communicative goal has a weight that varies by person and situation.
+  // We draw each weight independently from a uniform distribution over [0, 1].
+  var goal_weight = mem(function({person, goal}) {
+    return uniform(0, 1)
+  })
+
+  // A pragmatic speaker chooses an utterance by balancing three goals:
+  //   - Honesty: how well the word matches her true feeling (literal_meaning with actual hearts).
+  //   - Niceness: how positive the word is (literal_meaning with 5 hearts, i.e. "amazing").
+  //   - Meanness: how negative the word is (literal_meaning with 1 heart, i.e. "terrible").
+  // She picks the utterance whose weighted combination of these goals is highest.
+  var speaker_said = function({person, hearts}) {
+    return Infer({method: 'enumerate', model: function() {
+      var utt = uniformDraw(utterances)
+
+      // How honestly does this word reflect the true feeling?
+      var honesty_score = literal_meaning({word: utt, hearts: hearts})
+
+      // How nice does this word make the listener feel? (best case = 5 hearts)
+      var niceness_score = literal_meaning({word: utt, hearts: 5})
+
+      // How mean does this word make the listener feel? (worst case = 1 heart)
+      var meanness_score = literal_meaning({word: utt, hearts: 1})
+
+      // Weighted sum of the three goal scores determines the utility of saying this word.
+      var utility = goal_weight({person: person, goal: 'honest'}) * honesty_score +
+                    goal_weight({person: person, goal: 'nice'})   * niceness_score +
+                    goal_weight({person: person, goal: 'mean'})   * meanness_score
+
+      factor(utility)
+      return utt
+    }})
+  }
+
+  // CONDITIONS
+  // Justine actually felt that Kelly's review deserved 1 out of 5 hearts.
+  condition(feeling({person: 'justine'}) == 1)
+  // "Your review was good," Justine said to Kelly.
+  observe(speaker_said({person: 'justine', hearts: 1}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_weight({person: 'justine', goal: 'honest'}),
+    query2: goal_weight({person: 'justine', goal: 'nice'}),
+    query3: goal_weight({person: 'justine', goal: 'mean'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

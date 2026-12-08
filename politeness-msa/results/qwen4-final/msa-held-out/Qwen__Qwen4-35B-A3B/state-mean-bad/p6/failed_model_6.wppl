@@ -1,0 +1,78 @@
+/* ERROR:
+exit code 0
+*/
+<START_WEBPPL_MODEL>
+// Prior over Jake's true feeling about the cookie on a 1-5 hearts scale
+var felt_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Jake has a dispositional tendency to want to be mean
+var wanted_to_be_mean = cache(function(speaker) {
+  // Base rate of wanting to be mean is low for most people
+  return flip(0.15)
+})
+
+// Available utterance options
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// A mean speaker strategically picks a very negative word,
+// weighted by how well it literally matches their true feeling.
+// The meanness factor pushes toward more negative words.
+var mean_speaker_utterance_distribution = function(hearts) {
+  var log_probs = map(function(word) {
+    var literal_fit = literal_meaning({word: word, hearts: hearts})
+    // Meanness bonus: stronger push toward negative words regardless of true feeling
+    var meanness_bonus = word === 'terrible' ? 3.0 :
+                         word === 'bad'      ? 2.0 :
+                         word === 'okay'     ? 0.5 :
+                         word === 'good'     ? -1.0 :
+                                              -2.0
+    return Math.log(literal_fit + 0.01) + meanness_bonus
+  }, utterance_options)
+  return categorical({vs: utterance_options, ps: map(Math.exp, log_probs)})
+}
+
+// An honest speaker picks a word based on how well it literally matches their true feeling
+var honest_speaker_utterance_distribution = function(hearts) {
+  var probs = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, utterance_options)
+  return categorical({vs: utterance_options, ps: probs})
+}
+
+// said_word returns the distribution over what the speaker would say given their true feeling
+var said_word = function(args) {
+  var hearts = args.hearts
+  var wants_mean = wanted_to_be_mean(args.speaker)
+  return Infer({method: 'enumerate', model: function() {
+    var dist = wants_mean ? mean_speaker_utterance_distribution(hearts)
+                          : honest_speaker_utterance_distribution(hearts)
+    var word = categorical({vs: utterance_options, ps: [1, 1, 1, 1, 1]})
+    factor(dist.score(word))
+    return word
+  }})
+}
+
+var model = function() {
+  // Jake's true feeling about the cookie (1-5 hearts scale)
+  var jakes_felt_hearts = felt_hearts_prior()
+
+  // CONDITIONS
+  // Jake wanted to be mean.
+  condition(wanted_to_be_mean('jake'))
+
+  // "Your cookie was bad," Jake said to Kevin.
+  observe(said_word({speaker: 'jake', hearts: jakes_felt_hearts}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's cookie?
+  return {
+    query1: jakes_felt_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,144 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmptzoyd3x0.wppl:150
+
+149|     // "Your recital performance was terrible," Kelly said to Justine.
+150|     observe(kelly_said(), "terrible")
+     ----^
+151|
+*/
+<START_WEBPPL_MODEL>
+// Model of Kelly's word choice given her feeling and communicative goals
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kelly's actual feeling about the recital on a 1-5 hearts scale.
+    // Prior: uniform over possible heart ratings (we don't know beforehand).
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // The five possible utterances Kelly could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Kelly's goal weights: how much each goal matters to her in this situation.
+    // Each weight is drawn independently from a Beta distribution centered around moderate importance.
+    // Honesty weight: desire to accurately convey true evaluation.
+    var honestyWeight = mem(function() {
+        return beta(2, 2) // centered at 0.5, range [0,1]
+    })
+
+    // Niceness weight: desire to make Justine feel good.
+    var nicenessWeight = mem(function() {
+        return beta(2, 2)
+    })
+
+    // Meanness weight: desire to make Justine feel bad.
+    var meannessWeight = mem(function() {
+        return beta(2, 2)
+    })
+
+    // Determine which goal dominates based on the weights.
+    var goal = mem(function() {
+        var h = honestyWeight()
+        var n = nicenessWeight()
+        var m = meannessWeight()
+        return categorical({ps: [h, n, m], vs: ["honest", "nice", "mean"]})
+    })
+
+    // How well each word serves each goal, given Kelly's true feeling (hearts).
+    // For honesty: literal_meaning measures how well the word describes the true feeling.
+    // For niceness: how much the word inflates the rating above the truth (makes them feel better).
+    // For meanness: how much the word deflates the rating below the truth (makes them feel worse).
+
+    // Utility of saying a word for the honesty goal: how literally accurate it is.
+    var honestyUtility = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Utility of saying a word for the niceness goal: how much the word implies a higher rating than truth.
+    // We map words to their implied heart values and compute how much they exceed the true hearts.
+    var nicenessUtility = function(word, hearts) {
+        // Map each word to its typical implied hearts value
+        var wordHearts = {"terrible": 1, "bad": 2, "okay": 3, "good": 4, "amazing": 5}
+        var implied = wordHearts[word]
+        // Niceness is high when the word implies a better rating than what was felt
+        var difference = implied - hearts
+        // Normalize to [0, 1]: if difference is +4 (max inflation), utility is 1; if negative, utility is 0
+        return Math.max(0, difference) / 4
+    }
+
+    // Utility of saying a word for the meanness goal: how much the word implies a lower rating than truth.
+    var meannessUtility = function(word, hearts) {
+        var wordHearts = {"terrible": 1, "bad": 2, "okay": 3, "good": 4, "amazing": 5}
+        var implied = wordHearts[word]
+        // Meanness is high when the word implies a worse rating than what was felt
+        var difference = hearts - implied
+        // Normalize to [0, 1]: if difference is +4 (max deflation), utility is 1; if negative, utility is 0
+        return Math.max(0, difference) / 4
+    }
+
+    // Combined utility of saying a word given hearts and goal weights.
+    // The dominant goal gets more weight in determining word choice.
+    var wordUtility = function(word, hearts) {
+        var g = goal()
+        var hW = honestyWeight()
+        var nW = nicenessWeight()
+        var mW = meannessWeight()
+
+        // Compute utilities for each goal
+        var hUtil = honestyUtility(word, hearts)
+        var nUtil = nicenessUtility(word, hearts)
+        var mUtil = meannessUtility(word, hearts)
+
+        // Weighted combination: the dominant goal contributes most
+        // Use softmax-like weighting where the dominant goal's weight is amplified
+        var totalWeight = hW + nW + mW
+        var combinedUtility = (hW * hUtil + nW * nUtil + mW * mUtil) / totalWeight
+
+        // Add a small base rate so no word has zero probability
+        return combinedUtility + 0.01
+    }
+
+    // Kelly's utterance: choose among five words with probability proportional to utility.
+    var kelly_said = mem(function() {
+        var h = heartsPrior()
+        var utilities = map(function(word) {
+            return wordUtility(word, h)
+        }, utterances)
+        return categorical({vs: utterances, ps: utilities})
+    })
+
+    // Kelly's actual hearts (the feeling itself, conditioned on in this scenario).
+    var hearts = heartsPrior()
+
+    // CONDITIONS
+    // Kelly actually felt that Justine's recital performance deserved 2 out of 5 hearts.
+    condition(hearts == 2)
+    // "Your recital performance was terrible," Kelly said to Justine.
+    observe(kelly_said(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal() == "honest",
+        query2: goal() == "nice",
+        query3: goal() == "mean"
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

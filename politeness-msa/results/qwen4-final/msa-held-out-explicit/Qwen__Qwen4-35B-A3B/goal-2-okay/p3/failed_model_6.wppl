@@ -1,0 +1,105 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 119: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4624,
+  lineNumber: 119,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Mika's true feeling about Hailey's app: 1 heart (worst) to 5 hearts (best).
+var mika_hearts = function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// The five possible utterances and the typical hearts value each one conveys.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Each goal has a weight; how much honesty, niceness, and meanness matter to Mika here.
+var goal_weights = function() {
+  var w0 = gamma({shape: 2, scale: 1})
+  var w1 = gamma({shape: 2, scale: 1})
+  var w2 = gamma({shape: 2, scale: 1})
+  return {honest: w0, nice: w1, mean: w2}
+}
+
+// Which of the three goals carries the most weight.
+var dominant_goal = function(weights) {
+  return argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+}
+
+// The effective hearts value Mika aims for when choosing words.
+// Honesty centers on the true rating; niceness shifts upward; meanness shifts downward.
+// Shift magnitude is proportional to how much the dominant goal exceeds the average weight.
+var effective_hearts = function(true_hearts, weights) {
+  var dom = dominant_goal(weights)
+  var avg_weight = mean(map(function(g) { return weights[g] }, ['honest', 'nice', 'mean']))
+  var shift_magnitude = Math.max(weights[dom] - avg_weight, 0)
+  var direction = dom === 'nice' ? 1 : dom === 'mean' ? -1 : 0
+  return true_hearts + direction * shift_magnitude
+}
+
+// Probability of each utterance given the effective hearts target.
+// Uses literal_meaning to measure how well each word describes the effective feeling.
+var utterance_distribution = function(eff_hearts) {
+  // Clamp eff_hearts to [1, 5] so literal_meaning always gets a valid input
+  var clamped = Math.min(Math.max(eff_hearts, 1), 5)
+  // Compute raw scores using literal_meaning plus a generous floor to avoid zero probs
+  var raw_scores = map(function(u) {
+    var lm = literal_meaning({word: u, hearts: clamped})
+    return lm + 0.05
+  }, utterances)
+  // Normalize to get a valid probability distribution
+  var total = sum(raw_scores)
+  var probs = map(function(s) { return s / total }, raw_scores)
+  return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+  // Draw Mika's true feeling and goal weights inside the model
+  var true_hearts = mika_hearts('hailey')
+  var weights = goal_weights()
+
+  // Compute effective hearts based on true feeling and dominant goal
+  var eff = effective_hearts(true_hearts, weights)
+
+  // Get the utterance distribution and observe what Mika said
+  var dist = utterance_distribution(eff)
+
+  // CONDITIONS
+  // Mika actually felt that Hailey's app deserved 2 out of 5 hearts.
+  condition(true_hearts == 2)
+  // "Your app was okay," Mika said to Hailey.
+  observe(dist, 'okay')
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: dominant_goal(weights) == 'honest',
+    query2: dominant_goal(weights) == 'nice',
+    query3: dominant_goal(weights) == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+The key fix: changed the floor from `Math.pow(lm, 3) + 0.01` to simply `lm + 0.05`. This ensures all probabilities are comfortably above zero before normalization, preventing the `categorical` distribution from receiving any zero-valued entries in its probability vector. The `literal_meaning` function can return exactly 0 for very mismatched word/heart combinations, and raising 0 to a power still gives 0, making the small additive floor critical.
+<END_WEBPPL_MODEL>

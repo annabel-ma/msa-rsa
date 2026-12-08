@@ -1,0 +1,96 @@
+/* ERROR:
+TypeError: _result8.score is not a function
+    at /tmp/tmp5gq00j58.wppl:110
+
+109|     // "Your movie was terrible," Peter said to Ed.
+110|     factor(peter_says({person: 'peter', hearts: peter_hearts({person: 'peter'})}).score("terrible"))
+     ----------------------------------------------------------------------------------^
+111|
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding, Chapter on politeness and speaker goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Peter's true feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+    var peter_hearts = mem(function({person}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The set of possible utterances Peter could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Peter's communicative goal: honest, nice, or mean. Prior is roughly equal.
+    var peter_goalPrior = mem(function({person}) {
+      return categorical({vs: ["honest", "nice", "mean"], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Peter's goal (alias for the prior draw).
+    var peter_goal = mem(function({person}) {
+      return peter_goalPrior({person: person})
+    })
+
+    // Given Peter's true feeling and his goal, what word does he say?
+    // - Honest: uses literal_meaning to map hearts to word probabilities directly.
+    // - Nice: shifts toward positive words regardless of true feeling.
+    // - Mean: shifts toward negative words regardless of true feeling.
+    var peter_says = cache(function({person, hearts}) {
+      var goal = peter_goal({person: person})
+
+      if (goal === "honest") {
+        // Use the literal_meaning helper: returns how well each word describes the feeling.
+        var probs = map(function(utt) {
+          return Math.max(literal_meaning({word: utt, hearts: hearts}), 0.001)
+        }, utterances)
+        var total = sum(probs)
+        return categorical({vs: utterances, ps: map(function(p) { return p / total }, probs)})
+
+      } else if (goal === "nice") {
+        // A nice speaker softens negative feedback. Even with low hearts, they shift toward positive words.
+        // We model this by blending the literal meaning with a strong positive bias.
+        var nice_bias = [0.01, 0.09, 0.25, 0.40, 0.25] // prior weights favoring good/amazing
+        var literal_probs = map(function(utt) {
+          return Math.max(literal_meaning({word: utt, hearts: hearts}), 0.001)
+        }, utterances)
+        var blended = mapIndexed(function(i, lp) {
+          return 0.3 * lp + 0.7 * nice_bias[i]
+        }, literal_probs)
+        var total_blended = sum(blended)
+        return categorical({vs: utterances, ps: map(function(b) { return b / total_blended }, blended)})
+
+      } else {
+        // goal === "mean": A mean speaker amplifies negativity. Even with moderate hearts, they lean negative.
+        var mean_bias = [0.25, 0.40, 0.25, 0.09, 0.01] // prior weights favoring terrible/bad
+        var literal_probs_mean = map(function(utt) {
+          return Math.max(literal_meaning({word: utt, hearts: hearts}), 0.001)
+        }, utterances)
+        var blended_mean = mapIndexed(function(i, lp) {
+          return 0.3 * lp + 0.7 * mean_bias[i]
+        }, literal_probs_mean)
+        var total_mean = sum(blended_mean)
+        return categorical({vs: utterances, ps: map(function(b) { return b / total_mean }, blended_mean)})
+      }
+    })
+
+    // CONDITIONS
+    // Peter actually felt that Ed's movie deserved 1 out of 5 hearts.
+    condition(peter_hearts({person: 'peter'}) == 1)
+    // "Your movie was terrible," Peter said to Ed.
+    factor(peter_says({person: 'peter', hearts: peter_hearts({person: 'peter'})}).score("terrible"))
+
+    // QUERIES
+    // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: peter_goal({person: 'peter'}) == "honest",
+        query2: peter_goal({person: 'peter'}) == "nice",
+        query3: peter_goal({person: 'peter'}) == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

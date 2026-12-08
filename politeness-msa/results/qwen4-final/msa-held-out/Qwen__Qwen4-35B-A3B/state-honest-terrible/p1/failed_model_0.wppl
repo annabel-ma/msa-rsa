@@ -1,0 +1,83 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpjv4jm2ke.wppl:94
+
+93|     // "Your movie was terrible," Bill said to Tom.
+94|     observe(what_bill_said_dist('bill'), "terrible")
+    ----^
+95|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Bill's true feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We assume a uniform prior over the five levels.
+    var bill_felt_about_movie = mem(function(who) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Bill wants to be honest. We assume a fairly high base rate of honesty.
+    var wanted_to_be_honest = mem(function(who) {
+      return flip(0.8)
+    })
+
+    // The set of words Bill could use to describe the movie.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How Bill chooses what to say, given his true feeling and whether he wants to be honest.
+    // If honest, he picks a word with probability proportional to how well that word matches his feeling (via literal_meaning), with some noise.
+    // If not honest, he might strategically pick a word that differs from his true feeling.
+    var what_bill_said_dist = function(who) {
+      var feeling = bill_felt_about_movie(who)
+      var honest = wanted_to_be_honest(who)
+
+      if (honest) {
+        // Honest speaker: choose word proportional to literal meaning match, with noise.
+        // literal_meaning gives how well each word describes the feeling (0 to 1).
+        // We add a small floor so adjacent words still have non-zero probability.
+        var ps = map(function(word) {
+          return literal_meaning({word: word, hearts: feeling}) + 0.05
+        }, words)
+        // Normalize probabilities
+        var total = sum(ps)
+        var normalized_ps = map(function(p) { return p / total }, ps)
+        return categorical({vs: words, ps: normalized_ps})
+      } else {
+        // Dishonest speaker: more likely to say something different from their true feeling.
+        // They might exaggerate or downplay. We model this as choosing words away from the true feeling.
+        var ps = map(function(word) {
+          var lm = literal_meaning({word: word, hearts: feeling})
+          // Dishonest speakers invert: they are less likely to say the matching word
+          return Math.max(0.01, 1 - lm)
+        }, words)
+        var total = sum(ps)
+        var normalized_ps = map(function(p) { return p / total }, ps)
+        return categorical({vs: words, ps: normalized_ps})
+      }
+    }
+
+    // CONDITIONS
+    // Bill wanted to be honest.
+    condition(wanted_to_be_honest('bill'))
+    // "Your movie was terrible," Bill said to Tom.
+    observe(what_bill_said_dist('bill'), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's movie?
+    return {
+      query1: bill_felt_about_movie('bill')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

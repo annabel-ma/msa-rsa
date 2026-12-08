@@ -1,0 +1,97 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpy1iyn4sr.wppl:103
+
+102|     // "Your solo was bad," Colin said to Greg.
+103|     observe(colin_said(), "bad")
+     ----^
+104|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible evaluative words and their typical heart levels
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var word_hearts = [1, 2, 3, 4, 5];
+
+    // Colin's genuine feeling about Greg's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    // This reflects Colin's perception of the quality of Greg's playing.
+    var colin_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // Colin's communicative goal when responding to Greg's question.
+    // Prior: people generally aim to be nice or honest; being mean is rare.
+    var colin_goal = mem(function() {
+        return categorical({
+            vs: ['honest', 'nice', 'mean'],
+            ps: [0.35, 0.50, 0.15]
+        });
+    });
+
+    // Given an adjusted hearts level, pick a word using distance-based likelihood.
+    // Closer canonical hearts values are exponentially more likely word choices.
+    var select_word = function(adjusted_hearts, precision) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words);
+            var idx = _.indexOf(words, word);
+            var target_hearts = word_hearts[idx];
+            var dist = Math.abs(adjusted_hearts - target_hearts);
+            factor(-precision * dist);
+            return word;
+        }});
+    };
+
+    // Given Colin's hearts rating and his goal, what word does he say?
+    // Each goal shifts the perceived hearts level used for word selection:
+    //   honest: uses actual hearts (no shift), higher precision (more careful)
+    //   nice:   shifts upward by ~1.5 hearts (protects feelings), lower precision
+    //   mean:   shifts downward by ~1.5 hearts (deliberately harsher), lower precision
+    // Returns a distribution over words.
+    var colin_said = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = colin_hearts();
+            var goal = colin_goal();
+
+            // Adjusted hearts based on communicative goal
+            var adjusted_hearts = goal === 'honest' ? hearts :
+                                  goal === 'nice'   ? Math.min(hearts + 1.5, 5) :
+                                                      Math.max(hearts - 1.5, 1);
+
+            // Precision parameter: honest speakers are more precise, nice/mean speakers less so
+            var precision = goal === 'honest' ? 1.5 : 1.0;
+
+            return select_word(adjusted_hearts, precision);
+        }});
+    };
+
+    // CONDITIONS
+    // Colin actually felt that Greg's solo deserved 2 out of 5 hearts.
+    condition(colin_hearts() == 2)
+
+    // "Your solo was bad," Colin said to Greg.
+    observe(colin_said(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: colin_goal() == "honest",
+        query2: colin_goal() == "nice",
+        query3: colin_goal() == "mean"
+    }
+};
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

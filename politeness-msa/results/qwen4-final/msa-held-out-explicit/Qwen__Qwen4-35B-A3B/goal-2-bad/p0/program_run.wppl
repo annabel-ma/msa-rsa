@@ -1,0 +1,125 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // Kevin's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    var true_hearts = mem(function({poem_author}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The five possible utterances and their corresponding heart levels.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts = [1, 2, 3, 4, 5]
+
+    // Helper to map a heart level to its corresponding word.
+    var getWordForHeart = function(h) {
+      return h === 1 ? 'terrible' : h === 2 ? 'bad' : h === 3 ? 'okay' : h === 4 ? 'good' : 'amazing'
+    }
+
+    // Kevin's goal weights: how much he cares about being honest, nice, or mean.
+    // Each weight is drawn independently from a Gaussian centered at 0.5.
+    var goal_weights = mem(function({speaker, listener}) {
+      return {
+        honesty: gaussian(0.5, 0.3),
+        niceness: gaussian(0.5, 0.3),
+        meanness: gaussian(0.5, 0.3)
+      }
+    })
+
+    // For each candidate utterance at heart level h, compute the utility given Kevin's goals.
+    // - Honesty utility: how well the word matches Kevin's true feeling (using literal_meaning).
+    // - Niceness utility: how high h is (makes the listener feel good).
+    // - Meanness utility: how low h is (makes the listener feel bad).
+    var utterance_utility = function({utterance_heart, true_h, weights}) {
+      var honesty_util = literal_meaning({word: getWordForHeart(utterance_heart), hearts: true_h})
+      var niceness_util = utterance_heart / 5.0
+      var meanness_util = (5 - utterance_heart) / 5.0
+      return weights.honesty * honesty_util + weights.niceness * niceness_util + weights.meanness * meanness_util
+    }
+
+    // Kevin chooses an utterance via a softmax over utilities scaled by temperature.
+    // Uses Infer to ensure a proper distribution is returned for observe().
+    var speaker = function({true_h, weights}) {
+      return Infer({method: 'enumerate', model: function() {
+        var utt_idx = uniformDraw([0, 1, 2, 3, 4])
+        var u = utterance_utility({utterance_heart: utterance_hearts[utt_idx], true_h: true_h, weights: weights})
+        factor(u / 0.5) // softmax with temperature 0.5
+        return utterances[utt_idx]
+      }})
+    }
+
+    // Determine which goal has the highest weight.
+    var honesty_goal = function({weights}) {
+      return weights.honesty >= weights.niceness && weights.honesty >= weights.meanness
+    }
+
+    var niceness_goal = function({weights}) {
+      return weights.niceness >= weights.honesty && weights.niceness >= weights.meanness
+    }
+
+    var meanness_goal = function({weights}) {
+      return weights.meanness >= weights.honesty && weights.meanness >= weights.niceness
+    }
+
+    // CONDITIONS
+    // Kevin actually felt that Jake's poem deserved 2 out of 5 hearts.
+    condition(true_hearts({poem_author: 'jake'}) == 2)
+    // "Your poem was bad," Kevin said to Jake.
+    observe(speaker({true_h: true_hearts({poem_author: 'jake'}), weights: goal_weights({speaker: 'kevin', listener: 'jake'})}), 'bad')
+
+    // QUERIES
+    // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var weights = goal_weights({speaker: 'kevin', listener: 'jake'})
+    return {
+      query1: honesty_goal({weights: weights}),
+      query2: niceness_goal({weights: weights}),
+      query3: meanness_goal({weights: weights})
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

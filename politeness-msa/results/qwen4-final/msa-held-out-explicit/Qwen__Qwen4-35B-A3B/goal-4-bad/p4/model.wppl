@@ -1,0 +1,74 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // Fiona's true feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+  var fiona_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Fiona's dominant goal when choosing what to say. Each person has one primary goal that shapes their utterance.
+  var fiona_goal = mem(function(person) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+  })
+
+  // The five possible utterances Fiona could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // How well each word literally describes a given number of hearts (returns a value between 0 and 1).
+  // This is a built-in helper function.
+
+  // Fiona chooses an utterance based on her true feeling and her goal.
+  // Being honest means picking the word whose literal meaning best matches her actual hearts.
+  // Being nice means picking a word that makes the review seem better than it literally is.
+  // Being mean means picking a word that makes the review seem worse than it literally is.
+  var speaker_said = cache(function(speaker, listener) {
+    return Infer({method: 'enumerate', model: function() {
+      var hearts = fiona_hearts(speaker)
+      var goal = fiona_goal(speaker)
+      var utterance = uniformDraw(utterances)
+
+      // How well this word literally describes how Fiona actually felt (0 to 1).
+      var lm = literal_meaning({word: utterance, hearts: hearts})
+
+      if (goal == 'honest') {
+        // Honest speakers pick words that accurately reflect their feeling.
+        factor(lm * 10)
+      } else if (goal == 'nice') {
+        // Nice speakers prefer words that make the work seem better than it was.
+        // They favor words with high literal meaning (positive words), especially when the true feeling is low.
+        var niceness = literal_meaning({word: utterance, hearts: 5})
+        factor(niceness * 5 + (1 - lm) * 3)
+      } else {
+        // Mean speakers prefer words that make the work seem worse than it was.
+        // They favor words with low literal meaning (negative words), especially when the true feeling is high.
+        var meanness = literal_meaning({word: utterance, hearts: 1})
+        factor(meanness * 5 + (1 - lm) * 3)
+      }
+
+      return utterance
+    }})
+  })
+
+  // CONDITIONS
+  // Fiona actually felt that Yvonne's review deserved 4 out of 5 hearts.
+  condition(fiona_hearts('fiona') == 4)
+  // "Your review was bad," Fiona said to Yvonne.
+  observe(speaker_said('fiona', 'yvonne'), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: fiona_goal('fiona') == 'honest',
+    query2: fiona_goal('fiona') == 'nice',
+    query3: fiona_goal('fiona') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

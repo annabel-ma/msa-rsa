@@ -1,0 +1,77 @@
+<START_WEBPPL_MODEL>
+// Model: Mika's communicative goals and true feeling about Hailey's review
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Prior over how many hearts Mika actually felt about the review (1=terrible to 5=amazing).
+    // Most written work receives mixed-to-slightly-positive reactions.
+    var heartsPrior = mem(function(person) {
+        return categorical({
+            ps: [0.1, 0.2, 0.3, 0.25, 0.15],
+            vs: [1, 2, 3, 4, 5]
+        })
+    })
+
+    // Communicative goal weights for a person: honesty, niceness, meanness.
+    // Each is drawn independently from a Beta distribution on [0, 1].
+    // These represent how much each goal matters to this person in this situation.
+    var goalWeights = mem(function(person) {
+        return {
+            honesty: beta(3, 2),   // most people lean toward honesty
+            niceness: beta(2, 2),  // moderate prior on niceness
+            meanness: beta(1, 4)   // most people are not very mean
+        }
+    })
+
+    // Whether a person wanted to be mean: their meanness weight exceeds a threshold.
+    var wanted_to_be_mean = function(person) {
+        return goalWeights(person).meanness > 0.5
+    }
+
+    // Given Mika's true feeling (hearts) and communicative goals, what utterance would Mika say?
+    // Returns a distribution over words via Infer so observe() works correctly.
+    var mika_said = function(person) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = heartsPrior(person)
+            var goals = goalWeights(person)
+
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var heartValues = [1, 2, 3, 4, 5]
+
+            var word = uniformDraw(words)
+            var i = _.indexOf(words, word)
+            var lm = literal_meaning({word: word, hearts: hearts})
+
+            // Niceness pushes toward positive words (higher index = more positive)
+            var nicenessBias = goals.niceness * (heartValues[i] / 5)
+
+            // Meanness pushes toward negative words (lower index = more negative)
+            var meannessBias = goals.meanness * ((5 - heartValues[i]) / 5)
+
+            // Combine: base literal meaning + niceness pull + meanness pull
+            var raw = goals.honesty * lm + nicenessBias + meannessBias
+            factor(_.isNaN(raw) ? -10 : Math.log(Math.max(raw, 0.001)))
+
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Mika wanted to be mean.
+    condition(wanted_to_be_mean('mika'))
+    // "Your review was bad," Mika said to Hailey.
+    observe(mika_said('mika'), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's review?
+    return {
+        query1: heartsPrior('mika')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

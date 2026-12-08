@@ -1,0 +1,88 @@
+# score: 8.0
+<START_SCRATCHPAD>
+In this scenario, Mika has heard Hailey's cello solo and is asked by Hailey how it was. We need to model Mika's internal feeling about the solo, Mika's communicative goals, and how those combine to produce an utterance.
+
+**Mika's feeling (hearts):** Mika's true assessment of the solo is represented as a number of hearts from 1 to 5. In this case, we are told Mika felt it deserved 5 hearts (the best). This is conditioned directly.
+
+**Mika's goal:** Before choosing what to say, Mika has a communicative goal that determines how they weigh honesty vs. niceness vs. meanness. The goal is drawn from a categorical distribution over three options: 'honest', 'nice', and 'mean'. Each person may have different priors over these goals, and the prior can vary by situation. For instance, when someone asks "How was my solo?", there might be some baseline probability for each goal. These priors are general and not specific to any one person.
+
+**How the goal shapes word choice:** Given Mika's true feeling (hearts) and their goal, Mika selects a word from {terrible, bad, okay, good, amazing}. The selection depends on how well each word matches the feeling (via `literal_meaning`), modulated by the goal:
+
+- **Honest goal:** Mika picks the word whose literal meaning best matches the true feeling. The probability of each word is proportional to some function of `literal_meaning(word, hearts)`, perhaps raised to a precision parameter or used with a softmax. High-honesty speakers almost always pick the most literally accurate word.
+  
+- **Nice goal:** Mika shifts toward words that are more positive than the literal truth. The probability of each word is boosted for words that are more positive (higher valence) relative to what the literal meaning would suggest. If the solo truly deserved 5 hearts but Mika wants to be nice, the most positive word ("amazing") would be favored even if the literal match isn't perfect—but since the feeling is already 5 hearts, being nice doesn't conflict much. However, the mechanism still applies generally.
+
+- **Mean goal:** Mika shifts toward words that are more negative than the literal truth. Words like "terrible" get boosted regardless of the actual feeling.
+
+The key insight is that saying "terrible" about a 5-heart solo is extremely unlikely under an honest or nice goal, but becomes plausible under a mean goal. A pragmatic listener (Hailey) hearing "terrible" would update strongly toward believing Mika's goal was to be mean.
+
+**Formalizing word choice given goal and hearts:**
+
+For each candidate word w in {terrible, bad, okay, good, amazing}, we compute:
+- `lm = literal_meaning({word: w, hearts: hearts})` — how well the word describes the feeling on a 0-to-1 scale.
+
+Then, depending on the goal, we adjust the likelihood:
+- **Honest:** The probability of choosing word w is proportional to `lm^alpha` where alpha controls precision (e.g., alpha around 5-10). Higher alpha means more deterministic selection of the best-matching word.
+- **Nice:** We add a bonus to the log-probability for positive words. Specifically, we can define a valence for each word (terrible=-2, bad=-1, okay=0, good=1, amazing=2) and add `beta * valence` to the log-probability, where beta controls how much niceness influences word choice.
+- **Mean:** Similarly, we add `-beta * valence` (or equivalently, boost negative words).
+
+Actually, a cleaner approach: for each goal, we define a modified "effective hearts" or a modified scoring function:
+- Honest: score(w) = literal_meaning(w, hearts)
+- Nice: score(w) = literal_meaning(w, hearts) + niceness_bonus(w), where niceness_bonus favors positive words
+- Mean: score(w) = literal_meaning(w, hearts) - niceness_bonus(w)
+
+Or alternatively, we can think of it as: the speaker chooses word w with probability proportional to `literal_meaning(w, effective_hearts)` where:
+- Honest: effective_hearts = true hearts
+- Nice: effective_hearts is shifted upward (toward 5)
+- Mean: effective_hearts is shifted downward (toward 1)
+
+But since hearts is discrete (1-5), we could use a continuous shift. Let me think about this differently.
+
+A simpler and more elegant approach: use `factor()` within an enumeration over words. For each word, compute a base score from `literal_meaning`, then add a goal-dependent bias term to the log-probability. The biases are:
+- Honest: no extra bias (or very small)
+- Nice: bias proportional to word positivity (positive words get higher log-prob)
+- Mean: bias proportional to word negativity (negative words get higher log-prob)
+
+The magnitude of the bias (how strongly the goal overrides literal meaning) is itself a random variable or fixed at a reasonable value.
+
+Let me define word valences: terrible = -2, bad = -1, okay = 0, good = 1, amazing = 2.
+
+For each word w with valence v:
+- Under honest goal: log_prob(w) ∝ literal_meaning(w, hearts) * precision (or just use lm directly as probability)
+- Under nice goal: log_prob(w) ∝ literal_meaning(w, hearts) + niceness_weight * v
+- Under mean goal: log_prob(w) ∝ literal_meaning(w, hearts) - niceness_weight * v
+
+Where niceness_weight is a parameter controlling how much the goal distorts communication.
+
+**Goal prior:** The prior over goals is categorical with equal (or near-equal) probabilities across honest, nice, and mean. Perhaps honest is slightly more likely as a default.
+
+**The observe statement:** We observe that Mika said "terrible." This conditions the model on this utterance, which updates our beliefs about the goal (since saying "terrible" about a 5-heart solo is very surprising under honest/nice goals but expected under mean goals).
+
+**Queries:** After conditioning on hearts=5 and observing "terrible", we query the posterior probability of each goal.
+
+<START_CONCEPT_TRACE>
+- goalPrior
+  - General prior distribution over communicative goals (honest, nice, mean)
+
+- wordValence
+  - Maps each word to its valence (positivity): terrible=-2, bad=-1, okay=0, good=1, amazing=2
+
+- mika_hearts
+  - Mika's true feeling about the solo on a 1-5 heart scale
+
+- mika_goal
+  - depends on: goalPrior
+
+- wordChoiceLogProb
+  - depends on: mika_hearts, mika_goal, wordValence
+  - Computes log-probability of each word given hearts and goal using literal_meaning and goal-dependent bias
+
+- mika_says
+  - depends on: mika_hearts, mika_goal, wordValence
+  - Returns a distribution over words Mika could say
+
+- mika_goal_posterior
+  - depends on: mika_hearts, mika_goal, mika_says
+</START_CONCEPT_TRACE>
+
+<END_SCRATCHPAD>

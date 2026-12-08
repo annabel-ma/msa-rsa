@@ -1,0 +1,128 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Jake wrote a book review. Kevin read the review and Jake asked Kevin how it was. We need to model what Kevin actually felt, what Kevin said, and how those relate.
+
+Kevin's actual feeling about the review is drawn on a scale from 1 heart (terrible) to 5 hearts (amazing). This represents his private, honest assessment before considering any communicative goals. The prior over feelings could be uniform or slightly centered around the middle, but we'll use a uniform distribution over {1, 2, 3, 4, 5} as a neutral prior since we have no information about the review's quality beforehand.
+
+Each person has varying degrees of three communicative goals: honesty (wanting to accurately convey their true feeling), niceness (wanting to make the listener feel good), and meanness (wanting to make the listener feel bad). These goal strengths are drawn per person and per situation. In this scenario, we are told Kevin wanted to be nice, which means his niceness goal is high relative to his other goals (or at least that niceness was a dominant motivational factor).
+
+When Kevin chooses what to say, he picks from five utterance options: "terrible," "bad," "okay," "good," or "amazing." Each utterance maps to a perceived rating on the same 1–5 hearts scale (terrible=1, bad=2, okay=3, good=4, amazing=5). Kevin's choice depends on his actual feeling and his goals. A pragmatic speaker model works here: Kevin selects an utterance by weighing how well each option satisfies each of his goals.
+
+- Honesty contribution: how close the utterance's implied rating is to Kevin's actual feeling. Using the literal_meaning function, we can compute how well each utterance word describes Kevin's actual feeling level.
+- Niceness contribution: how positive the utterance is (higher ratings = nicer). Kevin wants to boost the listener's mood, so he prefers saying something more positive than he might honestly feel.
+- Meanness contribution: how negative the utterance is (lower ratings = meaner). Since Kevin wanted to be nice, this should be low or zero for him.
+
+The probability of choosing each utterance is determined by a softmax over a weighted combination of these goal contributions, where the weights reflect the strength of each goal.
+
+We are told Kevin wanted to be nice. This is modeled as conditioning on Kevin's niceness weight being high (e.g., the top goal among his three goals). We observe that Kevin said "good" (which corresponds to 4 hearts). Given these conditions, we want to infer Kevin's actual feeling.
+
+The key inference is: if Kevin's niceness goal was strong and he said "good" (4 hearts), his actual feeling could range from genuinely thinking it was good (feeling ~4) to thinking it was lower but inflating out of niceness (feeling ~2 or 3). The likelihood of saying "good" under different actual feelings depends on how much the niceness goal would push him toward positive words regardless of his true feeling.
+
+Concepts and dependencies:
+- kevin_felt_about_review: Kevin's actual feeling (1-5 hearts), drawn from a prior
+- kevin_goals: Kevin's goal strengths (honesty, niceness, meanness), drawn from a prior; conditioned on niceness being dominant
+- what_kevin_said: Kevin's utterance choice, depending on his feeling and goals via a pragmatic speaker model using literal_meaning
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- kevin_felt_about_review
+  - depends on: prior over feelings (uniform 1-5)
+
+- kevin_goals
+  - depends on: none (drawn independently); conditioned on niceness being dominant
+
+- what_kevin_said
+  - depends on: kevin_felt_about_review, kevin_goals, literal_meaning
+</END_CONCEPT_TRACE>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// Helper: map utterance words to heart ratings
+var utterance_to_hearts = function(word) {
+    var mapping = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    };
+    return mapping[word];
+};
+
+// Kevin's actual feeling about the review (1-5 hearts)
+var kevin_felt_about_review = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5]);
+});
+
+// Kevin's communicative goals: draw weights for honesty, niceness, meanness
+var kevin_goals = mem(function(person) {
+    // Draw raw goal strengths from a Dirichlet-like distribution
+    // Use gamma draws normalized to sum to 1
+    var raw = [
+        gamma(2, 1),  // honesty
+        gamma(2, 1),  // niceness
+        gamma(2, 1)   // meanness
+    ];
+    var total = sum(raw);
+    return {
+        honesty: raw[0] / total,
+        niceness: raw[1] / total,
+        meanness: raw[2] / total
+    };
+});
+
+// Condition: Kevin wanted to be nice (niceness is his dominant goal)
+condition(maxWith(function(g) { return g.niceness; }, [kevin_goals('kevin')])[1] === 
+          max(map(function(g) { return g.niceness; }, [kevin_goals('kevin')]), [kevin_goals('kevin')]));
+
+// Actually, let's implement the condition more carefully:
+// Kevin wanted to be nice means niceness is the highest-weighted goal
+var kevin_niceness_is_dominant = function(person) {
+    var goals = kevin_goals(person);
+    return goals.niceness >= goals.honesty && goals.niceness >= goals.meanness;
+};
+condition(kevin_niceness_is_dominant('kevin'));
+
+// What Kevin said: pragmatic speaker model
+var what_kevin_said = mem(function(speaker, listener) {
+    var person = speaker;
+    var feeling = kevin_felt_about_review(person);
+    var goals = kevin_goals(person);
+    
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    
+    // For each utterance, compute utility based on goals
+    var utilities = map(function(u) {
+        var u_hearts = utterance_to_hearts(u);
+        
+        // Honesty: how well does this utterance match the true feeling?
+        // Use literal_meaning to get how well the word describes the feeling
+        var honesty_score = literal_meaning({word: u, hearts: feeling});
+        
+        // Niceness: how positive is the utterance? (higher = nicer)
+        var niceness_score = (u_hearts - 1) / 4; // normalize to 0-1
+        
+        // Meanness: how negative is the utterance? (higher = meaner)
+        var meanness_score = (5 - u_hearts) / 4; // normalize to 0-1
+        
+        // Weighted combination
+        return goals.honesty * honesty_score + 
+               goals.niceness * niceness_score + 
+               goals.meanness * meanness_score;
+    }, utterances);
+    
+    // Softmax over utilities to get probability distribution
+    var max_util = max(function(u) { return u; }, utilities);
+    var exp_utilities = map(function(u) { return Math.exp(u - max_util); }, utilities);
+    var sum_exp = sum(exp_utilities);
+    var probs = map(function(e) { return e / sum_exp; }, exp_utilities);
+    
+    return categorical(probs, utterances);
+});
+
+// Observe: Kevin said "good"
+observe(what_kevin_said({speaker: 'kevin', listener: 'jake'}), 'good');
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's review?
+kevin_felt_about_review('kevin');
+</START_LANGUAGE_TO_WEBPPL_CODE>
+<END_SCRATCHPAD>

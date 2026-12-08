@@ -1,0 +1,129 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank, M.C. (2016, 2017). Pragmatic language interpretation as probabilistic inference.
+// Adapted for this scenario involving Victoria and Jasmine's presentation.
+
+var model = function() {
+
+    // BACKGROUND KNOWLEDGE
+    // Victoria's true feeling about the presentation on a scale of 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over 1-5 hearts before any evidence.
+    var victoria_felt_hearts = mem(function(who) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Victoria's communicative goal when answering. Most people default toward being nice
+    // in social situations; honesty is also common; being mean is rare.
+    var victoria_goal = mem(function(who) {
+        return categorical({vs: ["honest", "nice", "mean"], ps: [0.3, 0.5, 0.2]})
+    })
+
+    // The set of possible utterances Victoria could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Given Victoria's felt hearts and her goal, she picks a word.
+    // For each candidate word, we compute how well it matches her true feeling under her goal,
+    // then sample from a distribution weighted by those match scores.
+    //
+    // - Honest:   says the word that best matches her true feeling (high weight on literal_meaning).
+    // - Nice:     inflates — prefers words that are more positive than her true feeling warrants.
+    //             She shifts her target upward (toward 4–5 hearts) when choosing words.
+    // - Mean:     deflates — prefers words that are more negative than her true feeling warrants.
+    //             She shifts her target downward (toward 1–2 hearts) when choosing words.
+    //
+    // We use literal_meaning to get the fit of each word at different heart levels,
+    // and then bias the selection depending on the goal.
+    var victoria_said = function(who) {
+        return Infer({method: "enumerate", model: function() {
+            var felt = victoria_felt_hearts(who)
+            var goal = victoria_goal(who)
+
+            // The "target hearts" Victoria has in mind when choosing a word depends on her goal.
+            // Honest: targets her true feeling.
+            // Nice:   inflates toward a more positive rating (e.g., +2 hearts, capped at 5).
+            // Mean:   deflates toward a more negative rating (e.g., -2 hearts, floored at 1).
+            var target_hearts = goal == "nice" ? Math.min(felt + 2, 5) :
+                                goal == "mean" ? Math.max(felt - 2, 1) :
+                                                felt
+
+            // For each candidate utterance, compute how well it describes the target feeling.
+            // literal_meaning returns a value between 0 and 1 indicating how well a word
+            // maps to a given number of hearts.
+            var word_scores = map(function(utt) {
+                return literal_meaning({word: utt, hearts: target_hearts})
+            }, utterances)
+
+            // Add a small floor so no word has exactly zero probability.
+            var smoothed_scores = map(function(s) { return s + 0.01 }, word_scores)
+
+            // Normalize to probabilities and sample.
+            var total = sum(smoothed_scores)
+            var probs = map(function(s) { return s / total }, smoothed_scores)
+
+            return categorical({vs: utterances, ps: probs})
+        }})
+    }
+
+    // CONDITIONS
+    // Victoria actually felt that Jasmine's presentation deserved 1 out of 5 hearts.
+    condition(victoria_felt_hearts('victoria') == 1)
+    // "Your presentation was okay," Victoria said to Jasmine.
+    observe(victoria_said('victoria'), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: victoria_goal('victoria') == "honest",
+        query2: victoria_goal('victoria') == "nice",
+        query3: victoria_goal('victoria') == "mean"
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

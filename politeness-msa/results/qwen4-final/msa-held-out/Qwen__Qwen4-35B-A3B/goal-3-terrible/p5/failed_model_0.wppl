@@ -1,0 +1,104 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpjn40dnrk.wppl:111
+
+110|     // "Your app was terrible," Kara said to Molly.
+111|     observe(kara_said_to_molly(), "terrible")
+     ----^
+112|
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding, Chapter on speaker goals and literal_meaning.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Kara's true feeling about the app is on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior over how many hearts the app deserved — roughly uniform but slightly favoring middle ratings.
+    var karas_hearts = mem(function({person}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.15, 0.2, 0.3, 0.2, 0.15]})
+    })
+
+    // Kara's goal when responding to Molly's question.
+    // Goals: "honest" (report truthfully), "nice" (be kinder than she feels), "mean" (be harsher than she feels).
+    // Prior: being nice or honest is somewhat more common than being mean.
+    var kara_goal = mem(function({person}) {
+      return categorical({vs: ["honest", "nice", "mean"], ps: [0.4, 0.4, 0.2]})
+    })
+
+    // The set of words Kara could use to describe the app.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Given a goal and a true hearts value, compute the distribution over what word Kara would say.
+    // An honest speaker says the word matching their true hearts.
+    // A nice speaker shifts upward — picks a word that is more positive than what they truly feel.
+    // A mean speaker shifts downward — picks a word that is more negative than what they truly feel.
+    var kara_utterance_distribution = function({hearts, goal}) {
+      // For each possible utterance, compute how well it aligns with the speaker's goal given their true feeling.
+      // We use literal_meaning to get how well each word describes the true feeling, then adjust based on goal.
+      var log_probs = map(function(utt) {
+        // How well this word literally describes the true feeling (0 to 1).
+        var literal_fit = literal_meaning({word: utt, hearts: hearts})
+
+        if (goal === "honest") {
+          // Honest speakers say the word that best matches their true feeling.
+          // High probability for words with high literal fit.
+          return Math.max(literal_fit, 0.01)
+        } else if (goal === "nice") {
+          // Nice speakers shift positive: they prefer words that are MORE positive than the truth.
+          // They boost words whose literal meaning corresponds to higher hearts than the truth.
+          // Find which heart level best matches this word, and see if it's above the true hearts.
+          var word_best_hearts = argMax(function(h) { return literal_meaning({word: utt, hearts: h}) }, [1,2,3,4,5])
+          // If the word implies a higher rating than the truth, it's consistent with being nice.
+          var shift_up = word_best_hearts - hearts
+          // Probability increases with how much more positive the word is compared to the truth.
+          // But also keep some baseline from literal fit.
+          return Math.max(0.01 + 0.3 * Math.max(shift_up, 0) + 0.1 * literal_fit, 0.01)
+        } else {
+          // Mean speakers shift negative: they prefer words that are MORE negative than the truth.
+          var word_best_hearts = argMax(function(h) { return literal_meaning({word: utt, hearts: h}) }, [1,2,3,4,5])
+          // If the word implies a lower rating than the truth, it's consistent with being mean.
+          var shift_down = hearts - word_best_hearts
+          return Math.max(0.01 + 0.3 * Math.max(shift_down, 0) + 0.1 * literal_fit, 0.01)
+        }
+      }, utterances)
+
+      // Normalize to get probabilities.
+      var total = sum(log_probs)
+      return categorical({vs: utterances, ps: map(function(p) { return p / total }, log_probs)})
+    }
+
+    // The full model of what Kara said to Molly, given her true feeling and goal.
+    var kara_said_to_molly = function() {
+      var hearts = karas_hearts({person: 'kara'})
+      var goal = kara_goal({person: 'kara'})
+      return kara_utterance_distribution({hearts: hearts, goal: goal})
+    }
+
+    // CONDITIONS
+    // Kara actually felt that Molly's app deserved 3 out of 5 hearts.
+    condition(karas_hearts({person: 'kara'}) == 3)
+    // "Your app was terrible," Kara said to Molly.
+    observe(kara_said_to_molly(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: kara_goal({person: 'kara'}) == "honest",
+      query2: kara_goal({person: 'kara'}) == "nice",
+      query3: kara_goal({person: 'kara'}) == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

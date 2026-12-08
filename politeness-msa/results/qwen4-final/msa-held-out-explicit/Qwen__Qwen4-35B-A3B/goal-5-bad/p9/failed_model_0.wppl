@@ -1,0 +1,103 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 106: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4167,
+  lineNumber: 106,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Words available for describing quality of a song
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How many hearts each word typically represents (1-5 scale)
+    var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // James's actual feeling about the song (1 heart = worst, 5 hearts = best)
+    var james_hearts = mem(function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+    })
+
+    // Goal prior: before considering context, each goal has some base likelihood
+    var goalPrior = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    })
+
+    // Given the true feeling and the selected goal, compute probability distribution over words.
+    // Each goal shifts the desired perceived hearts relative to the true feeling:
+    //   Honest: say what you truly feel (shift = 0)
+    //   Nice: inflate positivity (shift = +2)
+    //   Mean: deflate positivity (shift = -2)
+    var chooseWord = function(hearts, goal) {
+        var shift = goal === 'nice' ? 2 : goal === 'mean' ? -2 : 0
+        var desiredHearts = Math.max(1, Math.min(5, hearts + shift))
+        var probs = map(function(word) {
+            var wordH = wordHearts[word]
+            // Use literal_meaning to get how well the word describes the desired feeling
+            var lm = literal_meaning({word: word, hearts: desiredHearts})
+            return lm * lm * lm + 0.001  // Sharpened cubic + floor for exploration
+        }, words)
+        var total = sum(probs)
+        return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+    }
+
+    // James's utterance depends on his true feeling and selected goal
+    var james_said = mem(function() {
+        var hearts = james_hearts()
+        var goal = goalPrior()
+        return Infer({method: 'enumerate', model: function() {
+            return chooseWord(hearts, goal)
+        }})
+    })
+
+    // CONDITIONS
+    // James actually felt that Kyle's song deserved 5 out of 5 hearts.
+    condition(james_hearts() == 5)
+    // "Your song was bad," James said to Kyle.
+    observe(james_said(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = goalPrior()
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key modeling decisions:**
+
+1. **Goal selection**: James picks one dominant goal (honest/nice/mean) from a prior where honesty is most common (50%), niceness moderate (35%), and meanness rare (15%).
+
+2. **Word choice per goal**: Each goal shifts the "desired perceived hearts" relative to the true feeling:
+   - **Honest** (shift=0): Say what you truly feel → would say "amazing" for 5 hearts
+   - **Nice** (shift=+2): Inflate positivity → capped at 5, still says "amazing"  
+   - **Mean** (shift=-2): Deflate positivity → targets 3 hearts ("okay"), making "bad" somewhat plausible
+
+3. **Using `literal_meaning`**: Maps each candidate word against the desired hearts level, cubed to sharpen the distribution so extreme mismatches are very unlikely.
+
+4. **Result intuition**: Since James felt 5 hearts but said "bad," the honest and nice goals become nearly impossible (they'd produce positive words), while the mean goal becomes overwhelmingly likely — even though "bad" is still a stretch for mean targeting "okay."
+<END_WEBPPL_MODEL>

@@ -1,0 +1,86 @@
+# score: 8.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Rebecca) has heard a song composed by the asker (Cheryl). Rebecca forms an internal feeling about the song, which is represented on a scale from 1 heart (worst) to 5 hearts (best). When asked for their opinion, Rebecca must choose what to say. She can say the song was "terrible", "bad", "okay", "good", or "amazing". 
+
+Before speaking, Rebecca adopts a communicative goal, which can be to be "honest" (to accurately convey her true feelings), to be "nice" (to protect the asker's feelings and avoid saying something negative), or to be "mean" (to intentionally hurt the asker's feelings or be sarcastic). 
+
+Rebecca's choice of words depends causally on both her internal feeling (hearts) and her chosen goal. 
+- If her goal is honest, she will try to pick the word that best matches her true feeling. The probability of choosing a specific word is proportional to how well that word describes her actual feeling (using the `literal_meaning` function, which maps hearts to word probabilities).
+- If her goal is nice, she will avoid words that are negative relative to her true feeling, heavily favoring positive words like "good" or "amazing" regardless of her true feeling, to spare the asker's feelings.
+- If her goal is mean, she will intentionally choose words that are the opposite of what would be nice or accurate, perhaps picking "terrible" even if the feeling was okay, or "good" in a sarcastic way if the feeling was terrible.
+
+The listener (in this case, we as the reasoner) observes the word Rebecca said. To answer the queries, we must reason backwards from her utterance and the known true feeling (1 heart) to infer the posterior distribution over her underlying goal. We use `observe` for her utterance since it's what she said, and `condition` for her true feeling since it's established background fact about her internal state.
+
+<START_CONCEPT_TRACE>
+- rebecca_hearts
+- rebecca_goal
+- literalMeanings
+- rebecca_said
+  - depends on: rebecca_hearts, rebecca_goal, literalMeanings
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```javascript
+var rebecca_hearts = function(who) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+}
+
+var rebecca_goal = function(who) {
+  return mem(function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+  })
+}
+
+var literalMeanings = function(word) {
+  var meanings = {}
+  var hearts_options = [1, 2, 3, 4, 5]
+  for (var i = 0; i < hearts_options.length; i++) {
+    meanings[hearts_options[i]] = literal_meaning({word: word, hearts: hearts_options[i]})
+  }
+  return meanings
+}
+
+var rebecca_said = function(who) {
+  var hearts = rebecca_hearts(who)
+  var goal = rebecca_goal(who)
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  return Infer({method: 'enumerate', model: function() {
+    var w = uniformDraw(words)
+    var log_p = 0
+    
+    if (goal == 'honest') {
+      var meanings = literalMeanings(w)
+      var p = meanings[hearts] + 0.01
+      log_p += Math.log(p / sum(values(meanings)))
+    } else if (goal == 'nice') {
+      var positive_words = ['okay', 'good', 'amazing']
+      var p = isIn(positive_words, w) ? 0.9 : 0.05
+      log_p += Math.log(p)
+    } else if (goal == 'mean') {
+      var mean_words = hearts >= 3 ? ['terrible', 'bad'] : ['good', 'amazing']
+      var p = isIn(mean_words, w) ? 0.8 : 0.1
+      log_p += Math.log(p)
+    }
+    
+    factor(log_p)
+    return w
+  }})
+}
+
+var model = function() {
+  condition(rebecca_hearts('rebecca') == 1)
+  observe(rebecca_said('rebecca'), "good")
+  
+  return {
+    goal_honest: rebecca_goal('rebecca') == 'honest',
+    goal_nice: rebecca_goal('rebecca') == 'nice',
+    goal_mean: rebecca_goal('rebecca') == 'mean'
+  }
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

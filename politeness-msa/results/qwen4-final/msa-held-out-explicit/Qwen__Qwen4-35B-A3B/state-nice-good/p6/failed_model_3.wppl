@@ -1,0 +1,77 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpl4a2r0md.wppl:88
+
+87|     // "Your recital performance was good," Steven said to Zack.
+88|     observe(stevens_speech(), "good")
+    ----^
+89|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Steven's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var stevens_hearts_prior = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Steven's communicative goals: whether he prioritizes being nice, honest, or mean.
+    // Each goal is independently important or not, with different base rates.
+    var stevens_goal = mem(function(goal) {
+        var prior = {nice: 0.3, honest: 0.6, mean: 0.1}
+        return flip(prior[goal])
+    })
+
+    // Steven's speech: chooses among terrible, bad, okay, good, amazing based on
+    // his true feeling and his communicative goals.
+    var stevens_speech = function() {
+        var hearts = stevens_hearts_prior()
+        var wants_nice = stevens_goal('nice')
+        var wants_honest = stevens_goal('honest')
+        var wants_mean = stevens_goal('mean')
+
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // For each possible utterance, compute Steven's utility as a weighted sum
+        // of how well it serves each of his active goals.
+        var utilities = map(function(utt) {
+            var literal_fit = literal_meaning({word: utt, hearts: hearts})
+            var niceness = literal_meaning({word: utt, hearts: 5})
+            var meanness = literal_meaning({word: utt, hearts: 1})
+            return (wants_nice ? niceness : 0) +
+                   (wants_honest ? literal_fit : 0) +
+                   (wants_mean ? meanness : 0)
+        }, utterances)
+
+        // Convert utilities to probabilities via softmax
+        var max_util = max(function(x) {return x}, utilities)
+        var exp_utilities = map(function(u) {return Math.exp(u - max_util)}, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) {return e / total}, exp_utilities)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // CONDITIONS
+    // Steven wanted to be nice.
+    condition(stevens_goal('nice'))
+    // "Your recital performance was good," Steven said to Zack.
+    observe(stevens_speech(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+    return {
+        query1: stevens_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,98 @@
+/* ERROR:
+Error: Parameter "alpha" should be of type "vector (0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp9n6ml8ma.wppl:77
+
+76|   var goal_weights = mem(function() {
+77|     dirichlet({alpha: [2, 2, 2]})
+    ----^
+78|   })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  
+  // Possible utterances Grace could use
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Hearts values corresponding to each utterance word on a 1-5 scale
+  var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // How well each word describes a feeling of a given hearts level (returns value between 0 and 1)
+  var wordFit = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // How much each goal favors saying a particular word given the true feeling.
+  // Honest: says what she truly feels (high fit = good).
+  // Nice: exaggerates positively (prefers positive words regardless of truth).
+  // Mean: understates negatively (prefers negative words regardless of truth).
+  var goalFavorability = function(goal, word, hearts) {
+    if (goal === 'honest') {
+      return wordFit(word, hearts)
+    } else if (goal === 'nice') {
+      return Math.max(0, (utterance_hearts[word] - hearts) / 4)
+    } else { // mean
+      return Math.max(0, (hearts - utterance_hearts[word]) / 4)
+    }
+  }
+
+  // Grace's actual felt evaluation of the solo (1 heart = worst, 5 hearts = best)
+  var grace_hearts = mem(function() {
+    categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+  })
+
+  // Grace's goal weights for this situation: how much she cares about being honest, nice, or mean.
+  // Drawn from a Dirichlet distribution; varies by person and situation.
+  var goal_weights = mem(function() {
+    dirichlet({alpha: [2, 2, 2]})
+  })
+
+  // Probability distribution over what Grace would say, given her feeling and goal weights.
+  // Each word's probability is a weighted combination of how much each goal favors it.
+  var utterance_distribution = function() {
+    var hearts = grace_hearts()
+    var weights = goal_weights()
+    var probs = map(function(word) {
+      var honest_fav = goalFavorability('honest', word, hearts)
+      var nice_fav = goalFavorability('nice', word, hearts)
+      var mean_fav = goalFavorability('mean', word, hearts)
+      return weights[0] * honest_fav + weights[1] * nice_fav + weights[2] * mean_fav
+    }, utterances)
+    var total = sum(probs)
+    return categorical({vs: utterances, ps: map(function(p) { return p / total }, probs)})
+  }
+
+  // What Grace actually said to Heather
+  var grace_said = mem(function() {
+    return sample(utterance_distribution())
+  })
+
+  // CONDITIONS
+  // Grace actually felt that Heather's solo deserved 2 out of 5 hearts.
+  condition(grace_hearts() == 2)
+  // "Your solo was good," Grace said to Heather.
+  observe(grace_said(), "good")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_weights()[0] > 1/3,
+    query2: goal_weights()[1] > 1/3,
+    query3: goal_weights()[2] > 1/3
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "REJS", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

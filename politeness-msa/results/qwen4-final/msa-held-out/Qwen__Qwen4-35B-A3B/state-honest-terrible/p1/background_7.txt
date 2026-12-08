@@ -1,0 +1,80 @@
+# score: 9.0
+<START_SCRATCHPAD>
+Tom filmed a movie and wants to know what people think of it. He asks Bill, who has seen the movie, for their opinion.
+
+Bill's true feeling about the movie is modeled as a number of hearts from 1 (terrible) to 5 (amazing), drawn uniformly since we have no prior information about how Tom's movie was received.
+
+Bill has a dispositional tendency toward honesty. Whether Bill wants to be honest in this situation is a binary variable with some base rate (e.g., roughly 70% likely). This is given as evidence: Bill wanted to be honest.
+
+Given Bill's true feeling (in hearts) and whether he wants to be honest, Bill produces an utterance from the set {terrible, bad, okay, good, amazing}. The mapping from hearts to words uses the `literal_meaning` function, which gives how well each word describes a given heart level. If Bill wants to be honest, he chooses a word proportional to how well it matches his true feeling (using literal_meaning as the probability/weight for each word). If Bill does not want to be honest, he may strategically choose a word that does not reflect his true feeling — for instance, choosing words somewhat at random or biased away from his true sentiment.
+
+A pragmatic listener (Tom or us) hears Bill's utterance and reasons backward: given that Bill wanted to be honest, what must Bill's true feeling have been for him to say "terrible"? Since an honest speaker tends to pick the word that best matches their feeling, saying "terrible" is most consistent with a very low heart rating, but could also arise from someone whose feeling was slightly higher but who happened to pick that word.
+
+The key inference is: condition on Bill wanting to be honest and having said "terrible," then infer the distribution over Bill's actual hearts rating.
+
+Concepts and dependencies:
+- bill_felt_about_movie: Bill's true feeling (1-5 hearts), uniform prior
+- wanted_to_be_honest: whether Bill wants to be honest (binary, ~0.7 base rate)
+- what_bill_said: Bill's utterance, depends on bill_felt_about_movie and wanted_to_be_honest
+- bill_felt_about_movie (query): posterior over Bill's hearts given the observation
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- bill_felt_about_movie
+- wanted_to_be_honest
+- what_bill_said
+  - depends on: bill_felt_about_movie, wanted_to_be_honest
+</END_CONCEPT_TRACE>
+
+Now here is the WebPPL model:
+
+```javascript
+var model = function() {
+  // Bill's true feeling about the movie: 1 to 5 hearts, uniform prior
+  var bill_felt_about_movie = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Whether Bill wants to be honest
+  var wanted_to_be_honest = mem(function(name) {
+    return flip(0.7);
+  });
+
+  // What Bill says: depends on his true feeling and honesty
+  var what_bill_said = mem(function() {
+    var hearts = bill_felt_about_movie();
+    var honest = wanted_to_be_honest('bill');
+
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var weights = map(function(w) {
+      return literal_meaning({word: w, hearts: hearts});
+    }, words);
+
+    if (honest) {
+      // Honest speaker: choose word proportional to how well it matches feeling
+      // Add a small floor so every word has some chance
+      var total = sum(weights) + 0.001 * words.length;
+      var probs = map(function(wt) {
+        return (wt + 0.001) / total;
+      }, weights);
+      return categorical(probs, words);
+    } else {
+      // Dishonest speaker: choose more randomly, perhaps slightly biased
+      return uniformDraw(words);
+    }
+  });
+
+  // CONDITIONS
+  // Bill wanted to be honest.
+  condition(wanted_to_be_honest('bill'));
+  // "Your movie was terrible," Bill said to Tom.
+  observe(what_bill_said, "terrible");
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt?
+  return bill_felt_about_movie();
+};
+
+Infer({method: 'rejection', samples: 10000, model: model});
+```
+<END_SCRATCHPAD>

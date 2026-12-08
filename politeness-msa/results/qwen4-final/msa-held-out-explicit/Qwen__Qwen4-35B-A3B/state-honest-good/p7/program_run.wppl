@@ -1,0 +1,139 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: get the literal meaning of a word for a given number of hearts (0 to 1 scale)
+var wordLiteralMeaning = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// The five possible utterances Hailey could use
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Niceness score: how positive each word is (makes Mika feel good)
+var nicenessScore = function(word) {
+  return ({'terrible': 0.0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1.0})[word]
+}
+
+// Meanness score: how much saying this word makes Mika feel bad
+var meannessScore = function(word) {
+  return ({'terrible': 1.0, 'bad': 0.75, 'okay': 0.5, 'good': 0.25, 'amazing': 0.0})[word]
+}
+
+// Given true feeling (hearts) and goal weights, compute utility for each utterance
+var utteranceUtility = function(hearts, goal_weights, word) {
+  var honesty_weight = goal_weights.honesty
+  var niceness_weight = goal_weights.niceness
+  var meanness_weight = goal_weights.meanness
+
+  // How well does this word match her true feeling? (honesty goal)
+  var honest_score = wordLiteralMeaning(word, hearts)
+
+  // How positive is this word? (niceness goal)
+  var nice_score = nicenessScore(word)
+
+  // How mean is this word? (meanness goal)
+  var mean_score = meannessScore(word)
+
+  // Combined utility
+  return honesty_weight * honest_score + 
+         niceness_weight * nice_score + 
+         meanness_weight * mean_score
+}
+
+var model = function() {
+  // hailey_hearts depends on nothing (prior draw)
+  // Hailey's true feeling about the painting (1-5 hearts), uniform prior since we have no info
+  var hailey_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // hailey_goal_weights depends on nothing (prior draw)
+  // Each person has their own weighting of honesty, niceness, and meanness goals
+  var hailey_goal_weights = mem(function() {
+    // Draw from a Dirichlet-like distribution over three goals
+    var g1 = gamma(1, 1)
+    var g2 = gamma(1, 1)
+    var g3 = gamma(1, 1)
+    var total = g1 + g2 + g3
+    return {
+      honesty: g1 / total,
+      niceness: g2 / total,
+      meanness: g3 / total
+    }
+  })
+
+  // hailey_wanted_to_be_honest depends on hailey_goal_weights
+  // Returns true if honesty is the dominant goal
+  var hailey_wanted_to_be_honest = function() {
+    var weights = hailey_goal_weights()
+    return weights.honesty >= weights.niceness && weights.honesty >= weights.meanness
+  }
+
+  // hailey_utterance depends on hailey_hearts, hailey_goal_weights, literal_meaning
+  // Uses Infer to build a proper distribution over utterances based on utilities
+  var hailey_utterance = function() {
+    return Infer({method: 'enumerate', model: function() {
+      var word = uniformDraw(utterances)
+      var u = utteranceUtility(hailey_hearts(), hailey_goal_weights(), word)
+      factor(u)
+      return word
+    }})
+  }
+
+  // CONDITIONS
+  // Hailey wanted to be honest.
+  condition(hailey_wanted_to_be_honest())
+  // "Your painting was good," Hailey said to Mika.
+  observe(hailey_utterance(), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Hailey actually felt about Mika's painting?
+  return {
+    query1: hailey_hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

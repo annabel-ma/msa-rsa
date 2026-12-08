@@ -1,0 +1,63 @@
+<START_WEBPPL_MODEL>
+
+var mika_hearts = cache(function(person) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+})
+
+var mika_goal = cache(function(person) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Utility of saying a particular word given Mika's true feeling and goal.
+// For 'honest': utility is how well the word literally matches the true feeling.
+// For 'nice': utility favors positive words regardless of true feeling.
+// For 'mean': utility favors negative words regardless of true feeling.
+var utterance_utility = cache(function(heart_rating, goal, word) {
+  var literal_match = literal_meaning({word: word, hearts: heart_rating})
+  var word_positivity = literal_meaning({word: word, hearts: 5})
+  var word_negativity = literal_meaning({word: word, hearts: 1})
+  return goal === 'honest' ? literal_match :
+         goal === 'nice'   ? word_positivity :
+                             word_negativity
+})
+
+// Mika chooses an utterance via softmax over utilities (higher alpha = more deterministic).
+var mika_said = cache(function(person, listener) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = mika_hearts(person)
+    var goal = mika_goal(person)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utilities = map(function(word) {
+      return utterance_utility(hearts, goal, word)
+    }, words)
+    var alpha = 5
+    var weights = map(function(u) { return Math.exp(alpha * u) }, utilities)
+    var total = sum(weights)
+    var normalized_ps = map(function(w) { return w / total }, weights)
+    return categorical({vs: words, ps: normalized_ps})
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Mika actually felt that Hailey's poem deserved 5 out of 5 hearts.
+  condition(mika_hearts('mika') == 5)
+  // "Your poem was okay," Mika said to Hailey.
+  observe(mika_said('mika', 'hailey'), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: mika_goal('mika') == 'honest',
+    query2: mika_goal('mika') == 'nice',
+    query3: mika_goal('mika') == 'mean'
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

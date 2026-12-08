@@ -1,0 +1,108 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpdji4px11.wppl:118
+
+117|   // "Your cake was bad," Kelly said to Justine.
+118|   observe(said_about_cake({person: 'kelly', about: 'justines_cake'}), "bad")
+     --^
+119|
+*/
+<START_WEBPPL_MODEL>
+// Helper: word positivity on a 0-1 scale (how positive the word is)
+var word_positivity = function(word) {
+  var positivities = {terrible: 0, bad: 0.25, okay: 0.5, good: 0.75, amazing: 1}
+  return positivities[word]
+}
+
+// Kelly's true feeling about the cake in hearts (1=worst to 5=best), drawn from a prior centered around 3
+var felt_hearts = mem(function({person, about}) {
+  // Prior over hearts: most cakes are neither terrible nor amazing, so center around 3 with moderate spread
+  var heart_values = [1, 2, 3, 4, 5]
+  var heart_probs = [0.1, 0.2, 0.4, 0.2, 0.1]
+  return categorical({vs: heart_values, ps: heart_probs})
+})
+
+// How much Kelly cares about being accurate (honesty weight), drawn from a uniform prior
+var honesty_weight = mem(function({person, about}) {
+  return uniform(0, 1)
+})
+
+// How much Kelly cares about making Justine feel good (niceness weight), drawn from a uniform prior
+var niceness_weight = mem(function({person, about}) {
+  return uniform(0, 1)
+})
+
+// How much Kelly cares about making Justine feel bad (meanness weight), drawn from a uniform prior
+var meanness_weight = mem(function({person, about}) {
+  return uniform(0, 1)
+})
+
+// Whether Kelly wanted to be mean: her meanness weight is high enough to dominate
+var wanted_to_be_mean = function(person) {
+  return meanness_weight({person: person, about: 'justines_cake'}) > 0.5
+}
+
+// The distribution over what Kelly could say about the cake, given her true feeling and communicative goals
+var utterance_distribution = function({person, about}) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var hearts = felt_hearts({person: person, about: about})
+  var h_wt = honesty_weight({person: person, about: about})
+  var n_wt = niceness_weight({person: person, about: about})
+  var m_wt = meanness_weight({person: person, about: about})
+
+  // For each candidate word, compute a log-probability score combining three goals
+  var scores = map(function(word) {
+    // Honesty: how well the word matches the true feeling (literal meaning alignment)
+    var honest_score = literal_meaning({word: word, hearts: hearts})
+
+    // Niceness: how positive the word is (makes the listener feel good)
+    var nice_score = word_positivity(word)
+
+    // Meanness: how negative the word is (makes the listener feel bad)
+    var mean_score = 1 - word_positivity(word)
+
+    // Combine weighted scores into a single utility; add small base rate to avoid zero
+    var total_utility = h_wt * honest_score + n_wt * nice_score + m_wt * mean_score + 0.01
+    return Math.log(total_utility)
+  }, words)
+
+  // Normalize scores into a probability distribution via softmax
+  var max_score = max(function(w) {return w}, scores)
+  var exp_scores = map(function(s) {return Math.exp(s - max_score)}, scores)
+  var sum_exp = sum(exp_scores)
+  var probs = map(function(e) {return e / sum_exp}, exp_scores)
+
+  return categorical({vs: words, ps: probs})
+}
+
+// What Kelly said about the cake (the utterance she produced)
+var said_about_cake = function({person, about}) {
+  return utterance_distribution({person: person, about: about})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Kelly wanted to be mean.
+  condition(wanted_to_be_mean('kelly'))
+  // "Your cake was bad," Kelly said to Justine.
+  observe(said_about_cake({person: 'kelly', about: 'justines_cake'}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt about Justine's cake?
+  return {
+    query1: felt_hearts({person: 'kelly', about: 'justines_cake'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

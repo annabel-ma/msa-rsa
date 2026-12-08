@@ -1,0 +1,98 @@
+/* ERROR:
+dist { params: { shape: 2, scale: 1 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Sean's true feeling about the app, on a hearts scale from 1 (worst) to 5 (best).
+    var sean_hearts = mem(function(person) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.3, 0.25]})
+    })
+
+    // Sean's communicative goals: honest, nice, mean.
+    // Weights drawn from a Dirichlet(2,2,2) via normalized Gamma samples.
+    var goal_weights = mem(function() {
+      var g0 = gamma(2, 1)
+      var g1 = gamma(2, 1)
+      var g2 = gamma(2, 1)
+      var total = g0 + g1 + g2
+      return [g0 / total, g1 / total, g2 / total]
+    })
+
+    // The five possible utterances Sean could use to describe the app.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Sean's true feeling (hearts) and goal weights, compute a score for each candidate utterance.
+    // The honest component rewards words whose literal meaning matches the true feeling.
+    // The nice component rewards words whose literal meaning exceeds the true feeling (making Chris feel better).
+    // The mean component rewards words whose literal meaning falls below the true feeling (making Chris feel worse).
+    var utterance_scores = function(hearts, weights) {
+      return map(function(utt) {
+        var lm = literal_meaning({word: utt, hearts: hearts})
+        var honest_component = Math.exp(-Math.pow(lm - hearts / 5, 2) * 8)
+        var nice_component = lm > hearts / 5 ? lm : 0
+        var mean_component = lm < hearts / 5 ? (1 - lm) : 0
+        return weights[0] * honest_component +
+               weights[1] * nice_component +
+               weights[2] * mean_component
+      }, utterances)
+    }
+
+    // Softmax helper: convert scores to probabilities via softmax with given temperature.
+    var softmax = function(scores, temperature) {
+      var scaled = map(function(s) { return s / temperature }, scores)
+      var maxScore = max(function(x) { return x }, scaled)
+      var exps = map(function(s) { return Math.exp(s - maxScore) }, scaled)
+      var sumExps = sum(exps)
+      return map(function(e) { return e / sumExps }, exps)
+    }
+
+    // Sean selects an utterance via a softmax over the scores computed above.
+    // Returns a distribution (required for observe()).
+    var speaker_utterance = mem(function(params) {
+      var person = params.person
+      var hearts = params.hearts
+      return Infer({method: 'enumerate', model: function() {
+        var weights = goal_weights()
+        var scores = utterance_scores(hearts, weights)
+        var temperature = 0.3
+        var probs = softmax(scores, temperature)
+        return categorical({vs: utterances, ps: probs})
+      }})
+    })
+
+    // Compute the posterior probability that each goal was the dominant one
+    // (i.e., had the highest weight among honest, nice, and mean).
+    var goal_probability = function(goal_name) {
+      return Infer({method: 'enumerate', model: function() {
+        var weights = goal_weights()
+        var goal_index = goal_name === 'honest' ? 0 : goal_name === 'nice' ? 1 : 2
+        condition(weights[goal_index] >= weights[0] &&
+                  weights[goal_index] >= weights[1] &&
+                  weights[goal_index] >= weights[2])
+        sean_hearts('sean')
+        observe(speaker_utterance({person: 'sean', hearts: 4}), "bad")
+        return true
+      }})
+    }
+
+    // CONDITIONS
+    // Sean actually felt that Chris's app deserved 4 out of 5 hearts.
+    condition(sean_hearts('sean') == 4)
+    // "Your app was bad," Sean said to Chris.
+    observe(speaker_utterance({person: 'sean', hearts: 4}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: goal_probability('honest'),
+      query2: goal_probability('nice'),
+      query3: goal_probability('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

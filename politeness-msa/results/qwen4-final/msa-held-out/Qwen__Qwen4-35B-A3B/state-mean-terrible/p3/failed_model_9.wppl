@@ -1,0 +1,83 @@
+/* ERROR:
+TypeError: t.softmax is not a function
+    at original-msa-replication/node_modules/adnn/ad/functions.js:542
+
+541| 	forward: function(t) {
+542| 		return t.softmax();
+     -----------^
+543| 	},
+
+    at /tmp/tmpdxfpnw0k.wppl:83
+
+82|     // Convert log-probs to probabilities via softmax (built-in handles normalization safely)
+83|     var final_probs = softmax(log_probs)
+    ----------------------^
+84|
+*/
+<START_WEBPPL_MODEL>
+// Prior over how Emma truly felt about the dance (1-5 hearts)
+var emma_felt_hearts_prior = function() {
+  // Uniform prior over 5 heart levels before any observation
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Emma wanted to be mean (dispositional state)
+var wanted_to_be_mean = function(emma) {
+  return true
+}
+
+var model = function() {
+  // Draw Emma's true feeling about the dance (1-5 hearts)
+  var emma_felt_hearts = mem(emma_felt_hearts_prior)
+
+  // What word Emma would say given her true feeling and meanness disposition.
+  // Returns a distribution over possible utterances.
+  var what_emma_said = Infer({method: 'enumerate', model: function() {
+    var hearts = emma_felt_hearts
+    var is_mean = wanted_to_be_mean('emma')
+
+    // The words available, ordered from most negative to most positive
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // If Emma is mean, she shifts her evaluation downward by some offset,
+    // making her say something harsher than she truly feels.
+    var effective_hearts = is_mean ? Math.max(hearts - 2, 1) : hearts
+
+    // Use literal_meaning with 'good' to get how positively the (possibly shifted) feeling maps.
+    var p_good = literal_meaning({word: 'good', hearts: effective_hearts})
+
+    // Map the continuous sentiment to the five categorical words.
+    // Word positions on [0,1]: terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1.0
+    var word_positions = [0, 0.25, 0.5, 0.75, 1.0]
+    var sharpness = 8  // controls how peaked the distribution is around the sentiment
+
+    // Compute log-probabilities for each word based on distance from sentiment
+    var log_probs = mapIndexed(function(i, pos) {
+      return -sharpness * Math.pow(p_good - pos, 2)
+    }, word_positions)
+
+    // Convert log-probs to probabilities via softmax (built-in handles normalization safely)
+    var final_probs = softmax(log_probs)
+
+    return categorical({vs: words, ps: final_probs})
+  }})
+
+  // CONDITIONS
+  // Emma wanted to be mean.
+  condition(wanted_to_be_mean('emma'))
+
+  // "Your dance was terrible," Emma said to Wendy.
+  observe(what_emma_said, "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Emma actually felt about Wendy's dance?
+  return {
+    query1: emma_felt_hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

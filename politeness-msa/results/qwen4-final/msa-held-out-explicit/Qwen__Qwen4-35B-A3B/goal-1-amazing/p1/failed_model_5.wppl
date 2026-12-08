@@ -1,0 +1,99 @@
+/* ERROR:
+TypeError: t.softmax is not a function
+    at original-msa-replication/node_modules/adnn/ad/functions.js:542
+
+541| 	forward: function(t) {
+542| 		return t.softmax();
+     -----------^
+543| 	},
+
+    at /tmp/tmpu9yd0uha.wppl:96
+
+95|   // Use softmax to convert utilities to a valid probability distribution
+96|   var probs = softmax(utilities)
+    --------------^
+97|
+*/
+<START_WEBPPL_MODEL>
+// Model of Kelly's utterance about Justine's recital, using a pragmatic speaker model
+// where the speaker balances honesty, niceness, and meanness goals.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: find which heart level best represents a given word (1-5 scale)
+var wordBestHearts = cache(function(word) {
+  return argMax(function(h) { return literal_meaning({word: word, hearts: h}) }, [1, 2, 3, 4, 5])
+})
+
+// Kelly's true feeling about the performance (hearts scale 1-5, uniform prior)
+var kelly_hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Goal importances for Kelly: how much she cares about being honest, nice, or mean.
+// Each goal importance is drawn from an exponential distribution (positive reals),
+// representing varying degrees of motivation.
+var goal_importance = mem(function(who, goal) {
+  return exponential(1)
+})
+
+// Kelly's utterance model: chooses a word based on her true feeling and goals.
+// Returns a categorical distribution over possible utterances.
+// For each candidate word, compute a utility combining:
+//   - Honesty: how well the word matches her true feeling (literal_meaning)
+//   - Niceness: how much saying this word would make the listener feel better than reality
+//   - Meanness: how much saying this word would make the listener feel worse than reality
+var kelly_said = function({speaker, hearts}) {
+  var honest_weight = goal_importance(speaker, 'honest')
+  var nice_weight = goal_importance(speaker, 'nice')
+  var mean_weight = goal_importance(speaker, 'mean')
+
+  var alpha = 1
+
+  // Compute utilities for each word
+  var utilities = map(function(word) {
+    // How honest is this word? (how well it matches the true feeling)
+    var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+    // Find which heart level best represents this word
+    var best_hearts = wordBestHearts(word)
+    var difference = best_hearts - hearts
+    // If difference > 0, word overstates -> serves niceness
+    // If difference < 0, word understates -> serves meanness
+    var niceness = Math.max(difference, 0) / 4  // normalize to 0-1 range
+    var meanness = Math.max(-difference, 0) / 4  // normalize to 0-1 range
+
+    var utility = alpha * (honest_weight * honesty_score +
+                           nice_weight * niceness +
+                           mean_weight * meanness)
+    return utility
+  }, words)
+
+  // Use softmax to convert utilities to a valid probability distribution
+  var probs = softmax(utilities)
+
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Kelly actually felt that Justine's recital performance deserved 1 out of 5 hearts.
+  condition(kelly_hearts('kelly') == 1)
+  // "Your recital performance was amazing," Kelly said to Justine.
+  observe(kelly_said({speaker: 'kelly', hearts: kelly_hearts('kelly')}), 'amazing')
+
+  // QUERIES
+  // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_importance('kelly', 'honest'),
+    query2: goal_importance('kelly', 'nice'),
+    query3: goal_importance('kelly', 'mean')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

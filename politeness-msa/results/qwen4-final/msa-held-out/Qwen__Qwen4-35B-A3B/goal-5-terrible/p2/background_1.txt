@@ -1,0 +1,124 @@
+# score: 9.0
+<START_SCRATCHPAD>
+Jake baked cookies and has no idea how they turned out. Jake asks Kevin, who just tasted a cookie, how it tasted. Kevin privately evaluates the cookie on a hearts scale from 1 (worst) to 5 (best). Kevin's private feeling is drawn from some prior distribution over heart values.
+
+Kevin then chooses a goal for what to communicate: being honest (telling Jake the truth), being nice (sparing Jake's feelings by saying something positive), or being mean (saying something negative regardless of the truth). Each goal has a base rate prior.
+
+Given Kevin's goal and his actual feeling, Kevin picks a word from the set {terrible, bad, okay, good, amazing}. The probability of each word depends on both the goal and the actual feeling. If Kevin's goal is honest, he says a word that matches his true feeling — the word is chosen based on how well it describes his actual hearts rating via the literal meaning function. If Kevin's goal is nice, he tends to say positive words (good, amazing) regardless of his true feeling, though there may be some residual honesty. If Kevin's goal is mean, he tends to say negative words (terrible, bad) regardless of his true feeling.
+
+The word mapping works as follows: for each possible word, compute its literal meaning given Kevin's actual hearts value using the literal_meaning function. Then adjust the probability of saying each word based on the goal. An honest speaker says the word whose literal meaning best matches their feeling. A nice speaker inflates probabilities of positive words. A mean speaker inflates probabilities of negative words.
+
+We observe that Kevin said "terrible" and condition that Kevin's actual hearts were 5. From this evidence, we reason backward about which goal is most likely. Saying "terrible" when the cookie deserved 5 hearts is very inconsistent with being honest or nice, but consistent with being mean. This should shift belief strongly toward the mean goal.
+
+Concepts and dependencies:
+- heartsPrior: prior distribution over Kevin's actual feeling (hearts 1-5)
+- goalPrior: prior distribution over Kevin's goal (honest, nice, mean)
+- wordProbability: given goal and hearts, returns distribution over words {terrible, bad, okay, good, amazing}
+  - depends on: heartsPrior, goalPrior, literal_meaning
+- what_kevin_said: the observed utterance
+  - depends on: wordProbability, hearts, kevin_goal
+- hearts: Kevin's actual feeling
+  - depends on: heartsPrior
+- kevin_goal: Kevin's communicative goal
+  - depends on: goalPrior
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- goalPrior
+- wordProbability
+  - depends on: heartsPrior, goalPrior, literal_meaning
+- hearts
+  - depends on: heartsPrior
+- kevin_goal
+  - depends on: goalPrior
+- what_kevin_said
+  - depends on: wordProbability, hearts, kevin_goal
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: prior over Kevin's actual feeling (hearts 1-5)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Helper: prior over Kevin's goal
+var goalPrior = function() {
+  return categorical([0.6, 0.25, 0.15], ['honest', 'nice', 'mean']);
+};
+
+// Given a goal and hearts value, return distribution over words
+var wordProbability = function(goal, hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  // Compute literal meaning of each word given the hearts value
+  var meanings = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts});
+  }, words);
+
+  // Base probability: softmax-like weighting by how well each word matches the feeling
+  var baseProbs;
+  if (goal === 'honest') {
+    // Honest speaker: probability proportional to literal meaning match
+    // Use a sharpened version so the best-matching word dominates
+    var raw = map(function(m) { return Math.pow(m + 0.01, 8); }, meanings);
+    var total = sum(raw);
+    baseProbs = map(function(r) { return r / total; }, raw);
+  } else if (goal === 'nice') {
+    // Nice speaker: boost positive words significantly
+    // Positive words are 'good' and 'amazing' (indices 3, 4)
+    var niceBoost = [0.05, 0.1, 0.25, 0.35, 0.25];
+    // Blend with literal meaning slightly
+    var blended = mapIndexed(function(i, _) {
+      return 0.7 * niceBoost[i] + 0.3 * (meanings[i] + 0.01);
+    }, words);
+    var totalB = sum(blended);
+    baseProbs = map(function(b) { return b / totalB; }, blended);
+  } else {
+    // Mean speaker: boost negative words significantly
+    // Negative words are 'terrible' and 'bad' (indices 0, 1)
+    var meanBoost = [0.45, 0.35, 0.1, 0.05, 0.05];
+    var blended2 = mapIndexed(function(i, _) {
+      return 0.7 * meanBoost[i] + 0.3 * (meanings[i] + 0.01);
+    }, words);
+    var totalB2 = sum(blended2);
+    baseProbs = map(function(b) { return b / totalB2; }, blended2);
+  }
+
+  return categorical(baseProbs, words);
+};
+
+var model = function() {
+  // Kevin's actual feeling
+  var hearts = mem(heartsPrior);
+  // Kevin's goal
+  var kevin_goal = mem(goalPrior);
+
+  // What Kevin said, drawn from the word distribution given goal and hearts
+  var dist = wordProbability(kevin_goal, hearts);
+  var what_kevin_said = sample(dist);
+
+  // CONDITIONS
+  // Kevin actually felt that Jake's cookie deserved 5 out of 5 hearts.
+  condition(hearts == 5);
+  // "Your cookie was terrible," Kevin said to Jake.
+  condition(what_kevin_said == 'terrible');
+
+  // QUERIES
+  // Return the joint state for inference
+  return {
+    hearts: hearts,
+    kevin_goal: kevin_goal,
+    what_kevin_said: what_kevin_said
+  };
+};
+
+// Query 1: How likely do you think it is that Kevin's goal was to be honest?
+Infer({method: 'rejection', samples: 10000, model: model}, {kevin_goal: 'honest'});
+
+// Query 2: How likely do you think it is that Kevin's goal was to be nice?
+Infer({method: 'rejection', samples: 10000, model: model}, {kevin_goal: 'nice'});
+
+// Query 3: How likely do you think it is that Kevin's goal was to be mean?
+Infer({method: 'rejection', samples: 10000, model: model}, {kevin_goal: 'mean'});
+```
+<END_SCRATCHPAD>

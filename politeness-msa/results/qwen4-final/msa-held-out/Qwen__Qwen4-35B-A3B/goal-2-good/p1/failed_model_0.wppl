@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpg3fpov3k.wppl:91
+
+90|   // "Your solo was good," Grace said to Heather.
+91|   observe(speaker_said({speaker: 'grace', word: 'good'}), "good")
+    --^
+92|
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) "Probabilistic pragmatics, or why Bayes' rule is probably important" and related RSA work on politeness.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The set of possible words Grace could use to describe the solo.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Grace's true feeling about Heather's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior: uniform over 1-5 hearts before any evidence.
+  var hearts = mem(function(who) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Grace's communicative goal when responding. Each goal is equally likely a priori.
+  var grace_goal = mem(function(who) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Given a speaker's true hearts and their goal, they choose a word.
+  // - An honest speaker picks the word whose literal meaning best matches their true hearts.
+  // - A nice speaker inflates positivity: they evaluate words against hearts+2 (capped at 5),
+  //   so they pick a word that sounds more positive than they truly feel.
+  // - A mean speaker deflates positivity: they evaluate words against hearts-2 (floored at 1),
+  //   so they pick a word that sounds worse than they truly feel.
+  var utterance = function({speaker, who}) {
+    var h = hearts(who)
+    var goal = grace_goal(who)
+    var effective_hearts = goal == 'nice' ? Math.min(h + 2, 5) :
+                           goal == 'mean' ? Math.max(h - 2, 1) :
+                                            h
+    // For each candidate word, compute how well it describes the effective feeling.
+    var scores = map(function(w) {
+      return literal_meaning({word: w, hearts: effective_hearts})
+    }, words)
+    // Choose the word with the highest match score.
+    return argMax(function(w) {
+      return literal_meaning({word: w, hearts: effective_hearts})
+    }, words)
+  }
+
+  // Convenience wrapper matching the condition/query format.
+  var speaker_said = function({speaker, word}) {
+    return utterance({speaker: speaker, who: speaker})
+  }
+
+  // CONDITIONS
+  // Grace actually felt that Heather's solo deserved 2 out of 5 hearts.
+  condition(hearts('grace') == 2)
+  // "Your solo was good," Grace said to Heather.
+  observe(speaker_said({speaker: 'grace', word: 'good'}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: grace_goal('grace') == "honest",
+    query2: grace_goal('grace') == "nice",
+    query3: grace_goal('grace') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,114 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 91: Did you mean var utility = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Henry's true feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var henry_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The set of words Henry could use to describe the song.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Goal weights: which goal dominates Henry's word choice. Drawn from a prior where each goal is equally likely.
+    var goal_weights = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // How much each word maps to a given number of hearts in terms of literal meaning.
+    // Uses the provided literal_meaning helper: returns how well a word describes a feeling of a given intensity (0 to 1).
+    var word_utility_for_hearts = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Utility for being nice: prefer positive-sounding words regardless of truth.
+    // We map each word to its "positivity" — how positive it sounds on a 0-1 scale.
+    var niceness_of_word = function(word) {
+        var niceness_map = {
+            'terrible': 0,
+            'bad': 0.25,
+            'okay': 0.5,
+            'good': 0.75,
+            'amazing': 1
+        }
+        return niceness_map[word]
+    }
+
+    // Utility for being mean: prefer negative-sounding words regardless of truth.
+    var meanness_of_word = function(word) {
+        return 1 - niceness_of_word(word)
+    }
+
+    // Pragmatic speaker model: given Henry's true feeling and his dominant goal,
+    // produce a distribution over what word he would say.
+    // The speaker picks a word with probability proportional to the utility of that word under the dominant goal.
+    var speaker_said = cache(function({hearts, word}) {
+        var goal = goal_weights()
+        Infer({method: 'enumerate', model: function() {
+            var candidate_word = uniformDraw(words)
+            var utility = 0
+            if (goal === 'honest') {
+                // Honest: choose the word whose literal meaning best matches actual hearts.
+                utility = word_utility_for_hearts(candidate_word, hearts)
+            } else if (goal === 'nice') {
+                // Nice: choose the most positive-sounding word.
+                utility = niceness_of_word(candidate_word)
+            } else {
+                // Mean: choose the most negative-sounding word.
+                utility = meanness_of_word(candidate_word)
+            }
+            factor(utility + 0.01) // small floor to allow occasional off-goal choices
+            return candidate_word
+        }}).score(word)
+    })
+
+    // Compute the posterior probability that Henry's dominant goal was a specific one,
+    // given the observation (what he said) and the known hearts.
+    var probability_of_goal = function(target_goal) {
+        return Infer({method: 'enumerate', model: function() {
+            var goal = goal_weights()
+            observe(speaker_said({hearts: henry_hearts(), word: 'good'}), 'good')
+            return goal === target_goal
+        }})
+    }
+
+    // CONDITIONS
+    // Henry actually felt that George's song deserved 5 out of 5 hearts.
+    condition(henry_hearts() == 5)
+    // "Your song was good," Henry said to George.
+    observe(speaker_said({hearts: henry_hearts(), word: 'good'}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Henry said, how likely do you think it is that Henry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Henry said, how likely do you think it is that Henry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Henry said, how likely do you think it is that Henry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

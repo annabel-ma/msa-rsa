@@ -1,0 +1,124 @@
+/* ERROR:
+dist { params: { a: 0, b: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Helper: map an utterance to its position on the hearts scale (1-5)
+var utterance_to_hearts = function(utt) {
+  if (utt == 'terrible') return 1;
+  if (utt == 'bad') return 2;
+  if (utt == 'okay') return 3;
+  if (utt == 'good') return 4;
+  if (utt == 'amazing') return 5;
+  return 3; // fallback
+};
+
+// The set of possible utterances George could use
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// How well each utterance describes a given feeling level (1-5 hearts), using literal_meaning
+var utterance_meaning = function(utt, feeling_hearts) {
+  return literal_meaning({word: utt, hearts: Math.round(feeling_hearts)});
+};
+
+// George's communicative goals: honesty, niceness, and meanness each vary independently.
+// Each goal is drawn from a uniform distribution over [0, 1].
+var honesty_goal = cache(function(person) {
+  return uniform(0, 1);
+});
+
+var niceness_goal = cache(function(person) {
+  return uniform(0, 1);
+});
+
+var meanness_goal = cache(function(person) {
+  return uniform(0, 1);
+});
+
+// Whether a person wanted to be honest: their honesty goal is high (> 0.6)
+var wanted_to_be_honest = function(person) {
+  return honesty_goal(person) > 0.6;
+};
+
+// The quality of Henry's song, on a scale from 1 to 5 hearts.
+// This is a latent variable representing how good the song truly is.
+var song_quality = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// George's actual feeling about the song depends on the song quality plus personal taste noise.
+// We model this as: start with song quality, then add Gaussian noise reflecting individual taste variability.
+// Taste noise is modeled as a discrete shift of -1, 0, or +1 hearts.
+var actual_feeling = function(person) {
+  var quality = song_quality();
+  // Taste variability: George might feel slightly differently than the "true" quality
+  var taste_shift = uniformDraw([-1, 0, 1]);
+  var raw_feeling = quality + taste_shift;
+  // Clamp to 1-5 range
+  return Math.min(Math.max(raw_feeling, 1), 5);
+};
+
+// Speaker model: George chooses an utterance based on his actual feeling and his goals.
+// He picks the utterance that maximizes a weighted combination of:
+//   - Honesty: how accurately the word matches his true feeling
+//   - Niceness: how positive the word is (makes Henry feel good)
+//   - Meanness: how negative the word is (makes Henry feel bad)
+// The speaker uses a softmax-style choice with these weights.
+var speaker = function(person, listener) {
+  return Infer({method: 'enumerate', model: function() {
+    var feeling = actual_feeling(person);
+    var h = honesty_goal(person);
+    var n = niceness_goal(person);
+    var m = meanness_goal(person);
+    
+    // Normalize goals so they sum to 1 for weighting purposes
+    var total = h + n + m;
+    var w_h = h / total;
+    var w_n = n / total;
+    var w_m = m / total;
+    
+    // For each possible utterance, compute the utility
+    var utilities = map(function(utt) {
+      var utt_hearts = utterance_to_hearts(utt);
+      
+      // Honesty component: how well the utterance literally describes the true feeling
+      var honesty_score = utterance_meaning(utt, feeling);
+      
+      // Niceness component: how positive the utterance is (higher hearts = nicer)
+      var niceness_score = (utt_hearts - 1) / 4; // maps 1->0, 5->1
+      
+      // Meanness component: how negative the utterance is (lower hearts = meaner)
+      var meanness_score = 1 - (utt_hearts - 1) / 4; // maps 1->1, 5->0
+      
+      // Combined utility
+      return w_h * honesty_score + w_n * niceness_score + w_m * meanness_score;
+    }, utterances);
+    
+    // Use softmax-style selection: factor by temperature * utility
+    var temperature = 5;
+    var chosen_utt = categorical({
+      ps: map(function(u) { return Math.exp(temperature * u); }, utilities),
+      vs: utterances
+    });
+    
+    return chosen_utt;
+  }});
+};
+
+var model = function() {
+  // CONDITIONS
+  // George wanted to be honest.
+  condition(wanted_to_be_honest('george'));
+  // "Your song was terrible," George said to Henry.
+  observe(speaker('george', 'henry'), "terrible");
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's song?
+  return {
+    query1: actual_feeling('george')
+  };
+};
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

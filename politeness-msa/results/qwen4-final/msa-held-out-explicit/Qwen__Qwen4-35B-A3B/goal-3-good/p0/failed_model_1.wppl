@@ -1,0 +1,91 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpv23ti7qu.wppl:91
+
+90|         var probs = map(function(p) { return p / total }, raw_probs)
+91|         return categorical({vs: words, ps: probs})
+    ---------------^
+92|     }
+*/
+<START_WEBPPL_MODEL>
+// Model: Zack's review feedback — pragmatic speaker with honesty/niceness/meanness goals
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Zack could use to describe the review.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Zack's actual feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+    var zack_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for honesty, niceness, and meanness. Each is drawn from a Beta distribution
+    // centered around moderate values, reflecting that all three goals can matter to varying degrees.
+    var goal_weights = mem(function() {
+        return {
+            honest: beta(2, 3),   // mean ~0.4
+            nice:   beta(2, 3),   // mean ~0.4
+            mean:   beta(2, 3)    // mean ~0.4
+        }
+    })
+
+    // The dominant goal is whichever of the three has the highest weight.
+    var get_dominant_goal = function() {
+        var w = goal_weights()
+        var goals = ['honest', 'nice', 'mean']
+        var weights = [w.honest, w.nice, w.mean]
+        return argMax(function(i) { return weights[i] }, [0, 1, 2]) === 0 ? 'honest' :
+               argMax(function(i) { return weights[i] }, [0, 1, 2]) === 1 ? 'nice' : 'mean'
+    }
+
+    // The effective hearts level Zack aims for, blending his true feeling (honesty),
+    // an upward pull toward 5 hearts (niceness), and a downward pull toward 1 heart (meanness).
+    var effective_hearts = function() {
+        var w = goal_weights()
+        var total_weight = w.honest + w.nice + w.mean
+        return (w.honest * zack_hearts() + w.nice * 5 + w.mean * 1) / total_weight
+    }
+
+    // Probability of each word given the effective hearts target. Uses literal_meaning to
+    // measure how well each word describes the effective feeling, then normalizes into a
+    // categorical distribution with a small noise floor so every word remains possible.
+    var zack_said_dist = function() {
+        var eff = effective_hearts()
+        var raw_probs = map(function(word) {
+            return Math.pow(literal_meaning({word: word, hearts: eff}), 3) + 0.01
+        }, words)
+        var total = sum(raw_probs)
+        var probs = map(function(p) { return p / total }, raw_probs)
+        return categorical({vs: words, ps: probs})
+    }
+
+    // CONDITIONS
+    // Zack actually felt that Steven's review deserved 3 out of 5 hearts.
+    condition(zack_hearts() == 3)
+    // "Your review was good," Zack said to Steven.
+    observe(zack_said_dist(), 'good')
+
+    // QUERIES
+    // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: get_dominant_goal() == 'honest',
+        query2: get_dominant_goal() == 'nice',
+        query3: get_dominant_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

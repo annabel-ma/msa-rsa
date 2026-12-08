@@ -1,0 +1,190 @@
+# score: 7.0
+<START_SCRATCHPAD>
+The model involves a single speaker (Victoria) who has a private feeling about Jasmine's presentation and must choose what to say.
+
+**Feeling:** Victoria's true feeling is represented on a hearts scale from 1 (worst) to 5 (best). In this scenario, it is conditioned to be 1 heart.
+
+**Goals:** Before choosing words, Victoria has internal goals that vary by person and situation. She prioritizes one of three communicative goals: being honest (telling the truth), being nice (making the speaker feel good), or being mean (making the speaker feel bad). Each goal is equally likely a priori.
+
+**Utterance selection:** Given her feeling (hearts) and her dominant goal, Victoria selects a word from the set {terrible, bad, okay, good, amazing}. The probability of choosing each word depends on how well that word matches her feeling under the active goal:
+- Under **honest**, she picks the word whose literal meaning best matches her actual feeling (using `literal_meaning`).
+- Under **nice**, she shifts upward — preferring words that describe the work more positively than she truly felt.
+- Under **mean**, she shifts downward — preferring words that describe the work more negatively than she truly felt.
+
+This is modeled as a softmax over the five words, where the utility of each word is determined by the absolute difference between the word's heart level and a target heart level that depends on the goal (target = actual hearts for honest, higher than actual for nice, lower than actual for mean), scaled by a temperature parameter.
+
+**Observation:** We observe that Victoria said "okay." This is treated as an observation of her utterance, not a condition, so we use `observe`.
+
+**Queries:** We query the posterior distribution over Victoria's goal (honest, nice, mean) given the observed utterance and the known feeling of 1 heart.
+
+<START_CONCEPT_TRACE>
+- victoria_hearts
+- victoria_goalPrior
+- utteranceDistribution
+  - depends on: victoria_hearts, victoria_goalPrior, literal_meaning
+- victoria_said
+  - depends on: utteranceDistribution
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: get the heart value for each utterance word
+var wordHearts = function(word) {
+    var mapping = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+    return mapping[word]
+};
+
+// Compute the utility of saying each word given hearts and goal
+var utteranceUtilities = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Target hearts depends on goal
+    // honest: target = actual hearts
+    // nice: target = actual hearts + 2 (shift toward positive)
+    // mean: target = actual hearts - 2 (shift toward negative)
+    var target = goal === 'honest' ? hearts :
+                 goal === 'nice' ? Math.min(5, hearts + 2) :
+                 Math.max(1, hearts - 2);
+    // Utility is negative distance from target, scaled by temperature
+    var temperature = 0.5;
+    return map(function(w) {
+        var diff = Math.abs(wordHearts(w) - target);
+        return -diff / temperature;
+    }, words);
+};
+
+// Distribution over utterances given hearts and goal
+var utteranceDistribution = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var utilities = utteranceUtilities(hearts, goal);
+    return categorical(utilities, words);
+};
+
+var model = function() {
+    // Victoria's true feeling (conditioned externally)
+    var victoria_hearts = mem(function() {
+        return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5]);
+    });
+
+    // Victoria's goal: honest, nice, or mean (equally likely prior)
+    var victoria_goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+
+    // What Victoria says depends on her feeling and goal
+    var h = victoria_hearts();
+    var g = victoria_goal();
+    var dist = utteranceDistribution(h, g);
+    observe(dist, 'okay');
+
+    return {victoria_goal: g};
+};
+
+// CONDITIONS
+condition(victoria_hearts_in_model() == 1);
+
+// Actually, let me restructure properly:
+
+var victoria_hearts_in_model = function() { return undefined; }; // placeholder
+
+// Let me rewrite cleanly:
+
+var model = function() {
+    var victoria_hearts = mem(function() {
+        return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5]);
+    });
+
+    var victoria_goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+
+    var h = victoria_hearts();
+    var g = victoria_goal();
+
+    // Condition: Victoria felt 1 heart
+    condition(h == 1);
+
+    // Observe: Victoria said "okay"
+    var dist = utteranceDistribution(h, g);
+    observe(dist, 'okay');
+
+    return {victoria_goal: g};
+};
+
+// Query 1: likelihood of honest goal
+var q1 = Infer({method: 'enumerate', model: model});
+console.log('Query 1 - P(goal=honest):', expectation(q1, function(s) { return s.victoria_goal === 'honest' ? 1 : 0; }));
+
+// Query 2: likelihood of nice goal
+var q2 = Infer({method: 'enumerate', model: model});
+console.log('Query 2 - P(goal=nice):', expectation(q2, function(s) { return s.victoria_goal === 'nice' ? 1 : 0; }));
+
+// Query 3: likelihood of mean goal
+var q3 = Infer({method: 'enumerate', model: model});
+console.log('Query 3 - P(goal=mean):', expectation(q3, function(s) { return s.victoria_goal === 'mean' ? 1 : 0; }));
+```
+
+Wait, I need to make sure the structure is clean and correct. Let me provide the final version:
+
+```javascript
+// Heart value for each possible word
+var wordHearts = function(word) {
+    var mapping = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+    return mapping[word];
+};
+
+// Utility of saying each word given hearts and goal
+var utteranceUtilities = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var target = goal === 'honest' ? hearts :
+                 goal === 'nice' ? Math.min(5, hearts + 2) :
+                 Math.max(1, hearts - 2);
+    var temperature = 0.5;
+    return map(function(w) {
+        var diff = Math.abs(wordHearts(w) - target);
+        return -diff / temperature;
+    }, words);
+};
+
+// Distribution over utterances
+var utteranceDistribution = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var utilities = utteranceUtilities(hearts, goal);
+    return categorical(utilities, words);
+};
+
+var model = function() {
+    var victoria_hearts = mem(function() {
+        return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5]);
+    });
+
+    var victoria_goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+
+    var h = victoria_hearts();
+    var g = victoria_goal();
+
+    // Victoria actually felt 1 out of 5 hearts
+    condition(h == 1);
+
+    // Victoria said "okay"
+    var dist = utteranceDistribution(h, g);
+    observe(dist, 'okay');
+
+    return {victoria_goal: g};
+};
+
+// Query 1
+var q1 = Infer({method: 'enumerate', model: model});
+expectation(q1, function(s) { return s.victoria_goal === 'honest' ? 1 : 0; });
+
+// Query 2
+var q2 = Infer({method: 'enumerate', model: model});
+expectation(q2, function(s) { return s.victoria_goal === 'nice' ? 1 : 0; });
+
+// Query 3
+var q3 = Infer({method: 'enumerate', model: model});
+expectation(q3, function(s) { return s.victoria_goal === 'mean' ? 1 : 0; });
+```
+<END_SCRATCHPAD>

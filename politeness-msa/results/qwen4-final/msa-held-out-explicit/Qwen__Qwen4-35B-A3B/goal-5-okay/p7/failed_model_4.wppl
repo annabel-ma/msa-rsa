@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpxejk00ou.wppl:100
+
+ 99|     // "Your recital performance was okay," Patrick said to Nathan.
+100|     observe(speaker({word: 'okay', hearts: 5}), "okay")
+     ----^
+101|
+*/
+<START_WEBPPL_MODEL>
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper for the condition: returns a distribution over heart ratings (1-5).
+var hearts = cache(function(person) {
+    return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+})
+
+// Given Patrick's true feeling (hearts) and his dominant goal, compute a distribution over words.
+// Blends how literally accurate each word is with how well it serves the dominant goal.
+var word_distribution = function({hearts, goal}) {
+    // How accurately each word describes the true feeling (0 to 1 scale).
+    var literal_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+    }, words)
+
+    // Goal-driven desirability of each word given the true feeling.
+    // Being honest means picking the most literally accurate word.
+    // Being nice means picking a positive word (even if exaggerated above the truth).
+    // Being mean means picking a negative word (even if unfairly harsh).
+    var goal_scores = mapIndexed(function(i, word) {
+        var heart_val = i + 1 // current word corresponds to heart level 1..5
+        return goal == 'honest' ? literal_scores[i] :
+               goal == 'nice'   ? Math.pow(heart_val / 5, 2) :
+                                  Math.pow((6 - heart_val) / 5, 2)
+    }, words)
+
+    // Blend literal accuracy with goal-driven preference.
+    // When honest, literal accuracy dominates; when nice or mean, the goal matters more.
+    var weight = goal == 'honest' ? 0.8 : 0.4
+    var combined = map2(function(lit, g) {
+        return Math.exp(weight * Math.log(Math.max(lit, 0.001)) + (1 - weight) * Math.log(Math.max(g, 0.001)))
+    }, literal_scores, goal_scores)
+
+    // Normalize to ensure valid probabilities (sum to 1) and avoid zeros
+    var total = sum(combined)
+    var normalized = map(function(p) { return p / total }, combined)
+
+    return categorical({vs: words, ps: normalized})
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Patrick's primary communicative goal: honest (say what you think), nice (make them feel good), or mean (make them feel bad).
+    // Each goal varies in importance by person and situation; one tends to dominate.
+    var dominant_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Patrick chooses a word based on his true feeling and his dominant goal.
+    // Accepts {word, hearts} to match the observe call; uses the model's dominant_goal internally.
+    var speaker = function({word, hearts}) {
+        return word_distribution({hearts: hearts, goal: dominant_goal()})
+    }
+
+    // CONDITIONS
+    // Patrick actually felt that Nathan's recital performance deserved 5 out of 5 hearts.
+    condition(hearts('patrick') == 5)
+    // "Your recital performance was okay," Patrick said to Nathan.
+    observe(speaker({word: 'okay', hearts: 5}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: dominant_goal() == 'honest',
+        query2: dominant_goal() == 'nice',
+        query3: dominant_goal() == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,78 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpukuygor4.wppl:75
+
+74|   return Infer({method: 'enumerate', model: function() {
+75|     var word = categorical({ps: normalized_probs, vs: words})
+    ---------------^
+76|     return word
+*/
+<START_WEBPPL_MODEL>
+// Prior over how many hearts Zack actually felt about the review (1=worst to 5=best).
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Zack's degree of honesty: a continuous trait from 0 (completely dishonest) to 1 (perfectly honest).
+var honesty = mem(function(person) {
+  return beta(2, 2)
+})
+
+// Given Zack's actual feeling (hearts) and honesty level, compute the probability distribution over words.
+// An honest speaker uses words that closely match their true feeling via literal_meaning.
+// A less honest speaker shifts toward more polite/positive words due to social pressure.
+var zack_says_to_steven = function(hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var zack_honesty = honesty('zack')
+
+  // Politeness bias: less honest speakers are drawn toward more positive words.
+  // This is modeled as a linear shift in effective hearts toward 5 (most positive).
+  var politeness_shift = (1 - zack_honesty) * 2
+  var effective_hearts = Math.min(5, Math.max(1, hearts + politeness_shift))
+
+  // Use literal_meaning to get how well each word describes the (possibly shifted) feeling.
+  var raw_probs = map(function(word) {
+    return literal_meaning({word: word, hearts: effective_hearts})
+  }, words)
+
+  // Add a floor to avoid zeros, then normalize. Ensure all values are strictly positive.
+  var floored_probs = map(function(p) { return Math.max(p, 0) + 0.01 }, raw_probs)
+  var total = sum(floored_probs)
+  var normalized_probs = map(function(p) { return Math.max(p / total, 1e-6) }, floored_probs)
+
+  // Build a proper distribution using Infer so that .score works on it.
+  return Infer({method: 'enumerate', model: function() {
+    var word = categorical({ps: normalized_probs, vs: words})
+    return word
+  }})
+}
+
+var model = function() {
+  // Zack's actual feeling about the review (1 heart = worst, 5 hearts = best).
+  var hearts = heartsPrior()
+
+  // CONDITIONS
+  // Zack wanted to be honest.
+  condition(honesty('zack') >= 0.5)
+
+  // "Your review was bad," Zack said to Steven.
+  observe(zack_says_to_steven(hearts), 'bad')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Zack actually felt about Steven's review?
+  return {
+    query1: hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

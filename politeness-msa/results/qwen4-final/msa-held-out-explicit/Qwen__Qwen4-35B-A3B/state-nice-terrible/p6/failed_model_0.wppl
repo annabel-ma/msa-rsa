@@ -1,0 +1,80 @@
+/* ERROR:
+ReferenceError: categoricalFromUtilities is not defined
+    at /tmp/tmpv3typf9s.wppl:98
+
+97|     // "Your solo was terrible," Kyle said to James.
+98|     observe(kyle_utterance(), 'terrible')
+    ------------^
+99|
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by Frank et al. on pragmatic communication with social goals.
+
+var model = function() {
+    // Kyle's true feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior centered around 3 (okay), since most performances are neither extraordinarily bad nor good.
+    var kyle_hearts = mem(function() {
+        return categorical({ps: [0.15, 0.20, 0.30, 0.20, 0.15], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Kyle's communicative goals: honesty, niceness, and meanness.
+    // Each goal weight is drawn independently; what someone says depends on which goals matter to them.
+    var kyle_goals = mem(function(goal) {
+        return gaussian(0, 1)
+    })
+
+    // Kyle chooses a word from {terrible, bad, okay, good, amazing} based on his true feeling and goals.
+    // Utility combines:
+    //   - Honesty: how literally accurate the word is given true hearts (via literal_meaning)
+    //   - Niceness: how positive-feeling the word is for the hearer
+    //   - Meanness: how negative-feeling the word is for the hearer
+    var kyle_utterance = function() {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var hearts = kyle_hearts()
+        var honesty_weight = kyle_goals('honesty')
+        var niceness_weight = kyle_goals('niceness')
+        var meanness_weight = kyle_goals('meanness')
+
+        // Valence of each word: how positive it feels to the hearer (for niceness goal)
+        // and how negative it feels (for meanness goal).
+        var valences = [-1, -0.5, 0, 0.5, 1]
+
+        // Compute utility for each candidate word
+        var utilities = mapIndexed(function(i, word) {
+            // Honesty component: how well the word matches the true feeling (0 to 1 scale)
+            var honest_score = literal_meaning({word: word, hearts: hearts})
+
+            // Niceness component: higher for more positive words (valence > 0)
+            var nice_score = Math.max(valences[i], 0)
+
+            // Meanness component: higher for more negative words (negative valence)
+            var mean_score = Math.max(-valences[i], 0)
+
+            // Combined utility: weighted sum of goals
+            return honesty_weight * honest_score +
+                   niceness_weight * nice_score +
+                   meanness_weight * mean_score
+        }, words)
+
+        // Softmax over utilities to pick a word
+        return categoricalFromUtilities(utilities, words)
+    }
+
+    // CONDITIONS
+    // Kyle wanted to be nice.
+    condition(kyle_goals('niceness') > kyle_goals('meanness'))
+
+    // "Your solo was terrible," Kyle said to James.
+    observe(kyle_utterance(), 'terrible')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kyle actually felt about James's solo?
+    return {
+        query1: kyle_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

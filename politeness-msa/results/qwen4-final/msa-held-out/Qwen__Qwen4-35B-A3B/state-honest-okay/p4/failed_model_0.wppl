@@ -1,0 +1,77 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpqmaivmxr.wppl:88
+
+87|   // "Your review was okay," Patrick said to Nathan.
+88|   observe(said_review_feedback({speaker: 'patrick', hearts: hearts('patrick')}), "okay")
+    --^
+89|
+*/
+<START_WEBPPL_MODEL>
+// Model: Patrick gives feedback on Nathan's book review.
+// Patrick has a true feeling (1-5 hearts), an honesty level, and communicates via words.
+
+var model = function() {
+  // Patrick's true feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function(speaker) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Patrick's honesty level: 1 = completely dishonest, 5 = perfectly honest.
+  var honesty_level = mem(function(speaker) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The set of possible words Patrick could use to describe the review.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given Patrick's true hearts and honesty level, compute the probability distribution over what he says.
+  // Higher honesty means the word choice more closely tracks his true feeling.
+  // We use literal_meaning to get how well each word matches his feeling, then sharpen or flatten based on honesty.
+  var said_review_feedback = function({speaker, hearts}) {
+    var h = honesty_level(speaker)
+    // Compute how well each word describes Patrick's true feeling (0 to 1 scale).
+    var word_matches = map(function(word) {
+      return literal_meaning({word: word, hearts: hearts})
+    }, utterances)
+
+    // Convert matches to probabilities modulated by honesty.
+    // With high honesty, the best-matching word gets much higher probability.
+    // With low honesty, the distribution is flatter (more random).
+    // We raise the match values to a power that increases with honesty.
+    var sharpness = h  // exponent: higher = sharper peak at best match
+    var weighted = map(function(m) {
+      return Math.pow(m + 0.01, sharpness) + 0.01  // small floor to avoid zeros
+    }, word_matches)
+
+    // Normalize to get a probability distribution.
+    var total = sum(weighted)
+    var probs = map(function(w) { return w / total }, weighted)
+
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // CONDITIONS
+  // Patrick wanted to be honest.
+  condition(honesty_level('patrick') >= 4)
+  // "Your review was okay," Patrick said to Nathan.
+  observe(said_review_feedback({speaker: 'patrick', hearts: hearts('patrick')}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Patrick actually felt about Nathan's review?
+  return {
+    query1: hearts('patrick')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

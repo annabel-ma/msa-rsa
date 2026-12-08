@@ -1,0 +1,138 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Henry baked cookies and asked George, who had just tasted one, how it tasted. Henry has no prior knowledge of what people think about his baking, so he is uncertain about George's true evaluation.
+
+George's actual feeling about the cookie is described on a heart scale from 1 (worst) to 5 (best). This represents George's genuine internal assessment of the cookie's quality.
+
+George has a communicative goal that influences what he says. His goal could be to be honest (reporting his true feelings), to be nice (sparing Henry's feelings, perhaps exaggerating positively), or to be mean (being harsh, perhaps understating). The goal is drawn from a prior distribution over these three options.
+
+Given George's true feeling (hearts) and his goal, George chooses which word to say. The mapping from hearts to words uses a literal meaning function: each word (terrible, bad, okay, good, amazing) has an associated heart level, and the probability of saying a word depends on how well it matches George's true feeling under an honest goal, adjusted by the goal. Under an honest goal, George is likely to pick the word closest to his true hearts. Under a nice goal, George tends to shift toward more positive words. Under a mean goal, George tends to shift toward more negative words.
+
+Henry does not know George's true feeling before hearing George's response. Henry observes what George said and must infer George's goal and potentially George's true feeling from the utterance.
+
+The key reasoning is: George felt 5 hearts (the best possible), and George said "amazing." Since "amazing" aligns with 5 hearts, this is consistent with honesty. But we also need to consider whether being nice would produce the same utterance when the food is genuinely good (it might), making it harder to distinguish honest from nice in this case. Being mean would be unlikely given both the high hearts and the positive utterance.
+
+- george_hearts
+  - George's true feeling about the cookie on a 1-5 heart scale
+
+- george_goal
+  - George's communicative goal: honest, nice, or mean
+
+- george_says_to_henry
+  - depends on: george_hearts, george_goal
+  - Given George's true hearts and goal, produces a distribution over what George says (terrible, bad, okay, good, amazing). Uses literal_meaning to map hearts to word probabilities, then adjusts based on the goal (honest = follow true feeling, nice = shift positive, mean = shift negative).
+
+- george_goal_is_honest
+  - depends on: george_hearts, george_goal, george_says_to_henry
+
+- george_goal_is_nice
+  - depends on: george_hearts, george_goal, george_says_to_henry
+
+- george_goal_is_mean
+  - depends on: george_hearts, george_goal, george_says_to_henry
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- george_hearts
+
+- george_goal
+
+- george_says_to_henry
+  - depends on: george_hearts, george_goal
+
+- george_goal_is_honest
+  - depends on: george_hearts, george_goal, george_says_to_henry
+
+- george_goal_is_nice
+  - depends on: george_hearts, george_goal, george_says_to_henry
+
+- george_goal_is_mean
+  - depends on: george_hearts, george_goal, george_says_to_henry
+</START_CONCEPT_TRACE>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var wordHearts = [1, 2, 3, 4, 5]
+
+var george_hearts = function() {
+  return mem(function(hearts) {
+    return categorical([0.1, 0.15, 0.2, 0.25, 0.3], [1, 2, 3, 4, 5])
+  })(hearts)
+}
+
+var george_goal = function() {
+  return mem(function(goal) {
+    return categorical([0.6, 0.25, 0.15], ['honest', 'nice', 'mean'])
+  })(goal)
+}
+
+var george_says_to_henry = function(args) {
+  var speaker = args.speaker
+  var listener = args.listener
+  var hearts = george_hearts(speaker)
+  var goal = george_goal(speaker)
+
+  // Compute base probability of each word from literal meaning
+  var baseProbs = map(function(h) {
+    return literal_meaning({word: 'placeholder', hearts: h})
+  }, []) // We'll compute manually below
+
+  // For each word, get how well it matches the true hearts
+  var matchScores = mapIndexed(function(i, w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, words)
+
+  // Adjust scores based on goal
+  var adjustedScores = mapIndexed(function(i, score) {
+    var wordIdx = i + 1 // word index in wordHearts (1-based)
+    var heartVal = wordHearts[i]
+    var diff = heartVal - hearts
+    if (goal === 'honest') {
+      // Honest: use literal meaning directly
+      return score
+    } else if (goal === 'nice') {
+      // Nice: boost positive words, suppress negative ones
+      var bonus = diff > 0 ? 0.1 * diff : 0
+      var penalty = diff < 0 ? 0.15 * Math.abs(diff) : 0
+      return Math.max(0.01, score + bonus - penalty)
+    } else {
+      // Mean: boost negative words, suppress positive ones
+      var bonus = diff < 0 ? 0.1 * Math.abs(diff) : 0
+      var penalty = diff > 0 ? 0.15 * diff : 0
+      return Math.max(0.01, score + bonus - penalty)
+    }
+  }, matchScores)
+
+  // Normalize to get probabilities
+  var total = sum(adjustedScores)
+  var probs = map(function(s) { return s / total }, adjustedScores)
+
+  return categorical(probs, words)
+}
+
+var model = function() {
+  // Model variables
+  var hearts = george_hearts('george')
+  var goal = george_goal('george')
+  var utterance = sample(george_says_to_henry({speaker: 'george', listener: 'henry'}))
+
+  // CONDITIONS
+  // George actually felt that Henry's cookie deserved 5 out of 5 hearts.
+  condition(george_hearts('george') == 5)
+  // "Your cookie was amazing," George said to Henry.
+  observe(george_says_to_henry({speaker: 'george', listener: 'henry'}), "amazing")
+
+  // QUERIES
+  // Query 1: How likely do you think it is that George's goal was to be honest?
+  var q1 = george_goal('george') == 'honest'
+  // Query 2: How likely do you think it is that George's goal was to be nice?
+  var q2 = george_goal('george') == 'nice'
+  // Query 3: How likely do you think it is that George's goal was to be mean?
+  var q3 = george_goal('george') == 'mean'
+
+  return {q1: q1, q2: q2, q3: q3}
+}
+
+Infer({method: 'rejection', samples: 5000, model: model})
+```
+<END_SCRATCHPAD>

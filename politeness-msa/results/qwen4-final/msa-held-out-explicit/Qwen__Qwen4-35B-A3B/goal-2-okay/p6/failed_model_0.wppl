@@ -1,0 +1,98 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp9vhin7ci.wppl:104
+
+103|   // "Your poem was okay," Grace said to Heather.
+104|   observe(grace_said({poem: 'heathers_poem'}), "okay")
+     --^
+105|
+*/
+<START_WEBPPL_MODEL>
+// Model of pragmatic word choice when giving feedback on creative work.
+// Grace evaluates a poem (1-5 hearts), has a communicative goal, and picks a word.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Grace's true feeling about the poem: 1 heart (worst) to 5 hearts (best).
+var grace_felt = function({poem}) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Grace's primary communicative goal, drawn from a prior.
+var grace_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Given a true heart rating and a goal, compute the probability distribution over words.
+// Uses literal_meaning as the base signal, then adjusts for niceness/meanness.
+var word_distribution = function({hearts, goal}) {
+  // For each candidate word, compute a utility based on the goal.
+  var utilities = map(function(word) {
+    var lm = literal_meaning({word: word, hearts: hearts})
+    if (goal === 'honest') {
+      // Honest: prefer words whose literal meaning matches the true feeling.
+      return lm
+    } else if (goal === 'nice') {
+      // Nice: shift toward more positive words. Evaluate literal meaning at a higher heart count.
+      // The nice speaker acts as if the poem were better than it is.
+      var shifted_hearts = Math.min(hearts + 2, 5)
+      var lm_shifted = literal_meaning({word: word, hearts: shifted_hearts})
+      // Mix some honesty with niceness so it's not purely delusional.
+      return 0.4 * lm + 0.6 * lm_shifted
+    } else {
+      // Mean: shift toward more negative words. Act as if the poem were worse.
+      var shifted_hearts = Math.max(hearts - 2, 1)
+      var lm_shifted = literal_meaning({word: word, hearts: shifted_hearts})
+      return 0.4 * lm + 0.6 * lm_shifted
+    }
+  }, words)
+
+  // Convert utilities to probabilities via softmax-like normalization.
+  var total = sum(utilities)
+  var probs = map(function(u) { return u / total }, utilities)
+  return categorical({vs: words, ps: probs})
+}
+
+// Grace's utterance given her true feeling and goal.
+var grace_said = function({poem}) {
+  var hearts = grace_felt({poem: poem})
+  var goal = grace_goal_prior()
+  var dist = word_distribution({hearts: hearts, goal: goal})
+  return dist
+}
+
+var model = function() {
+  // Draw latent variables
+  var hearts = grace_felt({poem: 'heathers_poem'})
+  var grace_goal = grace_goal_prior()
+
+  // CONDITIONS
+  // Grace actually felt that Heather's poem deserved 2 out of 5 hearts.
+  condition(grace_felt({poem: 'heathers_poem'}) == 2)
+
+  // "Your poem was okay," Grace said to Heather.
+  observe(grace_said({poem: 'heathers_poem'}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: grace_goal == "honest",
+    query2: grace_goal == "nice",
+    query3: grace_goal == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,93 @@
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// CONDITIONS
+Colin actually felt that Greg's solo deserved 2 out of 5 hearts.
+    condition(colin_hearts == 2)
+"Your solo was bad," Colin said to Greg.
+    observe(speaker_model(colin_hearts), "bad")
+
+// QUERIES
+Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    colin_goal == 'honest'
+Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    colin_goal == 'nice'
+Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    colin_goal == 'mean'
+</START_LANGUAGE_TO_WEBPPL_CODE>
+
+Here is the full WebPPL model implementing these conditions and queries:
+
+```javascript
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+};
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+var speaker_model = function(hearts) {
+  var colin_goal = mem(function() {
+    return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+  })
+  var colin_honesty_weight = mem(function() { return Beta(5, 2) })
+  var colin_niceness_weight = mem(function() { return Beta(3, 3) })
+  var colin_meanness_weight = mem(function() { return Beta(2, 5) })
+  var weights = [colin_honesty_weight, colin_niceness_weight, colin_meanness_weight]
+  var total = sum(weights)
+  var normalized_weights = map(function(w) { return w / total }, weights)
+  var target_heart = colin_goal === 'honest' ? hearts :
+                    colin_goal === 'nice' ? Math.min(5, hearts + 1) :
+                    Math.max(1, hearts - 1)
+  var word_probs = mapIndexed(function(i, word) {
+    var lm = literal_meaning({word: word, hearts: target_heart})
+    return lm * normalized_weights[i]
+  }, words)
+  var prob_sum = sum(word_probs)
+  var final_probs = map(function(p) { return p / prob_sum }, word_probs)
+  return categorical(final_probs, words)
+}
+
+var model = function() {
+  var colin_hearts = 2
+  var said = observe(speaker_model(colin_hearts), 'bad')
+  var colin_goal = mem(function() {
+    return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+  })
+  return {
+    colin_goal: colin_goal
+  }
+}
+
+var posterior = Infer({method: 'enumerate', model: model})
+
+print('Query 1 - P(honest):', posterior.condition(function(s) { return s.colin_goal === 'honest' }).probability())
+print('Query 2 - P(nice):', posterior.condition(function(s) { return s.colin_goal === 'nice' }).probability())
+print('Query 3 - P(mean):', posterior.condition(function(s) { return s.colin_goal === 'mean' }).probability())
+```
+<END_LANGUAGE_TO_WEBPPL_CODE>

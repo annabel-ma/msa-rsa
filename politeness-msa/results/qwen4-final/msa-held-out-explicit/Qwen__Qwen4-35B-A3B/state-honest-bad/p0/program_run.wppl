@@ -1,0 +1,139 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // The actual quality of Emma's dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var dance_quality = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Wendy's internal feeling about the dance. She forms a feeling that closely tracks the objective quality,
+    // but with some personal variation (she might rate it slightly higher or lower than the true quality).
+    var wendys_feeling = function(person) {
+        var true_quality = dance_quality()
+        // Add some noise: Wendy's perception may differ slightly from the "true" quality.
+        var noise = uniformDraw([-1, 0, 0, 0, 1])
+        return Math.max(1, Math.min(5, true_quality + noise))
+    }
+
+    // Communicative goals: each person has independent propensities for honesty, niceness, and meanness.
+    // These are drawn from a distribution; higher values mean the goal matters more to them.
+    // Using discrete draws from [0, 0.25, 0.5, 0.75, 1] instead of beta to avoid continuous distribution issues.
+    var honesty_goal = mem(function(person) {
+        return uniformDraw([0, 0.25, 0.5, 0.75, 1])
+    })
+
+    var niceness_goal = mem(function(person) {
+        return uniformDraw([0, 0.25, 0.5, 0.75, 1])
+    })
+
+    var meanness_goal = mem(function(person) {
+        return uniformDraw([0, 0.25, 0.5, 0.75, 1])
+    })
+
+    // Whether a person wants to be honest: their honesty goal is above average.
+    var wants_to_be_honest = function(person) {
+        return honesty_goal(person) > 0.5
+    }
+
+    // The set of possible utterances.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Maps each utterance to the heart level it represents.
+    var utterance_to_hearts = {
+        "terrible": 1,
+        "bad": 2,
+        "okay": 3,
+        "good": 4,
+        "amazing": 5
+    }
+
+    // What Wendy says depends on her feeling and her goals.
+    // She chooses a word by weighting each option by how well it aligns with her goals.
+    var what_wendy_said = function(speaker, listener) {
+        return Infer({method: 'enumerate', model: function() {
+            var feeling = wendys_feeling(speaker)
+            var h = honesty_goal(speaker)
+            var n = niceness_goal(speaker)
+            var m = meanness_goal(speaker)
+
+            var utt = uniformDraw(utterances)
+            var utt_hearts = utterance_to_hearts[utt]
+
+            // Literal meaning: how well does this word describe the true feeling?
+            var lm = literal_meaning({word: utt, hearts: feeling})
+
+            // Honesty component: prefer words whose literal meaning matches the feeling.
+            var honesty_score = lm
+
+            // Niceness component: prefer words that make the listener feel better than the true feeling.
+            var niceness_score = utt_hearts > feeling ? 1.0 : (utt_hearts == feeling ? 0.5 : 0.0)
+
+            // Meanness component: prefer words that make the listener feel worse than the true feeling.
+            var meanness_score = utt_hearts < feeling ? 1.0 : (utt_hearts == feeling ? 0.5 : 0.0)
+
+            // Combine goals into a utility score.
+            var utility = h * honesty_score + n * niceness_score + m * meanness_score
+
+            factor(Math.max(utility, 0.001))
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Wendy wanted to be honest.
+    condition(wants_to_be_honest('wendy'))
+    // "Your dance was bad," Wendy said to Emma.
+    observe(what_wendy_said('wendy', 'emma'), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Wendy actually felt about Emma's dance?
+    return {
+        query1: wendys_feeling('wendy')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

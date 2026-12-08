@@ -1,0 +1,122 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, Barbara played a cello solo and asked Stephanie for her opinion. We need to model how Stephanie's true feelings interact with her communicative goals to produce her utterance.
+
+Stephanie has an actual feeling about the solo, measured on a scale from 1 heart (terrible) to 5 hearts (amazing). This is drawn from some prior distribution over hearts values.
+
+Stephanie then chooses what to say based on two factors: her true feeling and her communicative goals. Her communicative goals include wanting to be nice (making Barbara feel good), wanting to be honest (telling the truth), and potentially wanting to be mean. The degree to which each goal matters varies by person and situation.
+
+When Stephanie wants to be nice, she is biased toward saying positive things regardless of her true feeling. However, she doesn't completely ignore her true feeling — even a nice person won't necessarily say "amazing" if they thought it was terrible; there's still some pull toward honesty.
+
+The mapping from hearts to words uses the literal_meaning function: given a hearts value, we can determine how well each word ("terrible", "bad", "okay", "good", "amazing") describes that feeling. Stephanie's choice of word depends on both how well each word matches her true feeling and how much she prioritizes being nice vs. honest.
+
+A pragmatic listener (Barbara or us) hearing "good" would reason backward: what combination of true feeling and niceness motivation would lead Stephanie to say "good"? If Stephanie wanted to be nice, saying "good" is less informative about her true feelings than if she had been purely honest — she might have said "good" even if she felt only "okay." But she also wouldn't say "good" if she truly thought it was "terrible," even when trying to be nice.
+
+Key concepts:
+- felt_hearts: Stephanie's true feeling (1-5 hearts), drawn from a prior
+- niceness_weight: how much Stephanie cares about being nice (continuous, varies per person/situation)
+- honesty_weight: how much Stephanie cares about being honest
+- said: the word Stephanie chooses, modeled as a pragmatic speaker choosing among {terrible, bad, okay, good, amazing} based on literal_meaning(felt_hearts, word) weighted by her goals
+- wanted_to_be_nice: whether niceness was a dominant goal (conditioned as true here)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- felt_hearts
+- niceness_weight
+- honesty_weight
+- speaker_utility
+  - depends on: felt_hearts, niceness_weight, honesty_weight
+- said
+  - depends on: felt_hearts, niceness_weight, honesty_weight, speaker_utility
+- wanted_to_be_nice
+  - depends on: niceness_weight
+</START_CONCEPT_TRACE>
+
+Now I'll write the WebPPL model:
+
+```javascript
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Stephanie's true feeling about the solo (1-5 hearts)
+var felt_hearts = function() {
+  return mem(function() {
+    // Prior over hearts: somewhat uniform but centered around middle
+    return categorical([0.1, 0.2, 0.4, 0.2, 0.1], [1, 2, 3, 4, 5]);
+  });
+};
+
+// How much Stephanie cares about being nice (continuous 0-1)
+var niceness_weight = function() {
+  return mem(function() {
+    return sample(Gamma(2, 2)); // centered around 0.5, spread out
+  });
+};
+
+// How much Stephanie cares about being honest (continuous 0-1)
+var honesty_weight = function() {
+  return mem(function() {
+    return sample(Gamma(2, 2));
+  });
+};
+
+// Speaker utility for saying a given word given their feeling and goals
+var speaker_utility = function(word, hearts, niceness, honesty) {
+  var lm = literal_meaning({word: word, hearts: hearts});
+  // Niceness: prefer words that are positive (higher literal meaning implies nicer)
+  // Map words to valence: terrible=-2, bad=-1, okay=0, good=1, amazing=2
+  var valence_map = {'terrible': -2, 'bad': -1, 'okay': 0, 'good': 1, 'amazing': 2};
+  var valence = valence_map[word];
+  // Nice utility: higher valence words are nicer (scaled to 0-1 range)
+  var nice_util = (valence + 2) / 4;
+  // Honest utility: how well the word matches the true feeling
+  var honest_util = lm;
+  // Combined utility
+  var total = niceness * nice_util + honesty * honest_util;
+  // Add small noise/randomness via factor
+  return total;
+};
+
+// What Stephanie says - pragmatic speaker model
+var said = function() {
+  var h = felt_hearts();
+  var n = niceness_weight();
+  var ho = honesty_weight();
+  
+  // Compute utilities for each word
+  var utilities = map(function(w) {
+    return speaker_utility(w, h, n, ho);
+  }, words);
+  
+  // Softmax selection with temperature
+  var temp = 0.3;
+  var max_util = max(function(x){return x}, utilities);
+  var exp_utilities = map(function(u) { return Math.exp((u - max_util) / temp); }, utilities);
+  var sum_exp = sum(exp_utilities);
+  var probs = map(function(e) { return e / sum_exp; }, exp_utilities);
+  
+  return mem(function() {
+    return categorical(probs, words);
+  });
+};
+
+// wanted_to_be_nice checks if niceness weight is relatively high
+var wanted_to_be_nice = function(params) {
+  var n = niceness_weight();
+  var ho = honesty_weight();
+  // Condition: niceness is a significant motivator (above threshold)
+  return n > 0.5 && n >= ho;
+};
+
+var model = function() {
+  // CONDITIONS
+  condition(wanted_to_be_nice({person: 'stephanie'}));
+  observe(said(), "good");
+  
+  // QUERIES
+  var q1 = felt_hearts();
+  return {felt_hearts: q1};
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

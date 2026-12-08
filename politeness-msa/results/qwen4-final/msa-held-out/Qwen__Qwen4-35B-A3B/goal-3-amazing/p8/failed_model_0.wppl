@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpv_5fz4hr.wppl:91
+
+90|     // "Your movie was amazing," Heather said to Grace.
+91|     observe(heathers_speech(), "amazing")
+    ----^
+92|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Heather's true feeling about the movie on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Heather's communicative goal when responding to Grace's question.
+    var heathers_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    })
+
+    // The set of utterances Heather could use.
+    var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Heather's true feeling and goal, compute the probability of each possible utterance.
+    // For honest: utterance probability tracks literal meaning closely.
+    // For nice: shift toward positive words (exaggerate upward).
+    // For mean: shift toward negative words (exaggerate downward).
+    var utterance_likelihood = function(hearts_val, goal) {
+        var base_probs = map(function(word) {
+            return Math.pow(literal_meaning({word: word, hearts: hearts_val}), 2) + 0.01
+        }, utterance_options)
+
+        if (goal == 'nice') {
+            // Shift probabilities toward positive utterances by multiplying by word positivity weight
+            var weights = [0.05, 0.2, 0.6, 1.5, 3.0]
+            return mapIndexed(function(i, p) { return p * weights[i] }, base_probs)
+        } else if (goal == 'mean') {
+            // Shift probabilities toward negative utterances by multiplying by word negativity weight
+            var weights = [3.0, 1.5, 0.6, 0.2, 0.05]
+            return mapIndexed(function(i, p) { return p * weights[i] }, base_probs)
+        } else {
+            // Honest: report truthfully, no extra weighting
+            return base_probs
+        }
+    }
+
+    // Heather's actual speech given her true feeling and goal.
+    var heathers_speech = mem(function() {
+        var probs = utterance_likelihood(hearts(), heathers_goal())
+        var total = sum(probs)
+        return categorical({vs: utterance_options, ps: map(function(p) { return p / total }, probs)})
+    })
+
+    // CONDITIONS
+    // Heather actually felt that Grace's movie deserved 3 out of 5 hearts.
+    condition(hearts() == 3)
+    // "Your movie was amazing," Heather said to Grace.
+    observe(heathers_speech(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: heathers_goal() == 'honest',
+        query2: heathers_goal() == 'nice',
+        query3: heathers_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

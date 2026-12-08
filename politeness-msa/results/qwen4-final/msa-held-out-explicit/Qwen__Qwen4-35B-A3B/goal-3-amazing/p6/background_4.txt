@@ -1,0 +1,194 @@
+# score: 6.0
+<START_SCRATCHPAD>
+In this scenario, Mika has heard Hailey's song and is asked for their opinion. We need to model how Mika's internal feeling, personal goals, and the resulting utterance relate to each other.
+
+Mika's actual feeling about the song is represented as a continuous or discrete value on a "hearts" scale from 1 (terrible) to 5 (amazing). In this specific instance, we are given that Mika felt it deserved exactly 3 hearts.
+
+Mika has three potential communicative goals: being honest, being nice, or being mean. These goals vary from person to person and situation to situation. We can represent the choice of goal as a categorical distribution over these three options. The importance or weight of each goal depends on the individual and context.
+
+Mika's utterance ("Your song was amazing") is chosen based on two factors:
+1. Mika's actual feeling (the hearts).
+2. Mika's chosen goal (honest, nice, or mean).
+
+The mapping from feeling + goal to words uses the `literal_meaning` function, which tells us how well a word describes a feeling. 
+- If the goal is honest, Mika chooses the word whose literal meaning best matches her true feeling.
+- If the goal is nice, Mika chooses a word whose literal meaning is higher than her true feeling (making Hailey feel good).
+- If the goal is mean, Mika chooses a word whose literal meaning is lower than her true feeling (making Hailey feel bad).
+There will be some noise or variation in this process, so it's not always perfectly deterministic. A softmax over the utility of each word given the goal and feeling is appropriate.
+
+The listener (Hailey, or an observer) hears the word and tries to infer Mika's goal by reasoning backwards: given that Mika felt 3 hearts, what goal would make saying "amazing" most likely?
+
+Key variables:
+- mika_hearts: Mika's actual feeling about the song (1-5 hearts). Conditioned to be 3.
+- mika_goal: Mika's communicative goal (categorical: 'honest', 'nice', 'mean').
+- mika_said: The word Mika said, drawn based on mika_hearts and mika_goal. Observed to be "amazing".
+
+Dependencies:
+- mika_hearts is conditioned directly.
+- mika_goal is drawn from a prior (uniform or near-uniform over the three goals).
+- mika_said depends on mika_hearts and mika_goal. The probability of each word is determined by a combination of how well the word matches the feeling (for honesty) and how well it serves the goal (nice = inflate, mean = deflate), with some temperature/noise parameter.
+
+For the speaker model: given a feeling h (in hearts) and a goal g, the speaker evaluates each possible word w ∈ {terrible, bad, okay, good, amazing}. Each word has a hearts value (1, 2, 3, 4, 5 respectively). The utility of saying word w given feeling h and goal g is:
+- Honest: utility = -|word_hearts - h| (closer to true feeling is better)
+- Nice: utility = word_hearts - h (higher words are better, i.e., inflating)
+- Mean: utility = h - word_hearts (lower words are better, i.e., deflating)
+
+Then we apply a softmax with some temperature to convert utilities to probabilities over words.
+
+Actually, let me reconsider. The `literal_meaning` function returns how well a word describes a feeling given hearts. So `literal_meaning({word: 'good', hearts: 3})` gives the probability/degree that "good" describes 3 hearts. We should use this to build the speaker model.
+
+For the speaker model with goal g and feeling h:
+- For each candidate word w, compute a score that combines literal_meaning(w, h) with the goal.
+- Honest: score = literal_meaning({word: w, hearts: h}) — just pick the word that best matches.
+- Nice: score = literal_meaning({word: w, hearts: h}) + bonus for words that are more positive than h. Or perhaps: score based on preferring words where the implied hearts > h.
+- Mean: score based on preferring words where the implied hearts < h.
+
+Let me think about this differently. The literal_meaning function already captures how people map feelings to words. For a purely honest speaker, they'd choose the word with highest literal_meaning for their actual hearts. For a nice speaker, they might shift toward more positive words. For a mean speaker, toward more negative words.
+
+A cleaner approach: define a "target hearts" based on the goal:
+- Honest: target = h
+- Nice: target = h + delta (inflate)
+- Mean: target = h - delta (deflate)
+
+Then choose the word probabilistically based on literal_meaning(word, target) with some noise.
+
+Or even simpler: for each word, compute its "heart value" (terrible=1, bad=2, okay=3, good=4, amazing=5), then:
+- Honest: prefer words close to h → utility = -|word_val - h|
+- Nice: prefer words above h → utility = max(0, word_val - h)  
+- Mean: prefer words below h → utility = max(0, h - word_val)
+
+Then softmax with temperature.
+
+But we have the literal_meaning helper available, so let's use it properly.
+
+Speaker model using literal_meaning:
+For each word w, the "fit" is literal_meaning({word: w, hearts: h}).
+- Honest: choose word with highest fit (softmax over fits)
+- Nice: choose word that implies higher hearts than h. We could use literal_meaning({word: w, hearts: h+1}) or similar to bias toward more positive words.
+- Mean: choose word that implies lower hearts than h.
+
+Actually, I think the cleanest approach is:
+- Define word_values = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+- For goal g and feeling h, compute utility for each word:
+  - honest: utility = -abs(word_value - h)
+  - nice: utility = word_value - h (prefer words that exceed the feeling)
+  - mean: utility = h - word_value (prefer words that fall below the feeling)
+- Apply softmax with a temperature parameter to get probabilities.
+
+This is clean and general. Let me also incorporate literal_meaning somehow since it's provided... Actually, looking at the instructions again: "Call it, but do not write a definition of it." So I should use literal_meaning in my model. Let me think about how.
+
+Perhaps: the base probability of choosing word w when feeling h is proportional to literal_meaning({word: w, hearts: h}). Then the goal modifies this:
+- Honest: use the base probability directly (with noise)
+- Nice: boost words that are more positive than h
+- Mean: boost words that are more negative than h
+
+Let me structure it as: for each word, compute a logit = alpha * literal_meaning({word: w, hearts: h}) + beta * goal_adjustment(w, h, g), then softmax.
+
+Where goal_adjustment:
+- honest: 0
+- nice: (word_value - h) * gamma
+- mean: (h - word_value) * gamma
+
+This seems reasonable. Let me proceed with this structure.
+
+Concept trace:
+- mika_hearts (conditioned to 3)
+- mika_goal_prior (distribution over goals)
+- mika_goal (depends on mika_goal_prior)
+- speaker_utility (depends on mika_hearts, mika_goal, literal_meaning)
+- mika_said (depends on mika_hearts, mika_goal, speaker_utility) — observed as "amazing"
+- mika_goal_query (depends on posterior inference over mika_goal given observation)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- mika_hearts
+  - Mika's actual feeling about the song on a 1-5 hearts scale. Conditioned to 3.
+
+- mika_goal_prior
+  - Prior distribution over Mika's communicative goals: honest, nice, mean. Drawn from a categorical distribution.
+
+- mika_goal
+  - Depends on: mika_goal_prior
+
+- word_set
+  - The set of possible utterances: terrible, bad, okay, good, amazing, each associated with heart values 1-5.
+
+- speaker_logit
+  - Depends on: mika_hearts, mika_goal, word_set, literal_meaning
+  - For each word, computes a logit combining how well the word literally means the feeling (via literal_meaning) and a goal-based adjustment (nice pushes toward more positive words, mean pushes toward more negative words, honest adds no adjustment).
+
+- speaker_distribution
+  - Depends on: speaker_logit, word_set
+  - Softmax over logits to produce a probability distribution over words.
+
+- mika_said
+  - Depends on: speaker_distribution
+  - The word Mika actually said, drawn from speaker_distribution. Observed as "amazing".
+</END_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```webppl
+// Helper: word values
+var word_values = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5};
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Mika's actual feeling (conditioned to 3 hearts)
+var mika_hearts = function(h) {
+  return h;
+};
+
+// Mika's goal prior
+var mika_goal_prior = function() {
+  var goals = ['honest', 'nice', 'mean'];
+  return categorical([1/3, 1/3, 1/3], goals);
+};
+
+// Speaker logit for a given word, feeling, and goal
+var speaker_logit = function(word, hearts, goal) {
+  var lm = literal_meaning({word: word, hearts: hearts});
+  var wv = word_values[word];
+  var adjustment = 0;
+  if (goal === 'nice') {
+    adjustment = 2.0 * (wv - hearts);
+  } else if (goal === 'mean') {
+    adjustment = 2.0 * (hearts - wv);
+  }
+  return 3.0 * lm + adjustment;
+};
+
+// Speaker distribution over words given feeling and goal
+var speaker_distribution = function(hearts, goal) {
+  var logits = map(function(w) { return speaker_logit(w, hearts, goal); }, words);
+  return softmax(logits, words);
+};
+
+// Model
+var model = function() {
+  // Mika's feeling (conditioned externally)
+  var hearts = mem(function() { return 3; });
+  condition(mika_hearts(hearts) == 3);
+
+  // Mika's goal
+  var goal = mem(mika_goal_prior);
+
+  // Mika's utterance
+  var dist = speaker_distribution(hearts, goal);
+  observe(dist, 'amazing');
+
+  return {goal: goal};
+};
+
+// Query 1: How likely is it that Mika's goal was to be honest?
+var q1 = Infer({method: 'enumerate', model: model});
+q1.goal('honest');
+
+// Query 2: How likely is it that Mika's goal was to be nice?
+var q2 = Infer({method: 'enumerate', model: model});
+q2.goal('nice');
+
+// Query 3: How likely is it that Mika's goal was to be mean?
+var q3 = Infer({method: 'enumerate', model: model});
+q3.goal('mean');
+```
+<END_SCRATCHPAD>

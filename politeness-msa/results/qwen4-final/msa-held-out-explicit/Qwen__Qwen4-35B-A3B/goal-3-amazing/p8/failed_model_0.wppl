@@ -1,0 +1,89 @@
+/* ERROR:
+ReferenceError: actual_hearts is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmpgz4ul6ll.wppl:110
+
+109| 
+110| var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+     ----------------------^
+111| var __msa_support = __msa_posterior.support();
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances and their corresponding heart levels (1-5 scale).
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Heather actually felt that Grace's movie deserved 3 out of 5 hearts.
+    // This is conditioned in the model below.
+
+    // Goal weights: how much each communicative goal matters to Heather in this situation.
+    // Drawn independently from uniform priors; independent of how Heather actually felt.
+    var goal_weights = mem(function() {
+        return {
+            honest: Math.random(),  // weight for being truthful (0 to 1)
+            nice: Math.random(),    // weight for making the person feel good (0 to 1)
+            mean: Math.random()     // weight for making the person feel bad (0 to 1)
+        }
+    })
+
+    // Utility of saying a particular word, given Heather's true feeling and her goal weights.
+    // - Honesty utility: how well the word matches the truth (literal_meaning gives 0-1 fit).
+    // - Niceness utility: how positive the word is (makes the listener feel good).
+    // - Meanness utility: how negative the word is (makes the listener feel bad).
+    var word_utility = function({word, actual_hearts_val, goals}) {
+        var word_h = word_hearts[word]
+        var honesty_util = literal_meaning({word: word, hearts: actual_hearts_val})
+        var niceness_util = (word_h - 1) / 4   // ranges from 0 (terrible) to 1 (amazing)
+        var meanness_util = 1 - (word_h - 1) / 4  // ranges from 1 (terrible) to 0 (amazing)
+        return goals.honest * honesty_util + goals.nice * niceness_util + goals.mean * meanness_util
+    }
+
+    // Heather's speech: she selects an utterance via softmax over utilities, scaled by rationality parameter beta.
+    // Higher beta means more deterministic choice of highest-utility word.
+    var heathers_speech = function({actual_hearts}) {
+        var goals = goal_weights()
+        var betas = [0.5, 1, 2, 4, 8]
+        var beta = categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: betas})
+        var utilities = map(function(word) {
+            return word_utility({word: word, actual_hearts_val: actual_hearts, goals: goals})
+        }, utterances)
+        return categorical({vs: utterances, ps: map(function(u) { return Math.exp(beta * u) }, utilities)})
+    }
+
+    // Probability that a given goal was active (weight > 0.5), inferred from conditioning on the utterance.
+    var probability_of_goal = function(goal_name) {
+        var goals = goal_weights()
+        return goals[goal_name] > 0.5
+    }
+
+    // CONDITIONS
+    // Heather actually felt that Grace's movie deserved 3 out of 5 hearts.
+    condition(actual_hearts('heather') == 3)
+
+    // "Your movie was amazing," Heather said to Grace.
+    observe(heathers_speech({actual_hearts: 3}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

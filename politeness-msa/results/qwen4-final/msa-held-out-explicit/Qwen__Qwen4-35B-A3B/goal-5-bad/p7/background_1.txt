@@ -1,0 +1,157 @@
+# score: 7.0
+<START_SCRATCHPAD>
+The set of states is the speaker's true feeling about the quality of the work, measured in hearts from 1 to 5. The prior over hearts is uniform across these five levels.
+
+The speaker has three goals that influence word choice: honest (tell the truth), nice (make the person feel good), and mean (make the person feel bad). Each goal has a weight drawn from a distribution, and together they determine which word the speaker chooses.
+
+Each available word maps to a heart level via its literal meaning: terrible corresponds roughly to 1 heart, bad to 2 hearts, okay to 3 hearts, good to 4 hearts, and amazing to 5 hearts. A word whose literal meaning matches the speaker's true feeling scores high on the honesty goal. A word that is more positive than the true feeling scores high on the niceness goal. A word that is more negative than the true feeling scores high on the meanness goal.
+
+The speaker selects a word by computing a utility for each possible word as a weighted sum of how well it serves each goal, then choosing stochastically (e.g., softmax) so that higher-utility words are more likely but not guaranteed.
+
+A listener who hears the utterance does not directly observe the speaker's goals or true feelings. Instead, the listener infers them jointly by reasoning backwards: given what was said, which combination of true feeling and goal weights would most plausibly have led the speaker to produce that utterance?
+
+Key dependencies:
+- The speaker's true feeling (hearts) is drawn from a prior.
+- The speaker's goal weights (honesty, niceness, meanness) are drawn from a prior independent of the feeling.
+- The speaker's utterance depends on both the true feeling and the goal weights, mediated by the literal meanings of the candidate words.
+- The listener observes the utterance and conditions on it to infer the goal weights.
+
+Concept trace:
+- heartsPrior (uniform over 1–5)
+- goalWeightsPrior (Dirichlet-like draw over honesty, niceness, meanness)
+- wordHeartLevel (maps each word to its heart equivalent)
+- goalScore (how well a word serves a given goal, depending on hearts and the word's heart level)
+- speakerUtility (weighted combination of goal scores for a word)
+- speakerDistribution (softmax over utilities for all candidate words)
+- karen_hearts (the true feeling, conditioned to 5)
+- karen_goal_weights (the goal weights)
+- karen_said (the utterance distribution, observed as "bad")
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- goalWeightsPrior
+- wordHeartLevel
+- goalScore
+  - depends on: wordHeartLevel
+- speakerUtility
+  - depends on: goalScore, goalWeightsPrior
+- speakerDistribution
+  - depends on: speakerUtility
+- karen_hearts
+  - depends on: heartsPrior
+- karen_goal_weights
+  - depends on: goalWeightsPrior
+- karen_said
+  - depends on: speakerDistribution, karen_hearts, karen_goal_weights
+- karen_goal
+  - depends on: karen_goal_weights
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL model:
+
+```javascript
+// Helper: map each word to its heart level (1-5)
+var wordHeartLevel = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var hearts = [1, 2, 3, 4, 5];
+  return words[wordHeartLevel_index(word)] ? hearts[_.indexOf(words, word)] : undefined;
+};
+
+// Better approach using lookup
+var wordToHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+var wordsList = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var getWordHeartLevel = function(word) {
+  return wordToHearts[word];
+};
+
+// Goal score: how well saying a given word serves a given goal
+// For 'honest': closer the word's heart level is to the true hearts, the better
+// For 'nice': the more positive the word relative to true hearts, the better
+// For 'mean': the more negative the word relative to true hearts, the better
+var goalScore = function(goal, trueHearts, word) {
+  var wordH = getWordHeartLevel(word);
+  if (goal == 'honest') {
+    // Closer match = higher score; use inverse distance
+    var dist = Math.abs(trueHearts - wordH);
+    return 1 / (1 + dist);
+  } else if (goal == 'nice') {
+    // Word more positive than true feeling = nicer
+    var diff = wordH - trueHearts;
+    return diff > 0 ? 1 / (1 + diff) : 1 / (1 + Math.abs(diff));
+  } else { // mean
+    // Word more negative than true feeling = meaner
+    var diff = trueHearts - wordH;
+    return diff > 0 ? 1 / (1 + diff) : 1 / (1 + Math.abs(diff));
+  }
+};
+
+// Speaker utility for a word given hearts and goal weights
+var speakerUtility = function(hearts, goalWeights, word) {
+  var w_honest = goalWeights[0];
+  var w_nice = goalWeights[1];
+  var w_mean = goalWeights[2];
+  return w_honest * goalScore('honest', hearts, word)
+       + w_nice * goalScore('nice', hearts, word)
+       + w_mean * goalScore('mean', hearts, word);
+};
+
+// Speaker distribution over words (softmax with temperature)
+var speakerDistribution = function(hearts, goalWeights) {
+  var temp = 0.5;
+  var utilities = map(function(w) { return speakerUtility(hearts, goalWeights, w) / temp; }, wordsList);
+  return softmax(utilities, wordsList);
+};
+
+// Prior over hearts (uniform 1-5)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Prior over goal weights (sampled from Dirichlet-like distribution)
+var goalWeightsPrior = function() {
+  // Sample from a symmetric Dirichlet with concentration 1
+  var samples = map(function() { return stochastic('Gamma', {a: 1, b: 1}); }, [0, 1, 2]);
+  var total = sum(samples);
+  return map(function(s) { return s / total; }, samples);
+};
+
+// Determine which goal is dominant (for querying)
+var dominantGoal = function(goalWeights) {
+  var goals = ['honest', 'nice', 'mean'];
+  var maxWeight = max(function(i) { return i; }, goalWeights);
+  var idx = _.indexOf(goalWeights, maxWeight);
+  return goals[idx];
+};
+
+var model = function() {
+  // Draw Karen's true feeling
+  var karen_hearts_val = mem(function() { return heartsPrior(); });
+  
+  // Draw Karen's goal weights
+  var karen_goal_weights_val = mem(function() { return goalWeightsPrior(); });
+  
+  // Condition: Karen actually felt 5 hearts
+  condition(karen_hearts_val == 5);
+  
+  // Observe: Karen said "bad"
+  observe(speakerDistribution(karen_hearts_val, karen_goal_weights_val), 'bad');
+  
+  // Return the dominant goal
+  return dominantGoal(karen_goal_weights_val);
+};
+
+// Query 1: likelihood goal was honest
+var q1 = Infer({method: 'rejection', samples: 5000, model: model});
+console.log('P(honest):', mean(map(function(g) { return g == 'honest' ? 1 : 0; }, q1)));
+
+// Query 2: likelihood goal was nice
+var q2 = Infer({method: 'rejection', samples: 5000, model: model});
+console.log('P(nice):', mean(map(function(g) { return g == 'nice' ? 1 : 0; }, q2)));
+
+// Query 3: likelihood goal was mean
+var q3 = Infer({method: 'rejection', samples: 5000, model: model});
+console.log('P(mean):', mean(map(function(g) { return g == 'mean' ? 1 : 0; }, q3)));
+```
+<END_SCRATCHPAD>

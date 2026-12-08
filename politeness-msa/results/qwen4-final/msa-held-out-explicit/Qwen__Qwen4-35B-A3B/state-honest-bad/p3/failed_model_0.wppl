@@ -1,0 +1,108 @@
+/* ERROR:
+ReferenceError: honesty_importance is not defined
+    at /tmp/tmpeu8wojkn.wppl:117
+
+116|     // Chris wanted to be honest.
+117|     condition(wanted_to_be_honest('chris'))
+     --------------^
+118|
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding, adapted for social-communicative goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Chris's true feeling about the app on a scale from 1 heart (worst) to 5 hearts (best).
+    // Without any prior information about the app's quality, each level is equally likely.
+    var chris_felt_hearts = mem(function(who) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Social goals whose importance varies by person and situation.
+    // Each goal's importance is drawn from a Beta distribution centered around moderate values.
+    var honesty_importance = mem(function(who) {
+      return beta(2, 2)  // Centered around 0.5, range [0,1]
+    })
+
+    var niceness_importance = mem(function(who) {
+      return beta(2, 2)  // Centered around 0.5, range [0,1]
+    })
+
+    var meanness_importance = mem(function(who) {
+      return beta(2, 2)  // Centered around 0.5, range [0,1]
+    })
+
+    // Each word maps to a sentiment level on the same 1-5 scale.
+    var word_sentiment = function(word) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var sentiments = [1, 2, 3, 4, 5]
+      var index = _.indexOf(words, word)
+      return sentiments[index]
+    }
+
+    // The set of possible utterances.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Chris chooses a word based on how well it balances their three social goals.
+    // For each candidate word, compute a utility that combines:
+    //   - Honesty: how well the word's sentiment matches the true feeling (using literal_meaning)
+    //   - Niceness: how much the word makes the recipient feel good relative to the truth
+    //   - Meanness: how much the word makes the recipient feel bad relative to the truth
+    // Then add Gumbel noise for stochastic choice.
+    var chris_said = mem(function(who) {
+      var felt = chris_felt_hearts(who)
+      var h = honesty_importance(who)
+      var n = niceness_importance(who)
+      var m = meanness_importance(who)
+
+      // Compute utilities for each candidate word
+      var utilities = map(function(word) {
+        var sentiment = word_sentiment(word)
+
+        // Honesty fit: how literally appropriate this word is for the true feeling.
+        // literal_meaning returns how well a word describes a feeling at a given heart level.
+        var honest_fit = literal_meaning({word: word, hearts: felt})
+
+        // Niceness: higher when the word's sentiment is more positive than the true feeling.
+        // Normalized to [0, 1] range.
+        var nice_score = Math.max(0, (sentiment - felt)) / 4
+
+        // Meanness: higher when the word's sentiment is more negative than the true feeling.
+        // Normalized to [0, 1] range.
+        var mean_score = Math.max(0, (felt - sentiment)) / 4
+
+        // Combined utility weighted by goal importances
+        var utility = h * honest_fit + n * nice_score + m * mean_score
+
+        // Add Gumbel noise for stochastic decision-making
+        return utility + gumbel(0, 0.3)
+      }, utterances)
+
+      // Choose the word with the highest utility
+      return argMax(function(x) { return x }, utilities)
+    })
+
+    // CONDITIONS
+    // Chris wanted to be honest.
+    condition(wanted_to_be_honest('chris'))
+
+    // "Your app was bad," Chris said to Sean.
+    observe(chris_said, "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's app?
+    return {
+        query1: chris_felt_hearts('chris')
+    }
+}
+
+// Helper: wanted_to_be_honest checks whether the honesty goal was important (above median).
+var wanted_to_be_honest = function(who) {
+  return honesty_importance(who) > 0.5
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

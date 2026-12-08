@@ -1,0 +1,88 @@
+# score: 5.0
+<START_SCRATCHPAD>
+Diana drew a painting and asked Ann what she thought of it. Ann has just seen the painting and forms a genuine feeling about it, captured on a scale from 1 heart (worst) to 5 hearts (best). This is Ann's true internal evaluation of the painting.
+
+When Diana asks "How was my painting?", Ann must choose a goal for her response: she can aim to be honest (report her true feelings), nice (spare Diana's feelings by being more positive than she truly feels), or mean (be deliberately harsher than she truly feels). The prior probability of each goal reflects general dispositions — most people default toward honesty or niceness when asked directly, and meanness is rarer.
+
+Given Ann's goal and her true feeling (hearts), she selects a word from {terrible, bad, okay, good, amazing} to communicate her assessment. The `literal_meaning` function maps a word and a hearts value to a score between 0 and 1 indicating how well that word describes that level of feeling. Ann's utterance distribution depends on both her true hearts and her goal: an honest speaker picks words whose literal meaning matches her true hearts; a nice speaker shifts toward more positive words than her hearts warrant; a mean speaker shifts toward more negative words.
+
+The listener (Diana, or us reasoning about Ann) observes the word Ann said and may condition on additional information about Ann's true feeling. From the observed utterance and any known evidence about Ann's hearts, we can reason backward about which goal Ann was pursuing.
+
+Key causal chain: painting → Ann's true feeling (hearts) → Ann chooses goal → Ann selects word given (hearts, goal) → word spoken to Diana.
+
+Frequencies and probabilities:
+- Ann's true hearts are drawn uniformly from {1,2,3,4,5} as a prior (though here we condition on 5).
+- Goal prior: honest ~0.6, nice ~0.3, mean ~0.1 (reflecting base rates of communicative goals).
+- Word selection uses literal_meaning scores modulated by goal: honest speakers weight words by their literal match to true hearts; nice speakers use a shifted-up hearts target (e.g., max(hearts+1,5)); mean speakers use a shifted-down hearts target (e.g., min(hearts-1,1)).
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- ann_hearts
+- goalPrior
+- wordOptions
+- literalMeaningScores
+- ann_said_to_diana
+  - depends on: ann_hearts, goalPrior, wordOptions, literalMeaningScores
+- ann_goal
+  - depends on: goalPrior
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```webppl
+// Helper: get the prior over goals
+var goalPrior = function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+};
+
+// The set of possible words
+var wordOptions = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Compute literal meaning scores for all words given a hearts value
+var literalMeaningScores = function(hearts) {
+  var words = wordOptions;
+  return map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words);
+};
+
+// Given true hearts and a goal, compute the distribution over words Ann might say
+var annSaidDistribution = function(hearts, goal) {
+  // Determine the "effective hearts" based on goal
+  var effectiveHearts = goal == 'honest' ? hearts :
+                        goal == 'nice' ? Math.min(hearts + 1, 5) :
+                        /* mean */ Math.max(hearts - 1, 1);
+  // Get literal meaning scores for the effective hearts
+  var scores = literalMeaningScores(effectiveHearts);
+  // Convert scores to a probability distribution (normalize)
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total }, scores);
+  return categorical(probs, wordOptions);
+};
+
+var model = function() {
+  // Ann's true feeling about the painting (conditioned externally)
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  });
+
+  // Ann's goal
+  var goal = mem(goalPrior());
+
+  // What Ann says
+  var said = observe(annSaidDistribution(hearts, goal), "amazing");
+
+  // Condition: Ann actually felt 5 hearts
+  condition(hearts == 5);
+
+  return {goal: goal};
+};
+
+// Query 1: How likely is Ann's goal to be honest?
+Infer({method: 'enumerate', model: model}, {goal: 'honest'});
+
+// Query 2: How likely is Ann's goal to be nice?
+Infer({method: 'enumerate', model: model}, {goal: 'nice'});
+
+// Query 3: How likely is Ann's goal to be mean?
+Infer({method: 'enumerate', model: model}, {goal: 'mean'});
+```
+<END_SCRATCHPAD>

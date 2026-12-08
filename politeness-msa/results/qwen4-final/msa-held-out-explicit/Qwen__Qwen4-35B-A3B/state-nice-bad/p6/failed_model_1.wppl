@@ -1,0 +1,102 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 56: Did you mean var found = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Available utterances on a scale from terrible to amazing
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Heart values corresponding to each utterance (1=worst to 5=best)
+    var utterance_hearts_map = [1, 2, 3, 4, 5]
+
+    // Helper: get the index of an element in an array (replaces indexOf which is unavailable)
+    var indexOf = function(arr, elem) {
+        var result = -1
+        var found = false
+        mapIndexed(function(i, x) {
+            if (!found && x === elem) {
+                result = i
+                found = true
+            }
+        }, arr)
+        return result
+    }
+
+    // Mika's actual feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Drawn from a uniform prior before any social considerations.
+    var mika_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Mika's social goals: how much each goal matters in this situation.
+    // Each weight is drawn from a Beta distribution over [0, 1].
+    var goals = mem(function(speaker) {
+        return {
+            honesty: beta(2, 2),   // Wanting to tell the truth about quality
+            niceness: beta(2, 2),  // Wanting to make the person feel good
+            meanness: beta(2, 2)   // Wanting to make the person feel bad
+        }
+    })
+
+    // Whether the speaker's dominant social goal is being nice.
+    // True when the niceness weight exceeds both the honesty and meanness weights.
+    var wanted_to_be_nice = function(speaker) {
+        var g = goals(speaker)
+        return g.niceness > g.honesty && g.niceness > g.meanness
+    }
+
+    // Given the speaker's true feeling (hearts) and social goals, returns a distribution
+    // over possible utterances. Each utterance's log-probability reflects a utility combining:
+    //   - Honesty: how well the word literally describes the true feeling (via literal_meaning)
+    //   - Niceness: preferring words more positive than the truth (makes listener feel good)
+    //   - Meanness: preferring words more negative than the truth (makes listener feel bad)
+    var speaker_utterance = function({speaker, hearts}) {
+        var g = goals(speaker)
+        var ps = map(function(utt) {
+            var utt_idx = indexOf(utterances, utt)
+            var utt_hearts = utterance_hearts_map[utt_idx]
+            var honesty_utility = literal_meaning({word: utt, hearts: hearts})
+            var niceness_utility = Math.max(0, (utt_hearts - hearts) / 4)
+            var meanness_utility = Math.max(0, (hearts - utt_hearts) / 4)
+            return Math.exp(g.honesty * honesty_utility +
+                            g.niceness * niceness_utility +
+                            g.meanness * meanness_utility)
+        }, utterances)
+        return categorical({vs: utterances, ps: ps})
+    }
+
+    // CONDITIONS
+    // Mika wanted to be nice.
+    condition(wanted_to_be_nice('mika'))
+
+    // "Your song was bad," Mika said to Hailey.
+    observe(speaker_utterance({speaker: 'mika', hearts: mika_hearts('mika')}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's song?
+    return {
+        query1: mika_hearts('mika')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

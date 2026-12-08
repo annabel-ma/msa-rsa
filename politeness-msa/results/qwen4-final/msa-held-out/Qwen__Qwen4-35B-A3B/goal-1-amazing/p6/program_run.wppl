@@ -1,0 +1,114 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Diana's true feeling about the cookie, on a scale of 1 heart (worst) to 5 hearts (best).
+    var diana_hearts = mem(function(cookie) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Diana's communicative goal when responding to Ann's question.
+    var diana_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Given her true feeling and goal, the distribution over words Diana could say.
+    // Uses literal_meaning as a base signal, modulated by goal-dependent biases.
+    var diana_says = function() {
+        var hearts = diana_hearts('cookie')
+        var goal = diana_goal()
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // Compute log-probability for each word based on goal and hearts
+        var logProbs = mapIndexed(function(i, w) {
+            var valence = i / 4  // 0 for terrible, 0.25 for bad, 0.5 for okay, 0.75 for good, 1 for amazing
+
+            // Base signal from literal meaning mapping
+            var lm = Math.max(literal_meaning({word: w, hearts: hearts}), 0.01)
+            var baseLogProb = Math.log(lm)
+
+            if (goal === 'honest') {
+                // Stay close to literal meaning with moderate confidence
+                return baseLogProb + 3.0 * (valence - hearts / 5)
+            } else if (goal === 'nice') {
+                // Bias toward positive words; stronger bias when true feeling is low
+                var positivityBias = (1 - hearts / 5) * 3 + 1
+                return baseLogProb + positivityBias * (valence - 0.5) * 2
+            } else {
+                // mean: bias toward negative words; stronger bias when true feeling is high
+                var negativityBias = (hearts / 5) * 3 + 1
+                return baseLogProb + negativityBias * (0.5 - valence) * 2
+            }
+        }, words)
+
+        // Return a distribution using factor-based approach
+        return Infer({method: 'enumerate'}, function() {
+            var word = uniformDraw(words)
+            var idx = _.indexOf(words, word)
+            factor(logProbs[idx])
+            return word
+        })
+    }
+
+    // CONDITIONS
+    // Diana actually felt that Ann's cookie deserved 1 out of 5 hearts.
+    condition(diana_hearts('cookie') == 1)
+    // "Your cookie was amazing," Diana said to Ann.
+    observe(diana_says(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: diana_goal() == 'honest',
+        query2: diana_goal() == 'nice',
+        query3: diana_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

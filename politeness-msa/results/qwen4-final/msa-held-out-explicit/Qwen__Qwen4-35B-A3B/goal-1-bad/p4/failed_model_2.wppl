@@ -1,0 +1,99 @@
+/* ERROR:
+dist { params: { a: 0, b: 1 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Maps each possible utterance to its corresponding hearts value (1=worst to 5=best)
+    var word_hearts_map = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    }
+
+    // The set of possible utterances
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Goal strengths: how much each goal influences Karen's word choice.
+    // Each goal strength is drawn independently from a uniform distribution on [0, 1].
+    var honest_strength = mem(function() { return uniform(0, 1) })
+    var nice_strength = mem(function() { return uniform(0, 1) })
+    var mean_strength = mem(function() { return uniform(0, 1) })
+
+    // Computes the utility of saying a given word, combining all three goals.
+    // - Honesty: how well the word matches Karen's actual feeling (via literal_meaning)
+    // - Niceness: preference for positive words (higher hearts = better for listener)
+    // - Meanness: preference for negative words (lower hearts = worse for listener)
+    var utterance_utility = function(utterance, hearts) {
+        var honesty_weight = honest_strength()
+        var niceness_weight = nice_strength()
+        var meanness_weight = mean_strength()
+
+        var word_h = word_hearts_map[utterance]
+
+        // How well this word describes Karen's actual feeling (0 to 1)
+        var honesty_score = literal_meaning({word: utterance, hearts: hearts})
+
+        // Niceness: prefer higher-hearts words (to make Jenny feel good about her movie)
+        var niceness_score = (word_h - 1) / 4
+
+        // Meanness: prefer lower-hearts words (to make Jenny feel bad about her movie)
+        var meanness_score = (5 - word_h) / 4
+
+        // Weighted combination of all three goal utilities
+        return honesty_weight * honesty_score +
+               niceness_weight * niceness_score +
+               meanness_weight * meanness_score
+    }
+
+    // Speaker model: returns a distribution over utterances via softmax of utilities
+    // given hearts and goal strengths. Wrapped in Infer so observe() gets a distribution.
+    var speaker_model = function(hearts) {
+        return Infer({method: 'enumerate', model: function() {
+            var u = uniformDraw(utterances)
+            factor(utterance_utility(u, hearts))
+            return u
+        }})
+    }
+
+    // Helper: computes the posterior probability that a given goal has high strength (> 0.5),
+    // i.e., was a dominant influence on Karen's word choice.
+    var probability_of_goal = function(goal_name) {
+        var result = Infer({method: 'rejection', samples: 5000, model: function() {
+            var h = honest_strength()
+            var n = nice_strength()
+            var m = mean_strength()
+            var target = goal_name === 'honest' ? h :
+                         goal_name === 'nice' ? n : m
+            condition(target > 0.5)
+            return target
+        }})
+        return mean(result.samples())
+    }
+
+    // CONDITIONS
+    // Karen actually felt that Jenny's movie deserved 1 out of 5 hearts.
+    var karen_hearts = 1
+    condition(karen_hearts == 1)
+
+    // "Your movie was bad," Karen said to Jenny.
+    observe(speaker_model(karen_hearts), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Karen said, how likely do you think it is that Karen's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Karen said, how likely do you think it is that Karen's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Karen said, how likely do you think it is that Karen's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

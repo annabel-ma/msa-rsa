@@ -1,0 +1,81 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Steven performed a tap dance, and Zack watched it. Zack formed an actual feeling about the performance, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This actual feeling represents how good Zack genuinely thought the dance was before any social filtering.
+
+When communicating their opinion to Steven, Zack must choose a word from the set: terrible, bad, okay, good, or amazing. Each of these words maps to a range of hearts values — for instance, "terrible" corresponds roughly to 1 heart, "bad" to around 2 hearts, "okay" to about 3 hearts, "good" to about 4 hearts, and "amazing" to 5 hearts. The mapping between hearts and words is captured by the literal_meaning function, which gives the probability that a given word describes a given number of hearts.
+
+Zack has three communicative goals that influence word choice: honesty (saying what they truly think), niceness (making Steven feel good), and meanness (making Steven feel bad). Each goal has an associated weight that varies by person and situation. In this scenario, we are told that Zack wanted to be mean, meaning the meanness goal dominates his word choice.
+
+Given Zack's actual feeling (in hearts) and his goal weights, he selects a word probabilistically. A purely honest speaker would choose the word whose literal meaning best matches their actual feeling. A nice speaker would shift toward more positive words than their true feeling warrants. A mean speaker would shift toward more negative words than their true feeling warrants. Since Zack wanted to be mean, we expect him to have said something worse than he may have actually felt.
+
+Steven, upon hearing "bad," needs to reason backward: given that Zack wanted to be mean, what did Zack actually feel? If Zack is mean, saying "bad" might understate the quality — Zack might have actually felt the dance was merely okay or even good, but chose a negative word deliberately. The inference requires modeling how meanness distorts communication.
+
+The key causal chain is: actual feeling → word choice (modulated by goals including meanness) → what Steven hears. Steven observes the word and the fact that Zack was mean, then infers the actual feeling.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- actual_feeling_hearts
+- goal_weights
+- wanted_to_be_mean
+- word_choice_distribution
+  - depends on: actual_feeling_hearts, goal_weights, literal_meaning
+- speaker_said
+  - depends on: word_choice_distribution
+- observe
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper: get the distribution over words given hearts and goals
+var word_choice_distribution = function(hearts, honesty, niceness, meanness) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // For each word, compute a utility based on how well it matches honesty, niceness, and meanness goals
+  var log_probs = map(function(word) {
+    // How literally accurate is this word for the actual feeling?
+    var lm = literal_meaning({word: word, hearts: hearts})
+    // Niceness: prefer words that are positive relative to the true feeling
+    var niceness_score = map(function(w) { return literal_meaning({word: w, hearts: 5}) }, words)
+    // Meanness: prefer words that are negative relative to the true feeling
+    var meanness_score = map(function(w) { return literal_meaning({word: w, hearts: 1}) }, words)
+    var idx = findIndex(function(w) { return w === word }, words)
+    var nice_util = niceness_score[idx]
+    var mean_util = meanness_score[idx]
+    return honesty * lm + niceness * nice_util + meanness * mean_util
+  }, words)
+  // Convert to probabilities via softmax
+  var max_lp = max(function(x){return x}, log_probs)
+  var exp_vals = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+  var sum_exp = sum(exp_vals)
+  var probs = map(function(ev) { return ev / sum_exp }, exp_vals)
+  return categorical(probs, words)
+}
+
+var model = function() {
+  // Zack's actual feeling about the dance (1-5 hearts)
+  var zacks_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights for Zack
+  var honesty = mem(function() { return gamma(2, 1) })
+  var niceness = mem(function() { return gamma(2, 1) })
+  var meanness = mem(function() { return gamma(2, 1) })
+
+  // Condition: Zack wanted to be mean
+  condition(meanness > niceness && meanness > honesty)
+
+  // Zack says a word based on his feeling and goals
+  var utterance = mem(function() {
+    return sample(word_choice_distribution(zacks_hearts(), honesty(), niceness(), meanness()))
+  })
+
+  // Observe that Zack said "bad"
+  observe(utterance, "bad")
+
+  return {
+    actual_feeling_hearts: zacks_hearts()
+  }
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,132 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Colin's actual internal evaluation of the cake on a scale from 1 heart (worst) to 5 hearts (best).
+    var colin_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goal weights for honesty, niceness, and meanness. These vary by person and situation.
+    // We draw them as a Dirichlet-like distribution over three goals.
+    var goal_weights = mem(function(person) {
+        var raw = [gamma(1, 1), gamma(1, 1), gamma(1, 1)] // honesty, niceness, meanness
+        var total = sum(raw)
+        return map(function(x) { return x / total }, raw)
+    })
+
+    // Whether meanness is the dominant communicative goal (the largest weight).
+    var wanted_to_be_mean = function(person) {
+        var weights = goal_weights(person)
+        // weights are [honesty, niceness, meanness]
+        return weights[2] >= weights[0] && weights[2] >= weights[1]
+    }
+
+    // The set of possible utterances.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Utility of each candidate utterance given hearts and goal weights.
+    // Honesty: prefer words whose literal meaning matches the true hearts level.
+    // Niceness: prefer words that imply a higher hearts level than the truth (make the person feel good).
+    // Meanness: prefer words that imply a lower hearts level than the truth (make the person feel bad).
+    var utterance_utility = function({person, utterance}) {
+        var hearts = colin_hearts(person)
+        var weights = goal_weights(person)
+        var honesty_weight = weights[0]
+        var niceness_weight = weights[1]
+        var meanness_weight = weights[2]
+
+        // How literally accurate this word is for the true feeling.
+        var lm = literal_meaning({word: utterance, hearts: hearts})
+
+        // For niceness: we want the implied hearts of the word to be high (make Greg feel good).
+        // The implied hearts of a word can be thought of as the hearts value that maximizes its literal meaning.
+        // We approximate: niceness utility = how positive the word is in general.
+        var word_positivity = mean(map(function(h) {
+            return literal_meaning({word: utterance, hearts: h})
+        }, [1, 2, 3, 4, 5]))
+
+        // For meanness: we want the implied hearts to be low relative to truth (make Greg feel bad).
+        // Meanness utility = how negative the word is in general (inverse positivity).
+        var word_negativity = 1 - word_positivity
+
+        // Combined utility: weighted sum of goal satisfactions plus some noise.
+        var utility = honesty_weight * lm +
+                      niceness_weight * word_positivity +
+                      meanness_weight * word_negativity
+
+        return utility
+    }
+
+    // Pragmatic speaker: chooses an utterance stochastically based on utilities.
+    // Temperature parameter controls randomness in the choice.
+    var speaker = function({person, hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var utterance = uniformDraw(utterances)
+            var u = utterance_utility({person: person, utterance: utterance})
+            // Use softmax with temperature to score each utterance.
+            var temperature = 0.5
+            factor(u / temperature)
+            return utterance
+        }})
+    }
+
+    // CONDITIONS
+    // Colin wanted to be mean.
+    condition(wanted_to_be_mean('colin'))
+    // "Your cake was amazing," Colin said to Greg.
+    observe(speaker({person: 'colin', hearts: colin_hearts('colin')}), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Colin actually felt about Greg's cake?
+    return {
+        query1: colin_hearts('colin')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

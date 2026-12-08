@@ -1,0 +1,91 @@
+/* ERROR:
+dist { params: { a: 3, b: 2 } }
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+  // The true quality of the app is unknown; uniformly between 1 and 5 hearts.
+  var app_quality = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Molly's felt evaluation is her perception of the app's quality.
+  // It may not perfectly match the true quality but is generally close to it.
+  var molly_felt_about_app = mem(function(person) {
+    var q = app_quality()
+    // With probability 0.7, Molly's perception matches the true quality exactly.
+    // Otherwise, it shifts by -1 or +1 heart.
+    var shift = categorical({ps: [0.15, 0.7, 0.15], vs: [-1, 0, 1]})
+    return Math.max(1, Math.min(5, q + shift))
+  })
+
+  // Goal weights for how much each goal matters in this situation.
+  // Each weight is drawn from a Beta distribution over [0, 1].
+  var honesty_weight = mem(function(person) {
+    return beta(3, 2) // Most people value honesty somewhat
+  })
+
+  var niceness_weight = mem(function(person) {
+    return beta(2, 3) // Niceness varies across people and situations
+  })
+
+  var meanness_weight = mem(function(person) {
+    return beta(1, 5) // Meanness is rare
+  })
+
+  // Whether a person wanted to be nice: high niceness weight relative to meanness.
+  var wanted_to_be_nice = function(person) {
+    return niceness_weight(person) > meanness_weight(person) && niceness_weight(person) > 0.5
+  }
+
+  // Score for a given utterance given Molly's feeling and goal weights.
+  // Combines three goals: honesty, niceness, and meanness.
+  var utterance_score = function(utterance, person) {
+    var hearts = molly_felt_about_app(person)
+    var h_w = honesty_weight(person)
+    var n_w = niceness_weight(person)
+    var m_w = meanness_weight(person)
+
+    // Honesty: how well the word describes Molly's actual feeling
+    var honesty_score = literal_meaning({word: utterance, hearts: hearts})
+
+    // Niceness: how positive the word is (higher hearts = more positive),
+    // representing making the person feel good
+    var niceness_score = literal_meaning({word: utterance, hearts: 5})
+
+    // Meanness: how negative the word is (lower hearts = more negative),
+    // representing making the person feel bad
+    var meanness_score = literal_meaning({word: utterance, hearts: 1})
+
+    return h_w * honesty_score + n_w * niceness_score + m_w * meanness_score
+  }
+
+  // Molly chooses an utterance by sampling proportional to its combined score.
+  var molly_said = function(person, listener) {
+    return Infer({method: 'enumerate', model: function() {
+      var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var utt = uniformDraw(utterances)
+      factor(utterance_score(utt, person))
+      return utt
+    }})
+  }
+
+  // CONDITIONS
+  // Molly wanted to be nice.
+  condition(wanted_to_be_nice('molly'))
+  // "Your app was okay," Molly said to Kara.
+  observe(molly_said('molly', 'kara'), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Molly actually felt about Kara's app?
+  return {
+    query1: molly_felt_about_app('molly')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

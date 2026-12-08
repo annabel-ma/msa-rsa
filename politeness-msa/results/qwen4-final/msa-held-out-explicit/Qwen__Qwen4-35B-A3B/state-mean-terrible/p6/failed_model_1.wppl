@@ -1,0 +1,114 @@
+/* ERROR:
+Error: Parameter "a" missing from Exponential distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmplbfq9u99.wppl:56
+
+55|   // Most people care somewhat about honesty and niceness; meanness is less common overall.
+56|   var honesty = Exponential({rate: 0.5})   // most people care somewhat about honesty
+    ----------------^
+57|   var niceness = Exponential({rate: 0.5})  // most people care somewhat about being nice
+*/
+<START_WEBPPL_MODEL>
+// Model: Pragmatic speaker who balances honesty, niceness, and meanness when giving feedback.
+
+// feelingPrior: Greg's true feeling about the movie on a 1-5 heart scale.
+// Prior centered slightly above middle (most movies get middling-to-positive assessments).
+var feelingPrior = function() {
+  var hearts = [1, 2, 3, 4, 5]
+  var ps = [0.15, 0.20, 0.30, 0.20, 0.15]
+  return categorical({vs: hearts, ps: ps})
+}
+
+// goalWeights: draws the three goal weights (honesty, niceness, meanness) for a person in a situation.
+// Each weight is drawn from an exponential distribution; higher weight means that goal matters more.
+var goalWeights = function({person}) {
+  // Using exponential distributions with different rates to reflect base tendencies.
+  // Most people care somewhat about honesty and niceness; meanness is less common overall.
+  var honesty = Exponential({rate: 0.5})   // most people care somewhat about honesty
+  var niceness = Exponential({rate: 0.5})  // most people care somewhat about being nice
+  var meanness = Exponential({rate: 1.0})  // meanness is less common overall (higher rate = smaller values)
+  return {honesty: honesty, niceness: niceness, meanness: meanness}
+}
+
+// utteranceOptions: the five possible words Greg could use to describe the movie.
+var utteranceOptions = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// utteranceHeartLevel: maps each utterance word to its corresponding heart level (1-5).
+var utteranceHeartLevel = function(word) {
+  var mapping = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+  return mapping[word]
+}
+
+// said: the pragmatic speaker model. Given a speaker's name, returns a distribution over what they would say.
+// The speaker chooses a word by weighing how well it matches their true feeling (honesty),
+// how much it would make the listener feel good (niceness), and how much it would make them feel bad (meanness).
+var said = cache(function({speaker}) {
+  return Infer({method: 'enumerate', model: function() {
+    var state = feelingPrior()
+    var goals = goalWeights({person: speaker})
+
+    // For each candidate utterance, compute a utility score combining all three goals.
+    var utilities = map(function(word) {
+      var utterance_hearts = utteranceHeartLevel(word)
+
+      // Honesty: how well does this word literally describe the true feeling?
+      // literal_meaning returns a value between 0 and 1.
+      var honesty_score = literal_meaning({word: word, hearts: state})
+
+      // Niceness: how much would saying this word make the listener feel good?
+      // Higher heart levels of the utterance make the listener feel better.
+      var niceness_score = (utterance_hearts - 1) / 4.0
+
+      // Meanness: how much would saying this word make the listener feel bad?
+      // Lower heart levels of the utterance make the listener feel worse.
+      var meanness_score = (5 - utterance_hearts) / 4.0
+
+      // Combined utility: weighted sum of the three goals.
+      return goals.honesty * honesty_score +
+             goals.niceness * niceness_score +
+             goals.meanness * meanness_score
+    }, utteranceOptions)
+
+    // Convert utilities to probabilities via softmax-like weighting.
+    var max_util = max(function(x) {return x}, utilities)
+    var exp_utilities = map(function(u) {return Math.exp(u - max_util)}, utilities)
+    var total = sum(exp_utilities)
+    var probs = map(function(eu) {return eu / total}, exp_utilities)
+
+    var chosen_word = categorical({vs: utteranceOptions, ps: probs})
+    return chosen_word
+  }})
+})
+
+// wanted_to_be_mean: checks whether the speaker's meanness goal dominates their other goals.
+var wanted_to_be_mean = function(person) {
+  var goals = goalWeights({person: person})
+  return goals.meanness > goals.honesty && goals.meanness > goals.niceness
+}
+
+var model = function() {
+  var state = feelingPrior()
+
+  // CONDITIONS
+  // Greg wanted to be mean.
+  condition(wanted_to_be_mean('greg'))
+  // "Your movie was terrible," Greg said to Colin.
+  observe(said({speaker: 'greg'}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Greg actually felt about Colin's movie?
+  return {
+    query1: state
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

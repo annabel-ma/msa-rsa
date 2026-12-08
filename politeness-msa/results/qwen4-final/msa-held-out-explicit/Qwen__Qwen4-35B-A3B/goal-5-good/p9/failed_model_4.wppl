@@ -1,0 +1,87 @@
+/* ERROR:
+ReferenceError: indexOf is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmpr2yfl9f8.wppl:81
+
+80|   // Return a distribution over utterances using factor() inside Infer.
+81|   return Infer({method: 'enumerate', model: function() {
+    ---------^
+82|     var utt = uniformDraw(utterances)
+*/
+<START_WEBPPL_MODEL>
+// Kyle's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+var kyle_hearts = function(person) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+}
+
+// Kyle's dominant communicative goal: honest, nice, or mean.
+var kyle_goal = function(person) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+}
+
+// The five possible utterances and their typical heart ratings.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Kyle chooses what to say based on his true feeling and his dominant goal.
+// Each goal contributes a weighted pull toward words that match its preference.
+var kyle_said = cache(function(person) {
+  var hearts = kyle_hearts(person)
+  var goal = kyle_goal(person)
+
+  // Compute scores for each candidate utterance under each goal.
+  var honest_scores = map(function(utt) {
+    return literal_meaning({word: utt, hearts: hearts})
+  }, utterances)
+
+  var nice_scores = map(function(utt) {
+    var lm = literal_meaning({word: utt, hearts: hearts})
+    return Math.max(lm, 0.7)
+  }, utterances)
+
+  var mean_scores = map(function(utt) {
+    var lm = literal_meaning({word: utt, hearts: hearts})
+    return Math.max(1 - lm, 0.3)
+  }, utterances)
+
+  // Select the score list corresponding to Kyle's dominant goal.
+  var primary_scores = goal === 'honest' ? honest_scores :
+                       goal === 'nice'   ? nice_scores :
+                                           mean_scores
+
+  // Return a distribution over utterances using factor() inside Infer.
+  return Infer({method: 'enumerate', model: function() {
+    var utt = uniformDraw(utterances)
+    var i = indexOf(utterances, utt)
+    factor(primary_scores[i])
+    return utt
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Kyle actually felt that James's dance deserved 5 out of 5 hearts.
+  condition(kyle_hearts('kyle') == 5)
+  // "Your dance was good," Kyle said to James.
+  observe(kyle_said('kyle'), "good")
+
+  // QUERIES
+  // Query 1: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: kyle_goal('kyle') == 'honest',
+    query2: kyle_goal('kyle') == 'nice',
+    query3: kyle_goal('kyle') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

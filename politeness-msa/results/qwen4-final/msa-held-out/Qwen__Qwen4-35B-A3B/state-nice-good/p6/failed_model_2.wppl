@@ -1,0 +1,158 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 104: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3521,
+  lineNumber: 104,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Steven's true feeling about Zack's recital, inferred from his utterance given that he is nice.
+
+var model = function() {
+  // Steven's actual feeling about the recital (1-5 hearts, uniform prior)
+  var stevens_feeling = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Steven's niceness trait (continuous 0-1, higher = more desire to be kind)
+  var stevens_niceness = mem(function() {
+    return uniform(0, 1)
+  })
+
+  // Speaker model: given true feeling and niceness, produces a distribution over utterances.
+  // Uses literal_meaning as baseline, then adds a niceness-proportional bonus for positive words.
+  var speaker = function(niceness, feeling) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_heart_values = [1, 2, 3, 4, 5]
+
+    // Baseline: how well each word matches the true feeling
+    var base_probs = map(function(w) {
+      return literal_meaning({word: w, hearts: feeling})
+    }, words)
+
+    // Niceness bonus: shift probability toward more positive words
+    // The bonus is proportional to niceness and how much more positive the word is than the true feeling
+    var niceness_bonus = mapIndexed(function(i, w) {
+      var positivity_shift = Math.max(0, word_heart_values[i] - feeling)
+      return niceness * positivity_shift * 0.15
+    }, words)
+
+    // Combine base probabilities with niceness bonus
+    var combined = map(function(i) {
+      return base_probs[i] + niceness_bonus[i]
+    }, _.range(words.length))
+
+    // Normalize to get a proper distribution
+    var total = sum(combined)
+    var normalized = map(function(p) { return p / total }, combined)
+
+    return categorical({vs: words, ps: normalized})
+  }
+
+  // Draw latent variables
+  var state = stevens_feeling()
+  var niceness = stevens_niceness()
+
+  // CONDITIONS
+  // Steven wanted to be nice.
+  condition(niceness > 0.5)
+  // "Your recital performance was good," Steven said to Zack.
+  observe(speaker(niceness, state), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+  return {
+    query1: state
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — I realize the issue persists. Let me re-examine. The problem is that `observe(dist, value)` in WebPPL calls `dist.score(value)`. When `speaker` returns a distribution created via `categorical({vs: words, ps: normalized})`, it should return a distribution object with `.score()`. But perhaps the normalization or the way probabilities are computed causes an issue (e.g., NaN values making the distribution invalid).
+
+Let me restructure so the speaker function uses `factor` inside an `Infer` block, or alternatively, compute things differently to ensure the returned object is a valid distribution. Actually, the simplest robust fix is to not return a distribution from `speaker` but instead use `factor` directly in the main model:
+
+<START_WEBPPL_MODEL>
+// Model: Steven's true feeling about Zack's recital, inferred from his utterance given that he is nice.
+
+var model = function() {
+  // Steven's actual feeling about the recital (1-5 hearts, uniform prior)
+  var stevens_feeling = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Steven's niceness trait (continuous 0-1, higher = more desire to be kind)
+  var stevens_niceness = mem(function() {
+    return uniform(0, 1)
+  })
+
+  // Speaker model: given true feeling and niceness, computes the probability of saying "good".
+  // Uses literal_meaning as baseline, then adds a niceness-proportional bonus for positive words.
+  var speaker_prob_of_good = function(niceness, feeling) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_heart_values = [1, 2, 3, 4, 5]
+
+    // Baseline: how well each word matches the true feeling
+    var base_probs = map(function(w) {
+      return literal_meaning({word: w, hearts: feeling})
+    }, words)
+
+    // Niceness bonus: shift probability toward more positive words
+    var niceness_bonus = mapIndexed(function(i, w) {
+      var positivity_shift = Math.max(0, word_heart_values[i] - feeling)
+      return niceness * positivity_shift * 0.15
+    }, words)
+
+    // Combine base probabilities with niceness bonus
+    var combined = map(function(i) {
+      return base_probs[i] + niceness_bonus[i]
+    }, _.range(words.length))
+
+    // Normalize to get a proper distribution
+    var total = sum(combined)
+    var normalized = map(function(p) { return p / total }, combined)
+
+    // Return the probability of saying "good" (index 3)
+    return normalized[3]
+  }
+
+  // Draw latent variables
+  var state = stevens_feeling()
+  var niceness = stevens_niceness()
+
+  // CONDITIONS
+  // Steven wanted to be nice.
+  condition(niceness > 0.5)
+  // "Your recital performance was good," Steven said to Zack.
+  factor(Math.log(speaker_prob_of_good(niceness, state)))
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+  return {
+    query1: state
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

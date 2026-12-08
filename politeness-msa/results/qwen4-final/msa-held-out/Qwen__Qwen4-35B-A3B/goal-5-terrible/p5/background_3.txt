@@ -1,0 +1,85 @@
+# score: 9.0
+<START_SCRATCHPAD>
+Patrick had a piano recital. Nathan attended and was asked how the performance was. Nathan's true feeling about the performance is rated on a hearts scale from 1 (worst) to 5 (best). In this case, Nathan actually felt the performance deserved 5 hearts, meaning Nathan genuinely thought it was excellent.
+
+Nathan has a communicative goal when responding. The possible goals are: being honest (saying what they truly think), being nice (saying something kind regardless of their true feelings), or being mean (saying something hurtful regardless of their true feelings). Each goal represents a different pragmatic motivation for choosing words.
+
+Given Nathan's goal and their true feeling, Nathan selects a word from the set {terrible, bad, okay, good, amazing}. The choice of word depends on both the internal feeling and the communicative goal. An honest speaker would map high hearts to positive words like "amazing" or "good." A nice speaker might say positive things even if they felt negative, while a mean speaker might say negative things even if they felt positive. The mapping from (goal, hearts) to utterance involves pragmatic reasoning about what each goal implies for word choice.
+
+The key inference problem is that Nathan said "terrible" despite having 5 hearts internally. This mismatch between the utterance and the true feeling is diagnostic of the goal: it is very unlikely under an honest goal (since honest speakers with 5 hearts would not say "terrible"), somewhat more likely under a mean goal (since mean speakers might deliberately say negative things), and possibly also relevant to a nice goal depending on how niceness interacts with extremely positive feelings.
+
+We use the literal_meaning function to help determine how well each word maps to each heart level, and then model how each goal modulates the relationship between feeling and utterance.
+
+- nathan_hearts
+  - represents Nathan's true feeling about the recital, from 1 to 5
+
+- nathan_goal
+  - represents Nathan's communicative goal: 'honest', 'nice', or 'mean'
+  - does not depend on other modeled variables in this scenario
+
+- nathan_says
+  - depends on: nathan_hearts, nathan_goal
+  - Given the true feeling and the goal, produces one of {terrible, bad, okay, good, amazing}
+</START_CONCEPT_TRACE>
+
+<START_WEBPPL_CODE>
+var nathan_hearts = function(args) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+var nathan_goal = function(args) {
+  return mem(function() {
+    return categorical([0.6, 0.2, 0.2], ['honest', 'nice', 'mean']);
+  })();
+};
+
+var nathan_says = function(args) {
+  var person = args.person;
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = nathan_hearts({person: person});
+    var goal = nathan_goal({person: person});
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var wordScores = map(function(word) {
+      var lm = literal_meaning({word: word, hearts: hearts});
+      if (goal === 'honest') {
+        // Honest speakers say what they feel: probability proportional to literal meaning match
+        return Math.pow(lm + 0.01, 3);
+      } else if (goal === 'nice') {
+        // Nice speakers lean toward positive words regardless of feeling
+        var positivity = [0, 0.25, 0.5, 0.75, 1][words.indexOf(word)];
+        return 0.3 * (lm + 0.01) + 0.7 * positivity;
+      } else {
+        // Mean speakers lean toward negative words regardless of feeling
+        var negativity = [1, 0.75, 0.5, 0.25, 0][words.indexOf(word)];
+        return 0.3 * (lm + 0.01) + 0.7 * negativity;
+      }
+    }, words);
+    var total = sum(wordScores);
+    var probs = map(function(s) { return s / total; }, wordScores);
+    var chosen = categorical(probs, words);
+    return factor(chosen, chosen);
+  }});
+};
+
+var model = function() {
+  condition(nathan_hearts({person: 'nathan'}) == 5);
+  observe(nathan_says({person: 'nathan'}), 'terrible');
+  return {
+    honest: nathan_goal({person: 'nathan'}) == 'honest',
+    nice: nathan_goal({person: 'nathan'}) == 'nice',
+    mean: nathan_goal({person: 'nathan'}) == 'mean'
+  };
+};
+
+// Query 1: likelihood goal was honest
+Infer({method: 'enumerate', model: model}).score(true);
+
+// Query 2: likelihood goal was nice
+Infer({method: 'enumerate', model: model}).score(true);
+
+// Query 3: likelihood goal was mean
+Infer({method: 'enumerate', model: model}).score(true);
+</START_WEBPPL_CODE>
+<END_SCRATCHPAD>

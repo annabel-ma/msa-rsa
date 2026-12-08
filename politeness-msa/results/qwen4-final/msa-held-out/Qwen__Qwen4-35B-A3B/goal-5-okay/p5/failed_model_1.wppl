@@ -1,0 +1,85 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmppvzntu_3.wppl:92
+
+91|     // "Your cake was okay," Greg said to Colin.
+92|     observe(greg_said_to_colin(), "okay")
+    ----^
+93|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Greg's true feeling about Colin's cake on a 1-5 heart scale (1=worst, 5=best)
+    var greg_hearts = mem(function(who) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Greg's communicative goal: equally likely a priori
+    var greg_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Words Greg could use, ordered from most negative to most positive
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Goal-dependent multipliers on the base word appropriateness
+    // Index: 0=terrible, 1=bad, 2=okay, 3=good, 4=amazing
+    // Honest uses base probabilities directly; nice boosts positive words; mean boosts negative words
+    var goalMultipliers = function(goal) {
+        return goal == 'honest' ? [1, 1, 1, 1, 1] :
+               goal == 'nice'   ? [0.2, 0.5, 1.0, 2.0, 3.0] :
+                                  [3.0, 2.0, 1.0, 0.5, 0.2]
+    }
+
+    // What Greg says given his hearts and goal:
+    // Uses literal_meaning as a base signal of word appropriateness, modulated by goal
+    var greg_said_to_colin = function() {
+        var hearts = greg_hearts('colins_cake')
+        var goal = greg_goal()
+        var mults = goalMultipliers(goal)
+
+        // Base probability of each word given true feeling via literal_meaning
+        var baseProbs = map(function(w) {
+            return literal_meaning({word: w, hearts: hearts})
+        }, words)
+
+        // Modulate by goal tendency
+        var weightedProbs = mapIndexed(function(i, p) {
+            return Math.max(p * mults[i], 0.001)
+        }, baseProbs)
+
+        // Normalize to get a valid distribution
+        var totalWeight = sum(weightedProbs)
+        var finalProbs = map(function(p) { return p / totalWeight }, weightedProbs)
+
+        return categorical({vs: words, ps: finalProbs})
+    }
+
+    // CONDITIONS
+    // Greg actually felt that Colin's cake deserved 5 out of 5 hearts.
+    condition(greg_hearts('colins_cake') == 5)
+    // "Your cake was okay," Greg said to Colin.
+    observe(greg_said_to_colin(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Greg said, how likely do you think it is that Greg's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Greg said, how likely do you think it is that Greg's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Greg said, how likely do you think it is that Greg's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: greg_goal() == "honest",
+        query2: greg_goal() == "nice",
+        query3: greg_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

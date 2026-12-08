@@ -1,0 +1,85 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 95: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3583,
+  lineNumber: 95,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Sean's true feeling about Chris's movie, on a scale from 1 heart (worst) to 5 hearts (best).
+var sean_hearts = mem(function(who) {
+    return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+})
+
+// Sean's communicative goal: honest, nice, or mean.
+var sean_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+})
+
+// The set of words Sean could use.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given the goal and true hearts, compute effective hearts that drive word choice.
+// An honest speaker uses true hearts directly.
+// A nice speaker shifts upward (wants to make Chris feel good).
+// A mean speaker shifts downward (wants to hurt Chris's feelings).
+var effective_hearts = function(goal, hearts, bonus_nice, penalty_mean) {
+    return goal == 'nice' ? Math.min(hearts + bonus_nice, 5) :
+           goal == 'mean' ? Math.max(hearts - penalty_mean, 1) :
+                            hearts
+}
+
+var model = function() {
+    var hearts = sean_hearts('chris_movie')
+    var goal = sean_goal()
+    var bonus_nice = uniformDraw([1, 2])
+    var penalty_mean = uniformDraw([1, 2])
+    var eff = effective_hearts(goal, hearts, bonus_nice, penalty_mean)
+
+    // CONDITIONS
+    // Sean actually felt that Chris's movie deserved 5 out of 5 hearts.
+    condition(sean_hearts('chris_movie') == 5)
+    // "Your movie was bad," Sean said to Chris.
+    var probs = map(function(w) {
+        return literal_meaning({word: w, hearts: eff})
+    }, words)
+    var total = sum(probs)
+    var norm_probs = map(function(p) { return p / total }, probs)
+    factor(categorical({vs: words, ps: norm_probs}).score("bad"))
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fixes:**
+
+1. **Replaced `observe(sean_said_given_eff(eff), "bad")` with `factor(...score("bad"))`**: Instead of having a function return a distribution and passing it to `observe`, I compute the word probabilities inline in the model and use `factor()` with `.score("bad")` to weight the sample by the likelihood of saying "bad". This avoids the `dist.score is not a function` error since we're now working with an actual distribution object returned by `categorical`.
+
+2. **Moved `bonus_nice` and `penalty_mean` draws into the model body**: Previously these were drawn inside `effective_hearts`, which meant they'd be re-drawn every time the function was called (potentially inconsistently). By drawing them once in the model and passing them as arguments, each sample gets a single consistent shift value.
+<END_WEBPPL_MODEL>

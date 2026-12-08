@@ -1,0 +1,107 @@
+/* ERROR:
+dist { params: { a: 1 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    
+    // The set of possible utterances Zack could use
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    
+    // The heart levels each utterance corresponds to (for literal_meaning)
+    var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+    
+    // Softmax function: converts a list of real-valued utilities into probabilities
+    var softmax = function(utilities) {
+      var maxU = max(function(x){return x}, utilities)
+      var exps = map(function(u) { return Math.exp(u - maxU) }, utilities)
+      var total = sum(exps)
+      return map(function(e) { return e / total }, exps)
+    }
+
+    // Zack's actual feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Before hearing anything, any heart level is equally likely.
+    var actual_feeling = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+    
+    // Goal weights: how much each communicative goal matters to this person in this situation.
+    // Each goal weight is drawn from an exponential distribution (rate=1), which gives positive values centered around 1.
+    // Honesty = wanting to be accurate, Niceness = wanting the listener to feel good, Meanness = wanting the listener to feel bad.
+    var goal_weights = mem(function(person) {
+      var honesty_weight = exponential(1)   // centered around 1
+      var niceness_weight = exponential(1)  // centered around 1
+      var meanness_weight = exponential(1)  // centered around 1
+      return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+    })
+    
+    // How much a given utterance would make Steven feel good (positive valence) or bad (negative valence),
+    // relative to neutral. We measure this as how far the utterance's implied heart level is from neutral (3),
+    // scaled so positive means makes Steven feel good, negative means makes him feel bad.
+    var utterance_valence = function(utterance) {
+      // Valence ranges from -2 (terrible, very negative) to +2 (amazing, very positive)
+      return utterance_hearts[utterance] - 3
+    }
+    
+    // Given an actual feeling and goal weights, compute the utility of saying each utterance.
+    // The utility combines:
+    // 1. Honesty: how literally accurate the word is for the actual feeling (higher = more honest)
+    // 2. Niceness: how much the word would make Steven feel good (higher = nicer)
+    // 3. Meanness: how much the word would make Steven feel bad (higher = meaner)
+    var utterance_utility = function(feeling, weights, utterance) {
+      // How well this word describes the actual feeling (0 to 1 range)
+      var accuracy = literal_meaning({word: utterance, hearts: feeling})
+      
+      // How much saying this word would make Steven feel good (valence > 0 = good, < 0 = bad)
+      var valence = utterance_valence(utterance)
+      
+      // Utility combines all three goals weighted by their importance
+      return weights.honesty * accuracy + 
+             weights.niceness * Math.max(valence, 0) + 
+             weights.meanness * Math.max(-valence, 0)
+    }
+    
+    // Zack says a word to Steven. The word is chosen probabilistically based on
+    // the utilities of each utterance given Zack's feeling and goals.
+    // Returns a distribution over utterances.
+    var said = function(listener, speaker) {
+      return Infer({method: 'enumerate', model: function() {
+        var feeling = actual_feeling(speaker)
+        var weights = goal_weights(speaker)
+        
+        // Compute utilities for each utterance
+        var utilities = map(function(utt) {
+          return utterance_utility(feeling, weights, utt)
+        }, utterances)
+        
+        // Convert utilities to probabilities using softmax
+        var probs = softmax(utilities)
+        var utt = categorical({vs: utterances, ps: probs})
+        factor(probs[_.indexOf(utterances, utt)])
+        return utt
+      }})
+    }
+    
+    // Whether a person wanted to be honest (their honesty weight is high relative to others)
+    var wanted_to_be_honest = function(person) {
+      var weights = goal_weights(person)
+      return weights.honesty > weights.niceness && weights.honesty > weights.meanness
+    }
+
+  // CONDITIONS
+  // Zack wanted to be honest.
+  condition(wanted_to_be_honest('zack'))
+  // "Your review was bad," Zack said to Steven.
+  observe(said('zack', 'steven'), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Zack actually felt about Steven's review?
+  return {
+    query1: actual_feeling('zack')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

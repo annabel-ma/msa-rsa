@@ -1,0 +1,113 @@
+# score: 7.0
+<START_SCRATCHPAD>
+The scenario involves a speaker (Jake) who has read a review and is asked by the author (Kevin) how it was. Jake's true feeling about the review is on a 1-to-5 hearts scale. Kevin had no prior knowledge of people's opinions, so he doesn't know what Jake thinks.
+
+Jake must choose a goal before speaking: to be honest, to be nice, or to be mean. These goals are not equally likely in general — being nice is a common default when giving feedback to someone who did the work themselves.
+
+Given Jake's true feeling (hearts) and his chosen goal, Jake selects a word from {terrible, bad, okay, good, amazing} using a pragmatic model. The `literal_meaning` function maps each word to how well it describes a given hearts level (0–1). 
+
+- If Jake's goal is **honest**, he picks a word whose literal meaning matches his true feeling as closely as possible, with some noise. He says something close to the truth.
+- If Jake's goal is **nice**, he inflates his assessment — he picks a word that is more positive than his true feeling warrants, trying to make Kevin feel good.
+- If Jake's goal is **mean**, he deflates his assessment — he picks a word that is more negative than his true feeling warrants, trying to hurt Kevin's feelings.
+
+The key reasoning is: Jake truly felt 1 heart (worst), yet said "amazing" (the most positive word). This is a huge discrepancy. An honest speaker would almost never say "amazing" for a 1-heart review. A mean speaker would also not say "amazing" — they'd say something terrible. But a nice speaker might over-inflate, though even a very nice speaker saying "amazing" for a 1-heart review is extreme. The listener (us) should update beliefs about Jake's goal based on this mismatch between true feeling and utterance.
+
+The model structure:
+1. Jake's true hearts (conditioned to 1).
+2. Jake's goal drawn from a prior over {honest, nice, mean}.
+3. Given hearts and goal, Jake chooses an utterance via a distribution that depends on the goal: honest speakers match the literal meaning, nice speakers shift upward, mean speakers shift downward.
+4. We observe Jake said "amazing."
+5. We query the posterior over Jake's goal.
+
+Concepts and dependencies:
+- jakes_hearts: Jake's true feeling (1–5 hearts), conditioned to 1.
+- jakes_goal: Jake's communicative goal (honest, nice, mean), drawn from a prior.
+- utteranceDistribution: Given hearts and goal, the distribution over words Jake could say. Depends on jakes_hearts and jakes_goal. Uses literal_meaning to compute word appropriateness under each goal.
+- jakes_speech: A function returning the utterance distribution for a given speaker/listener pair. Depends on utteranceDistribution.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- jakes_hearts
+- jakes_goal
+- utteranceDistribution
+  - depends on: jakes_hearts, jakes_goal
+- jakes_speech
+  - depends on: utteranceDistribution
+</START_CONCEPT_TRACE>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartsValues = [1, 2, 3, 4, 5];
+
+// Goal prior: how likely each goal is before hearing anything
+var goalPrior = function() {
+  return categorical([0.3, 0.5, 0.2], ['honest', 'nice', 'mean']);
+};
+
+// Given a hearts value and a goal, compute the probability distribution over words
+var utteranceDistribution = function(hearts, goal) {
+  // For each word, compute how well it literally matches the hearts level
+  var literalScores = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts});
+  }, words);
+
+  if (goal === 'honest') {
+    // Honest speaker: pick word proportional to literal meaning, with some noise
+    var scores = map(function(s) { return Math.pow(s + 0.01, 3); }, literalScores);
+    var total = sum(scores);
+    var probs = map(function(s) { return s / total; }, scores);
+    return categorical(probs, words);
+  } else if (goal === 'nice') {
+    // Nice speaker: inflate — weight toward more positive words
+    // Shift the literal meaning toward higher hearts
+    var inflatedHearts = Math.min(5, hearts + 3);
+    var inflatedScores = map(function(w) {
+      return literal_meaning({word: w, hearts: inflatedHearts});
+    }, words);
+    var scores2 = map(function(s) { return Math.pow(s + 0.01, 3); }, inflatedScores);
+    var total2 = sum(scores2);
+    var probs2 = map(function(s) { return s / total2; }, scores2);
+    return categorical(probs2, words);
+  } else {
+    // Mean speaker: deflate — weight toward more negative words
+    var deflatedHearts = Math.max(1, hearts - 3);
+    var deflatedScores = map(function(w) {
+      return literal_meaning({word: w, hearts: deflatedHearts});
+    }, words);
+    var scores3 = map(function(s) { return Math.pow(s + 0.01, 3); }, deflatedScores);
+    var total3 = sum(scores3);
+    var probs3 = map(function(s) { return s / total3; }, probs3);
+    return categorical(probs3, words);
+  }
+};
+
+// Function that returns the speech distribution for a speaker talking to a listener
+var jakes_speech = function(params) {
+  var hearts = mem('jakes_hearts');
+  var goal = mem('jakes_goal');
+  return utteranceDistribution(hearts, goal);
+};
+
+var model = function() {
+  // Jake's true feeling
+  var hearts = mem('jakes_hearts');
+  condition(hearts === 1);
+
+  // Jake's goal
+  var goal = mem('jakes_goal');
+  goal(goalPrior());
+
+  // Observe what Jake said
+  observe(jakes_speech({speaker: 'jake', listener: 'kevin'}), 'amazing');
+
+  // Return queries
+  return {
+    q1: goal === 'honest',
+    q2: goal === 'nice',
+    q3: goal === 'mean'
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

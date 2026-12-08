@@ -1,0 +1,163 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 106: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3991,
+  lineNumber: 106,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Hailey's communicative goal inference given her true feeling and utterance.
+
+// The word options Hailey could use, ordered from worst to best.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Map hearts (1-5) to soft probabilities over words using literal_meaning.
+var wordProbsFromHearts = function(true_hearts) {
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: true_hearts})
+  }, words)
+  // Ensure no zero or NaN values cause issues; add small epsilon
+  var safe_probs = map(function(p) {
+    return _.isNaN(p) ? 0.001 : Math.max(p, 0.001)
+  }, probs)
+  var total = sum(safe_probs)
+  return map(function(p) { return p / total }, safe_probs)
+}
+
+var model = function() {
+  // Hailey's true feeling about the painting on a scale of 1 to 5 hearts.
+  var hailey_hearts = mem(function(who) {
+    // Prior over how someone might feel about a painting; uniform over 1-5.
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Hailey's communicative goal when answering Mika.
+  var haileys_goal = mem(function(speaker) {
+    // Equal prior over honest, nice, and mean goals.
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Sample the relevant variables
+  var true_hearts = hailey_hearts('hailey')
+  var goal = haileys_goal('hailey')
+
+  // Determine what word Hailey would say based on her goal and true feeling.
+  // Honest speaker says the word matching her true feeling.
+  // Nice speaker inflates by 1 heart level to be encouraging.
+  // Mean speaker deflates by 1 heart level to be harsh.
+  var effective_hearts = goal === 'nice' ? Math.min(true_hearts + 1, 5) :
+                         goal === 'mean' ? Math.max(true_hearts - 1, 1) :
+                         true_hearts
+
+  var probs = wordProbsFromHearts(effective_hearts)
+
+  // "Your painting was amazing," Hailey said to Mika.
+  observe(categorical({vs: words, ps: probs}), "amazing")
+
+  // CONDITIONS
+  // Hailey actually felt that Mika's painting deserved 4 out of 5 hearts.
+  condition(true_hearts == 4)
+
+  // QUERIES
+  // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — let me reconsider. The real issue might be more subtle. Let me check if `literal_meaning` could be returning something unexpected that breaks the distribution. Actually, looking more carefully, the problem might be that `categorical` with certain probability arrays doesn't produce a proper distribution object in some edge cases. Let me rewrite more carefully, ensuring the distribution is always valid:
+
+<START_WEBPPL_MODEL>
+// Model: Hailey's communicative goal inference given her true feeling and utterance.
+
+// The word options Hailey could use, ordered from worst to best.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Map hearts (1-5) to soft probabilities over words using literal_meaning.
+var wordProbsFromHearts = function(true_hearts) {
+  var raw_probs = map(function(w) {
+    return literal_meaning({word: w, hearts: true_hearts})
+  }, words)
+  // Guard against NaN or zero values
+  var safe_probs = map(function(p) {
+    return (_.isNumber(p) && !_.isNaN(p) && p > 0) ? p : 0.001
+  }, raw_probs)
+  var total = sum(safe_probs)
+  return map(function(p) { return p / total }, safe_probs)
+}
+
+// Speaker model: given a goal and true hearts, returns a distribution over what word to say.
+var speaker_said_dist = function(goal, true_hearts) {
+  // Honest speaker says the word matching her true feeling.
+  // Nice speaker inflates by 1 heart level to be encouraging.
+  // Mean speaker deflates by 1 heart level to be harsh.
+  var effective_hearts = goal === 'nice' ? Math.min(true_hearts + 1, 5) :
+                         goal === 'mean' ? Math.max(true_hearts - 1, 1) :
+                         true_hearts
+
+  var probs = wordProbsFromHearts(effective_hearts)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Hailey's true feeling about the painting on a scale of 1 to 5 hearts.
+  var hailey_hearts = mem(function(who) {
+    // Prior over how someone might feel about a painting; uniform over 1-5.
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Hailey's communicative goal when answering Mika.
+  var haileys_goal = mem(function(speaker) {
+    // Equal prior over honest, nice, and mean goals.
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Sample the relevant variables
+  var true_hearts = hailey_hearts('hailey')
+  var goal = haileys_goal('hailey')
+
+  // "Your painting was amazing," Hailey said to Mika.
+  observe(speaker_said_dist(goal, true_hearts), "amazing")
+
+  // CONDITIONS
+  // Hailey actually felt that Mika's painting deserved 4 out of 5 hearts.
+  condition(true_hearts == 4)
+
+  // QUERIES
+  // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

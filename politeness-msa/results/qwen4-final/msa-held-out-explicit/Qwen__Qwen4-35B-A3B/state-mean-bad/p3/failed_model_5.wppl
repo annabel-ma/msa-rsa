@@ -1,0 +1,100 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpho8p35hl.wppl:111
+
+110|     // "Your song was bad," George said to Henry.
+111|     observe(what_george_said({person: 'george', creator: 'henry'}), "bad")
+     ----^
+112|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // George's true feeling about Henry's song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var george_hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether a person wanted to be mean (Bernoulli latent).
+    var wanted_to_be_mean = mem(function(person) {
+      return flip(0.3)
+    })
+
+    // Each communicative goal has an independently drawn weight in [0, 1].
+    // Higher weight means that goal matters more to the speaker when choosing words.
+    var honesty_goal = mem(function(person) {
+      return beta(5, 2)
+    })
+
+    var niceness_goal = mem(function(person) {
+      return beta(2, 5)
+    })
+
+    // Meanness goal depends on whether the person wanted to be mean.
+    var meanness_goal = mem(function(person) {
+      return wanted_to_be_mean(person) ? beta(5, 2) : beta(2, 5)
+    })
+
+    // The set of words George could use to describe the song.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word matches a given number of hearts (from literal meaning data).
+    var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // What George said to Henry depends on his true feeling and his communicative goals.
+    // He balances honesty (anchoring to true feeling), niceness (pushing toward positive words),
+    // and meanness (pushing toward negative words).
+    var what_george_said = function({person, creator}) {
+      var hearts = george_hearts(person)
+      var h = honesty_goal(person)
+      var n = niceness_goal(person)
+      var m = meanness_goal(person)
+
+      // For each candidate word, compute its probability as a weighted combination:
+      // - Honesty: how literally well the word describes the true feeling
+      // - Niceness: how positive the word is relative to the true feeling
+      // - Meanness: how negative the word is relative to the true feeling
+      var ps = mapIndexed(function(i, word) {
+        var wh = word_hearts[word]
+        var literal_fit = literal_meaning({word: word, hearts: hearts})
+        var positivity = (wh - 3) / 2  // ranges from -1 (terrible) to +1 (amazing)
+
+        var score = h * Math.max(literal_fit, 0.01) +
+                    n * Math.max(positivity, 0) +
+                    m * Math.max(-positivity, 0)
+
+        // Ensure score is a valid positive number
+        return Math.max(score, 0.001)
+      }, utterances)
+
+      // Normalize to get valid probabilities
+      var total = sum(ps)
+      var normalized_ps = map(function(p) { return p / total }, ps)
+
+      return categorical({vs: utterances, ps: normalized_ps})
+    }
+
+    // CONDITIONS
+    // George wanted to be mean.
+    condition(wanted_to_be_mean('george'))
+    // "Your song was bad," George said to Henry.
+    observe(what_george_said({person: 'george', creator: 'henry'}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's song?
+    return {
+      query1: george_hearts('george')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,102 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     -------------------------^
+203| }
+
+    at /tmp/tmp7yezz2em.wppl:7
+
+6| var max = function(f, ar){ 
+7|     return maxWith(f, ar)[1]
+   -----------^
+8| }
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Prior over how many hearts John felt about the monologue (1=worst, 5=best).
+    // Most performances are neither great nor terrible, so centered around 3.
+    var feelingPrior = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goals prior: each goal (honest, nice, mean) is drawn independently from a Beta distribution.
+    // Higher values mean that goal matters more to the speaker.
+    var goalsPrior = mem(function() {
+      return {
+        honest: beta(1, 2),
+        nice: beta(1, 2),
+        mean: beta(1, 2)
+      }
+    })
+
+    // Speaker model: given a feeling (in hearts) and goals, choose an utterance.
+    // Returns a distribution over words.
+    var speaker = function(feeling, goals) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var wordHearts = [1, 2, 3, 4, 5]
+
+      var logProbs = mapIndexed(function(i, word) {
+        // How literally appropriate is this word for the true feeling?
+        var lm = literal_meaning({word: word, hearts: feeling})
+
+        // How much does saying this word serve each goal?
+        // Nice goal: prefer words that rate higher than the true feeling
+        var niceScore = Math.exp(0.5 * (wordHearts[i] - feeling))
+        // Mean goal: prefer words that rate lower than the true feeling
+        var meanScore = Math.exp(0.5 * (feeling - wordHearts[i]))
+        // Honest goal: just the literal meaning
+        var honestScore = lm
+
+        // Combine weighted by goal strengths
+        var score = goals.honest * Math.log(lm + 0.01)
+                  + goals.nice * Math.log(niceScore + 0.01)
+                  + goals.mean * Math.log(meanScore + 0.01)
+
+        return score
+      }, words)
+
+      // Normalize log-probs to probabilities
+      var maxLP = max(logProbs)
+      var probs = map(function(lp) { return Math.exp(lp - maxLP) }, logProbs)
+      var total = sum(probs)
+      var normalizedProbs = map(function(p) { return p / total }, probs)
+
+      return categorical({vs: words, ps: normalizedProbs})
+    }
+
+    // Check whether niceness is the dominant goal among the three
+    var wanted_to_be_nice = function(person) {
+      var goals = goalsPrior()
+      return goals.nice >= goals.honest && goals.nice >= goals.mean
+    }
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's monologue?
+    var johns_feeling = feelingPrior()
+
+    // Draw John's goals
+    var johns_goals = goalsPrior()
+
+    // CONDITIONS
+    // John wanted to be nice.
+    condition(wanted_to_be_nice('john'))
+    // "Your monologue was bad," John said to Bob.
+    observe(speaker(johns_feeling, johns_goals), 'bad')
+
+    // Return the query
+    return {
+      query1: johns_feeling
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

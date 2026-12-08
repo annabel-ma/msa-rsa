@@ -1,0 +1,96 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 110: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseExpressionStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2080:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2495:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4089,
+  lineNumber: 110,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker/listener model applied to evaluative language.
+
+// The set of possible utterances for describing taste.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Literal meanings: for each heart value, returns normalized probability distribution over words.
+// Uses the provided literal_meaning helper which measures how well a word maps onto a given heart level.
+var literalMeanings = function(h) {
+    var probs = map(function(w) {
+        return literal_meaning({word: w, hearts: h})
+    }, words)
+    // Add small epsilon to avoid zero probabilities
+    var epsProbs = map(function(p) { return p + 0.001 }, probs)
+    var total = sum(epsProbs)
+    return map(function(p) { return p / total }, epsProbs)
+}
+
+// Speaker model: given true hearts and whether they want to be honest, produces a DISTRIBUTION over utterances.
+// An honest speaker picks a word in proportion to its literal fit with their feeling, with a small uniform noise component.
+var speaker = function(h, honest) {
+    return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(words)
+        if (honest) {
+            // Honest speaker: mostly literal, with some uniform noise
+            var lmProbs = literalMeanings(h)
+            var mixedProbs = map(function(lmProb) {
+                return 0.8 * lmProb + 0.2 * 0.2
+            }, lmProbs)
+            var total = sum(mixedProbs)
+            var normalizedProbs = map(function(p) { return p / total }, mixedProbs)
+            var idx = _.indexOf(words, word)
+            factor(Math.log(normalizedProbs[idx]))
+        }
+        // Dishonest speaker: uniform over all words (no extra factor)
+        return word
+    }})
+}
+
+// Whether a person wants to be honest. Each person has a dispositional tendency toward honesty.
+var wanted_to_be_honest = function(person) {
+    return flip(0.7)
+}
+
+var model = function() {
+    // George's true feeling about the cookie (in hearts, 1-5 scale where 1=worst, 5=best)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether George wants to be honest
+    var george_honest = mem(function() {
+        return wanted_to_be_honest('george')
+    })
+
+    // CONDITIONS
+    // George wanted to be honest.
+    condition(george_honest())
+    // "Your cookie was amazing," George said to Henry.
+    observe(speaker(hearts(), george_honest()), 'amazing')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's cookie?
+    return {
+        query1: hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key fix:** The `speaker` function now wraps its logic in `Infer({method: 'enumerate', ...})`, which returns a proper distribution object with a `.score()` method. Inside this enumerated inference, `factor(Math.log(normalizedProbs[idx]))` adds the log-probability weight for each word based on the honest speaker's likelihood. For dishonest speakers, no factor is added, making the distribution uniform. This allows `observe(speaker(...), 'amazing')` to work correctly since it can call `.score('amazing')` on the returned distribution.
+<END_WEBPPL_MODEL>

@@ -1,0 +1,95 @@
+# score: 10.0
+<START_SCRATCHPAD>
+Rebecca has an actual feeling about the painting, modeled as a number of hearts from 1 to 5. We condition this to be 3.
+
+Rebecca has a communicative goal when answering Cheryl's question. The goal can be "honest" (report her true opinion), "nice" (spare Cheryl's feelings by being more positive than she feels), or "mean" (say something harsher than she feels). Each goal is equally likely a priori.
+
+Given her true feeling and her goal, Rebecca selects a verbal rating from {terrible, bad, okay, good, amazing}. If her goal is honest, she picks the word whose literal meaning best matches her actual hearts via the `literal_meaning` function. If her goal is nice, she shifts toward more positive words (e.g., choosing a word that describes a higher heart count than she actually felt). If her goal is mean, she shifts toward more negative words.
+
+The mapping from hearts to words: 1 heart → terrible, 2 → bad, 3 → okay, 4 → good, 5 → amazing. With 3 hearts, honest would say "okay." Nice would tend to say "good" or "amazing." Mean would tend to say "bad" or "terrible."
+
+We observe that Rebecca said "okay." Given that her true feeling is 3 hearts, saying "okay" is most consistent with honesty, somewhat less with niceness (she could have been nicer), and least with meanness (she could have been meaner). But we model this probabilistically rather than deterministically.
+
+A pragmatic listener (Cheryl, or us) infers Rebecca's goal by reasoning backwards: given what Rebecca felt (3 hearts) and what she said ("okay"), which goal is most likely?
+
+- rebecca_hearts: Rebecca's actual feeling (conditioned to 3)
+- rebecca_goal: her communicative goal (categorical over honest/nice/mean)
+- rebecca_said: the word she chose, depending on hearts and goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- rebecca_hearts
+- rebecca_goal
+  - depends on: nothing (prior)
+- rebecca_said
+  - depends on: rebecca_hearts, rebecca_goal
+</END_CONCEPT_TRACE>
+
+Now I will write the WebPPL code implementing this model.
+
+```webppl
+// Helper: map from hearts to the most natural word
+var heartsToWord = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    return words[hearts - 1]
+}
+
+// Helper: shift hearts up or down for non-honest goals
+var shiftedHearts = function(hearts, goal) {
+    if (goal === 'nice') {
+        // Shift upward: nice people exaggerate positivity
+        return Math.min(5, hearts + 1)
+    } else if (goal === 'mean') {
+        // Shift downward: mean people exaggerate negativity
+        return Math.max(1, hearts - 1)
+    } else {
+        return hearts
+    }
+}
+
+var model = function() {
+    // Rebecca's actual feeling: conditioned to 3 hearts
+    var rebecca_hearts = mem(function() {
+        return 3
+    })
+
+    // Rebecca's communicative goal
+    var rebecca_goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+    })
+
+    // What Rebecca said depends on her hearts and goal
+    var rebecca_said = mem(function() {
+        var hearts = rebecca_hearts()
+        var goal = rebecca_goal()
+        var target = shiftedHearts(hearts, goal)
+        // Probabilistic word choice: mostly pick the word matching target,
+        // but sometimes pick adjacent words
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var probs = map(words, function(w) {
+            var lm = literal_meaning({word: w, hearts: target})
+            return lm + 0.1  // add small uniform noise
+        })
+        // Normalize probabilities
+        var total = sum(probs)
+        var normProbs = map(probs, function(p) { return p / total })
+        return categorical(normProbs, words)
+    })
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's painting deserved 3 out of 5 hearts.
+    condition(rebecca_hearts() == 3)
+    // "Your painting was okay," Rebecca said to Cheryl.
+    observe(rebecca_said(), "okay")
+
+    // QUERIES
+    var result = {}
+    result.goal_honest = rebecca_goal() === 'honest'
+    result.goal_nice = rebecca_goal() === 'nice'
+    result.goal_mean = rebecca_goal() === 'mean'
+    return result
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

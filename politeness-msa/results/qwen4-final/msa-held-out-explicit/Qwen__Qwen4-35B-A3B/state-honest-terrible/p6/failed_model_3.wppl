@@ -1,0 +1,102 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpws1olbgq.wppl:112
+
+111|     // "Your review was terrible," Ann said to Diana.
+112|     observe(what_said('ann'), "terrible")
+     ----^
+113|
+*/
+<START_WEBPPL_MODEL>
+// Model: Ann's feedback to Diana about her review, with communicative goals (honesty, niceness, meanness)
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances and their corresponding heart levels.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts = [1, 2, 3, 4, 5]
+
+    // Ann's actual feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Uniform prior since we have no information about the review quality.
+    var actual_feeling = mem(function(who) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goal intensities, each drawn independently from 0 (not active) to 4 (very strong).
+    // Honesty: desire to choose words that accurately reflect one's true feeling.
+    var honesty_level = mem(function(who) {
+        return uniformDraw([0, 1, 2, 3, 4])
+    })
+
+    // Niceness: desire to choose words that make the recipient feel good (pushes utterance upward).
+    var niceness_level = mem(function(who) {
+        return uniformDraw([0, 1, 2, 3, 4])
+    })
+
+    // Meanness: desire to choose words that make the recipient feel bad (pushes utterance downward).
+    var meanness_level = mem(function(who) {
+        return uniformDraw([0, 1, 2, 3, 4])
+    })
+
+    // wanted_to_be_honest is true when Ann's honesty level is high (>= 3 out of 0-4).
+    var wanted_to_be_honest = function(who) {
+        return honesty_level(who) >= 3
+    }
+
+    // Given the actual feeling and the three goal strengths, compute the probability of each utterance.
+    // For each candidate utterance (heart level h):
+    //   - Honesty penalizes deviation from the true feeling: -honesty * |h - true|
+    //   - Niceness rewards making the recipient feel better than truth: +niceness * (h - true)
+    //   - Meanness rewards making the recipient feel worse than truth: +meanness * (true - h)
+    // A softmax over these scores gives the categorical distribution.
+    var what_said = function(who) {
+        var feeling = actual_feeling(who)
+        var honest = honesty_level(who)
+        var nice = niceness_level(who)
+        var mean_val = meanness_level(who)
+
+        // Compute raw scores for each utterance
+        var scores = mapIndexed(function(i, utt) {
+            var h = utterance_hearts[i]
+            var deviation = Math.abs(h - feeling)
+            var upward = h - feeling
+            var downward = feeling - h
+            return honest * (-deviation) + nice * upward + mean_val * downward
+        }, utterances)
+
+        // Manually compute softmax probabilities
+        var max_score = max(function(x) { return x }, scores)
+        var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+        var total = sum(exp_scores)
+        var probs = map(function(e) { return e / total }, exp_scores)
+
+        return categorical({ps: probs, vs: utterances})
+    }
+
+    // CONDITIONS
+    // Ann wanted to be honest.
+    condition(wanted_to_be_honest('ann'))
+
+    // "Your review was terrible," Ann said to Diana.
+    observe(what_said('ann'), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's review?
+    return {
+        query1: actual_feeling('ann')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

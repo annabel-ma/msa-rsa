@@ -1,0 +1,117 @@
+<START_SCRATCHPAD>
+In this scenario, Kelly has just seen Justine's presentation and is asked by Justine how it was. We need to model the relationship between Kelly's true feelings, her communicative goal, and what she actually says.
+
+Kelly's true feeling about the presentation is represented as a number of hearts from 1 (terrible) to 5 (amazing). This is given as evidence: Kelly felt the presentation deserved 3 hearts.
+
+Kelly has a communicative goal when answering Justine's question. Her goal could be to be honest (report her true opinion), to be nice (say something positive regardless of her true feelings), or to be mean (say something negative regardless of her true feelings). The prior probability over these goals depends on general social norms — most people default to being somewhat honest or nice rather than mean.
+
+Given her goal and her true feeling, Kelly chooses what word to say. She can say "terrible," "bad," "okay," "good," or "amazing." The mapping from hearts to words uses the literal meaning function: each heart level maps to a corresponding word (1 heart = terrible, 2 = bad, 3 = okay, 4 = good, 5 = amazing). However, Kelly's goal modulates which word she picks. If her goal is honest, she says the word that matches her true feeling. If her goal is nice, she tends to upgrade her assessment (say a more positive word than warranted). If her goal is mean, she tends to downgrade her assessment (say a more negative word than warranted).
+
+The key reasoning task for Justine is inverse: given that Kelly said "good" but Kelly's true feeling was 3 hearts (which literally corresponds to "okay"), what does this tell us about Kelly's goal? Saying "good" when you feel "okay" is slightly more positive than honest, which is consistent with either an honest interpretation with some noise or a nice-oriented speaker who upgraded slightly. It is inconsistent with being mean.
+
+To model Kelly's utterance choice given her goal and true feeling, we consider the gap between the word she says and the word matching her true feeling. An honest speaker says the matching word with high probability but may have some noise (occasionally saying one word off in either direction). A nice speaker biases toward more positive words. A mean speaker biases toward more negative words.
+
+Justine observes Kelly's utterance ("good") and conditions on Kelly's true feeling (3 hearts). From these, she infers the posterior distribution over Kelly's goal.
+
+- kelly_hearts
+  - Kelly's true feeling about the presentation, 1 to 5 hearts
+
+- kelly_goal
+  - Kelly's communicative goal: 'honest', 'nice', or 'mean'
+  - depends on: nothing (prior over goals)
+
+- kelly_said
+  - The word Kelly says to Justine
+  - depends on: kelly_hearts, kelly_goal
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code based on this description and the provided language-to-code translation.
+
+```webppl
+// Helper: map hearts (1-5) to words
+var hearts_to_word = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    return words[hearts - 1]
+};
+
+// Given a goal and true hearts, compute distribution over what Kelly says
+var kelly_utterance_dist = function(goal, hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var true_idx = hearts - 1 // 0-indexed
+    if (goal == 'honest') {
+        // Mostly says the true word, with some noise
+        var probs = [0, 0, 0, 0, 0].map(function(_, i) {
+            var dist = Math.abs(i - true_idx)
+            if (dist == 0) return 0.7
+            if (dist == 1) return 0.15
+            return 0.05
+        })
+        var total = sum(probs)
+        return categorical(probs.map(function(p) { return p / total }), words)
+    } else if (goal == 'nice') {
+        // Biases toward more positive words
+        var probs = [0, 0, 0, 0, 0].map(function(_, i) {
+            var shift = i - true_idx // positive means saying something better
+            if (shift >= 0) return 0.3 + 0.1 * shift
+            return 0.05
+        })
+        var total = sum(probs)
+        return categorical(probs.map(function(p) { return p / total }), words)
+    } else { // mean
+        // Biases toward more negative words
+        var probs = [0, 0, 0, 0, 0].map(function(_, i) {
+            var shift = true_idx - i // positive means saying something worse
+            if (shift >= 0) return 0.3 + 0.1 * shift
+            return 0.05
+        })
+        var total = sum(probs)
+        return categorical(probs.map(function(p) { return p / total }), words)
+    }
+};
+
+var model = function() {
+    // Kelly's true feeling about the presentation (1-5 hearts)
+    var kelly_hearts_fn = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    });
+
+    // Kelly's communicative goal
+    var kelly_goal_fn = mem(function() {
+        return categorical([0.5, 0.35, 0.15], ['honest', 'nice', 'mean'])
+    });
+
+    // What Kelly said
+    var kelly_said_fn = mem(function() {
+        var hearts = kelly_hearts_fn('kelly')
+        var goal = kelly_goal_fn()
+        var dist = kelly_utterance_dist(goal, hearts)
+        return sample(dist)
+    });
+
+    // CONDITIONS
+    // Kelly actually felt that Justine's presentation deserved 3 out of 5 hearts.
+    condition(kelly_hearts_fn('kelly') == 3);
+
+    // "Your presentation was good," Kelly said to Justine.
+    observe(kelly_said_fn, 'good');
+
+    // QUERIES
+    // Query 1: likelihood Kelly's goal was honest
+    var goal = kelly_goal_fn();
+    return {
+        honest: goal == 'honest',
+        nice: goal == 'nice',
+        mean: goal == 'mean'
+    };
+};
+
+// Query 1: How likely is it that Kelly's goal was to be honest?
+Infer({method: 'enumerate', model: model}, {honest: true});
+
+// Query 2: How likely is it that Kelly's goal was to be nice?
+Infer({method: 'enumerate', model: model}, {nice: true});
+
+// Query 3: How likely is it that Kelly's goal was to be mean?
+Infer({method: 'enumerate', model: model}, {mean: true});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,123 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp41bgh4di.wppl:133
+
+132|     // "Your dance was bad," Wendy said to Emma.
+133|     observe(what_wendy_said('wendy', 'emma'), "bad")
+     ----^
+134|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // The actual quality of Emma's dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var dance_quality = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Wendy's internal feeling about the dance. She forms a feeling that closely tracks the objective quality,
+    // but with some personal variation (she might rate it slightly higher or lower than the true quality).
+    var wendys_feeling = function(person) {
+        var true_quality = dance_quality()
+        // Add some noise: Wendy's perception may differ slightly from the "true" quality.
+        var noise = uniformDraw([-1, 0, 0, 0, 1])
+        return Math.max(1, Math.min(5, true_quality + noise))
+    }
+
+    // Communicative goals: each person has independent propensities for honesty, niceness, and meanness.
+    // These are drawn from a distribution; higher values mean the goal matters more to them.
+    var honesty_goal = mem(function(person) {
+        return beta({a: 2, b: 2})
+    })
+
+    var niceness_goal = mem(function(person) {
+        return beta({a: 2, b: 2})
+    })
+
+    var meanness_goal = mem(function(person) {
+        return beta({a: 2, b: 2})
+    })
+
+    // The set of possible utterances Wendy could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Maps each utterance to the heart level it represents.
+    var utterance_to_hearts = {
+        "terrible": 1,
+        "bad": 2,
+        "okay": 3,
+        "good": 4,
+        "amazing": 5
+    }
+
+    // What Wendy says depends on her feeling and her goals.
+    // She chooses a word by weighting each option by:
+    //   1. How well the word matches her actual feeling (literal meaning / accuracy).
+    //   2. How well the word aligns with her honesty goal (same as literal match).
+    //   3. How well the word aligns with her niceness goal (makes listener feel better than they truly felt).
+    //   4. How well the word aligns with her meanness goal (makes listener feel worse than they truly felt).
+    var what_wendy_said = function(speaker, listener) {
+        var feeling = wendys_feeling(speaker)
+        var h = honesty_goal(speaker)
+        var n = niceness_goal(speaker)
+        var m = meanness_goal(speaker)
+
+        // Compute log-probability for each utterance based on goals.
+        var log_probs = map(function(utt) {
+            var utt_hearts = utterance_to_hearts[utt]
+
+            // Literal meaning: how well does this word describe the true feeling?
+            var lm = literal_meaning({word: utt, hearts: feeling})
+
+            // Honesty component: prefer words whose literal meaning matches the feeling.
+            var honesty_score = lm
+
+            // Niceness component: prefer words that make the listener feel better than the true feeling.
+            // If the word implies a higher rating than the feeling, that's "nice."
+            var niceness_score = utt_hearts > feeling ? 1.0 : (utt_hearts == feeling ? 0.5 : 0.0)
+
+            // Meanness component: prefer words that make the listener feel worse than the true feeling.
+            // If the word implies a lower rating than the feeling, that's "mean."
+            var meanness_score = utt_hearts < feeling ? 1.0 : (utt_hearts == feeling ? 0.5 : 0.0)
+
+            // Combine: exponentiated weighted sum of goal scores.
+            // Each goal contributes multiplicatively in probability space.
+            var log_p = h * Math.log(lm + 0.01) +
+                        n * Math.log(niceness_score + 0.01) +
+                        m * Math.log(meanness_score + 0.01)
+            return log_p
+        }, utterances)
+
+        // Normalize to get probabilities via softmax.
+        var max_lp = max(function(x) { return x }, log_probs)
+        var probs = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+        var total = sum(probs)
+        var normalized = map(function(p) { return p / total }, probs)
+
+        return categorical({vs: utterances, ps: normalized})
+    }
+
+    // CONDITIONS
+    // Wendy wanted to be honest.
+    condition(honesty_goal('wendy') > 0.5)
+    // "Your dance was bad," Wendy said to Emma.
+    observe(what_wendy_said('wendy', 'emma'), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Wendy actually felt about Emma's dance?
+    return {
+        query1: wendys_feeling('wendy')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,131 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics; Frank & Goodman (2012) RSA
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over how many hearts Justine feels about the recital (1 to 5, uniform prior).
+var justine_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over Justine's communicative goal.
+var justine_goal_prior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+}
+
+// Probability of saying each word given true feeling (hearts) and communicative goal.
+// Rows = hearts (1-5), columns = words in order: terrible, bad, okay, good, amazing.
+// Values are unnormalized weights (will be normalized into a distribution).
+var honestWeights = [
+  [0.70, 0.15, 0.10, 0.03, 0.02],
+  [0.15, 0.55, 0.20, 0.07, 0.03],
+  [0.05, 0.15, 0.55, 0.20, 0.05],
+  [0.02, 0.05, 0.18, 0.55, 0.20],
+  [0.01, 0.02, 0.07, 0.20, 0.70]
+]
+
+var niceWeights = [
+  [0.10, 0.25, 0.35, 0.20, 0.10],
+  [0.05, 0.15, 0.35, 0.30, 0.15],
+  [0.03, 0.10, 0.25, 0.37, 0.25],
+  [0.02, 0.05, 0.15, 0.38, 0.40],
+  [0.01, 0.03, 0.08, 0.28, 0.60]
+]
+
+var meanWeights = [
+  [0.50, 0.25, 0.15, 0.07, 0.03],
+  [0.30, 0.35, 0.20, 0.10, 0.05],
+  [0.15, 0.35, 0.30, 0.15, 0.05],
+  [0.08, 0.30, 0.35, 0.20, 0.07],
+  [0.05, 0.20, 0.35, 0.30, 0.10]
+]
+
+// The distribution over what word Justine would say given her hearts and goal.
+var justine_said_distribution = function(hearts, goal) {
+  var weightTable = goal === 'honest' ? honestWeights :
+                    goal === 'nice'   ? niceWeights :
+                                        meanWeights
+  var ws = weightTable[hearts - 1]
+  return Infer({method: 'enumerate', model: function() {
+    var w = uniformDraw(words)
+    factor(ws[_.indexOf(words, w)])
+    return w
+  }})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Justine's internal feeling about the recital (1-5 hearts scale).
+  var hearts = mem(function(person) {
+    return justine_hearts_prior()
+  })
+
+  // Justine's communicative goal when answering Kelly's question.
+  var goal = mem(function(person) {
+    return justine_goal_prior()
+  })
+
+  // CONDITIONS
+  // Justine actually felt that Kelly's recital performance deserved 4 out of 5 hearts.
+  condition(hearts('justine') == 4)
+
+  // "Your recital performance was good," Justine said to Kelly.
+  observe(justine_said_distribution(hearts('justine'), goal('justine')), "good")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal('justine') == "honest",
+    query2: goal('justine') == "nice",
+    query3: goal('justine') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

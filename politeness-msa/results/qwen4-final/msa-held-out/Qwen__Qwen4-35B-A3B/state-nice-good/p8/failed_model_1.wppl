@@ -1,0 +1,98 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 108: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4030,
+  lineNumber: 108,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The actual quality of the dance, on a 1-to-5 heart scale (1=worst, 5=best).
+    var dance_quality_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Bill's private impression of the dance quality. It is noisy around the true quality.
+    var felt_hearts = mem(function({person}) {
+        var true_quality = dance_quality_hearts()
+        // With high probability Bill's perception matches the true quality; otherwise it shifts by one in either direction.
+        var shift = categorical({ps: [0.1, 0.7, 0.2], vs: [-1, 0, 1]})
+        return Math.max(1, Math.min(5, true_quality + shift))
+    })
+
+    // Whether Bill wants to be nice (a personality trait / situational factor).
+    var wanted_to_be_nice = mem(function({person}) {
+        return flip(0.5)
+    })
+
+    // The five possible words Bill could say.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How Bill chooses what to say given his felt hearts and whether he wants to be nice.
+    // If he wants to be nice, he inflates his rating toward more positive words.
+    var said = function({person, words}) {
+        return Infer({method: 'enumerate', model: function() {
+            var felt = felt_hearts({person: person})
+            var nice = wanted_to_be_nice({person: person})
+
+            // Determine the "effective hearts" Bill communicates.
+            // If nice, he may boost his perceived rating by up to 2 hearts.
+            var effective_hearts = nice
+                ? Math.min(5, felt + categorical({ps: [0.4, 0.35, 0.25], vs: [0, 1, 2]}))
+                : felt
+
+            // Choose the word that best matches the effective hearts using literal_meaning.
+            // Build a distribution over words weighted by how well each word describes effective_hearts.
+            var word_probs = map(function(utt) {
+                return Math.pow(literal_meaning({word: utt, hearts: effective_hearts}), 3)
+            }, utterances)
+
+            // Normalize
+            var total = sum(word_probs)
+            var normalized_probs = map(function(p) { return p / total }, word_probs)
+
+            var chosen_word = categorical({vs: utterances, ps: normalized_probs})
+            return chosen_word
+        }})
+    }
+
+    // CONDITIONS
+    // Bill wanted to be nice.
+    condition(wanted_to_be_nice({person: 'bill'}))
+    // "Your dance was good," Bill said to Tom.
+    observe(said({person: 'bill', words: 'good'}), "Your dance was good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's dance?
+    return {
+        query1: felt_hearts({person: 'bill'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fixes:**
+
+1. **Replaced `uniformDraw([0, 1, 2])` with `categorical({ps: [0.4, 0.35, 0.25], vs: [0, 1, 2]})`** inside the enumerated `said` function. The `enumerate` inference method cannot handle continuous distributions like `uniformDraw`; it needs discrete choices via `categorical` or `uniformDraw` over finite lists that are treated as discrete. Using `categorical` ensures proper enumeration.
+
+2. **Fixed the condition call**: Changed `wanted_to_be_nice('bill')` to `wanted_to_be_nice({person: 'bill'})` to match the function's expected argument format (`{person}`).
+<END_WEBPPL_MODEL>

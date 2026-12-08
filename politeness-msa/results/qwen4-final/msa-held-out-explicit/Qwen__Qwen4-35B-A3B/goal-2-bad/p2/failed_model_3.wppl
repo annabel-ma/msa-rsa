@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpzwoo8gzo.wppl:90
+
+89|   // "Your solo was bad," Colin said to Greg.
+90|   observe(speaker_model(colin_hearts()), "bad")
+    --^
+91|
+*/
+<START_WEBPPL_MODEL>
+// Helper functions (provided)
+var argMax = function(f, ar){ return maxWith(f, ar)[0] };
+var max = function(f, ar){ return maxWith(f, ar)[1] };
+var argMin = function(f, ar){ return minWith(f, ar)[0] };
+var min = function(f, ar){ return minWith(f, ar)[1] };
+var mean = function(ar){ return sum(ar) / ar.length };
+
+// The set of words Colin could use to describe the solo.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Speaker model: given how many hearts Colin actually felt (1-5),
+// draws his communicative goal internally, computes target hearts based on goal,
+// and returns a distribution over what word Colin would say.
+var speaker_model = function(hearts) {
+  // Colin's communicative goal in this situation.
+  var colin_goal = categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+
+  // Target hearts depends on goal:
+  //   honest -> use actual hearts
+  //   nice   -> shift up by 1 (make Greg feel better)
+  //   mean   -> shift down by 1 (make Greg feel worse)
+  var target_heart = colin_goal === 'honest' ? hearts :
+                    colin_goal === 'nice' ? Math.min(5, hearts + 1) :
+                    Math.max(1, hearts - 1)
+
+  // Compute raw probability of each word using literal meaning fit.
+  var word_probs = map(function(word) {
+    return literal_meaning({word: word, hearts: target_heart})
+  }, words)
+
+  // Add a small floor to avoid zero probabilities (categorical requires ps > 0).
+  var epsilon = 0.001
+  var floored_probs = map(function(p) { return p + epsilon }, word_probs)
+
+  // Normalize to get a proper distribution.
+  var prob_sum = sum(floored_probs)
+  var final_probs = map(function(p) { return p / prob_sum }, floored_probs)
+
+  return categorical(final_probs, words)
+}
+
+var model = function() {
+  // Colin's true feeling about the solo (1 heart = worst, 5 hearts = best).
+  var colin_hearts = mem(function() { return 2 })
+
+  // CONDITIONS
+  // Colin actually felt that Greg's solo deserved 2 out of 5 hearts.
+  condition(colin_hearts() == 2)
+  // "Your solo was bad," Colin said to Greg.
+  observe(speaker_model(colin_hearts()), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var colin_goal = mem(function() {
+    return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+  })
+  return {
+    query1: colin_goal() == 'honest',
+    query2: colin_goal() == 'nice',
+    query3: colin_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

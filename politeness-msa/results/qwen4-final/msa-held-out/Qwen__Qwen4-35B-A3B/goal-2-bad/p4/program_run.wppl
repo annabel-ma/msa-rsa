@@ -1,0 +1,122 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Bob's actual feeling about John's song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var bobs_hearts = mem(function(song) {
+      return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Bob's communicative goal: honest, nice, or mean. Roughly equal prior probability.
+    var bobs_goal = mem(function() {
+      return categorical({ps: [1/3, 1/3, 1/3], vs: ['honest', 'nice', 'mean']})
+    })
+
+    // The set of possible utterances Bob could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Bob's hearts and goal, compute the distribution over what word he would say.
+    var bobs_speech = function({hearts, goal}) {
+      // Base likelihood: how well does each word describe Bob's actual feeling?
+      var base_probs = map(function(word) {
+        var lm = literal_meaning({word: word, hearts: hearts})
+        return Math.pow(lm, 3) + 0.001
+      }, words)
+
+      // Normalize base probs
+      var base_sum = sum(base_probs)
+      var normalized_base = map(function(p) { return p / base_sum }, base_probs)
+
+      // Goal-dependent modulation
+      var goal_bias = function(word_index) {
+        if (goal == 'honest') {
+          return 1.0
+        } else if (goal == 'nice') {
+          return word_index >= 3 ? 5.0 : (word_index == 2 ? 1.0 : 0.1)
+        } else {
+          return word_index <= 1 ? 5.0 : (word_index == 2 ? 1.0 : 0.1)
+        }
+      }
+
+      // Apply goal bias
+      var biased_probs = mapIndexed(function(i, p) {
+        return p * goal_bias(i)
+      }, normalized_base)
+
+      // Normalize again
+      var biased_sum = sum(biased_probs)
+      var final_probs = map(function(p) { return p / biased_sum }, biased_probs)
+
+      // Return a distribution using factor-based approach for reliability
+      return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(words)
+        var word_index = _.indexOf(words, word)
+        factor(Math.log(final_probs[word_index]))
+        return word
+      }})
+    }
+
+    // CONDITIONS
+    // Bob actually felt that John's song deserved 2 out of 5 hearts.
+    condition(bobs_hearts('johns_song') == 2)
+
+    // "Your song was bad," Bob said to John.
+    observe(bobs_speech({hearts: bobs_hearts('johns_song'), goal: bobs_goal}), 'bad')
+
+    // QUERIES
+    // Query 1: Based on what Bob said, how likely do you think it is that Bob's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Bob said, how likely do you think it is that Bob's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Bob said, how likely do you think it is that Bob's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: bobs_goal() == 'honest',
+      query2: bobs_goal() == 'nice',
+      query3: bobs_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

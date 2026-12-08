@@ -1,0 +1,125 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Justine gave a presentation and asked Kelly what she thought. We need to model how Kelly's true feelings about the presentation relate to what she actually said, taking into account her desire to be mean.
+
+Kelly has a true feeling about the presentation, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This is her genuine assessment of the presentation quality. Each heart level (1-5) is equally likely as a prior since we have no information about the presentation beforehand.
+
+Kelly also has different goals that influence what she says: being honest (telling Justine how good the work really was), being nice (choosing words that make Justine feel good), and being mean (choosing words that make Justine feel bad). These goals vary by person and situation. In this case, we know Kelly wanted to be mean.
+
+When choosing what to say, Kelly balances these goals. The literal meaning of each word (terrible, bad, okay, good, amazing) corresponds to how well it describes a feeling at different heart levels. A mean speaker would choose words that understate the quality - saying "amazing" when they actually felt it was worse would be a particularly cruel form of sarcasm or insincerity. However, we need to model the full range of possibilities for how a mean person might speak.
+
+A pragmatic listener (Justine, or us reasoning about Kelly) would infer Kelly's true feelings by considering: given that Kelly wanted to be mean, what true feelings would most likely lead her to say "amazing"? If Kelly truly thought the presentation was amazing (5 hearts), then saying "amazing" would be both honest and mean in some contexts (perhaps setting up high expectations). But if Kelly thought it was terrible (1 heart), saying "amazing" would be maximally sarcastic and mean. The inference depends on how strongly Kelly's meanness manifests.
+
+The model structure:
+- Kelly's true feeling (hearts): drawn from uniform distribution over {1,2,3,4,5}
+- Kelly's goals: how much she prioritizes honesty, niceness, and meanness (drawn per person/situation)
+- Given the goals and true feeling, Kelly chooses words based on a pragmatic model that factors in how well each word matches honesty, niceness, and meanness goals
+- We condition on Kelly wanting to be mean and observing that she said "amazing"
+- We query Kelly's true hearts
+
+Key insight: If Kelly is mean and said "amazing," the most likely interpretation is either (a) Kelly genuinely thought it was amazing and is being honest, or (b) Kelly thought it was bad/terrible and is being sarcastic. The relative probability depends on how mean Kelly is versus how honest.
+
+Concepts needed:
+- kellys_hearts: Kelly's true feeling about the presentation (1-5 hearts)
+- goals: Kelly's priorities for honesty, niceness, and meanness
+- wanted_to_be_mean: whether Kelly prioritized meanness highly
+- said_to_justine: what Kelly actually said, given her hearts and goals
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- kellys_hearts
+  - depends on: nothing (prior over 1-5)
+
+- goals
+  - depends on: nothing (honesty, niceness, meanness weights)
+
+- wanted_to_be_mean
+  - depends on: goals
+
+- said_to_justine
+  - depends on: kellys_hearts, goals, literal_meaning
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: literal meaning maps hearts to how well a word describes a feeling
+// Using the provided literal_meaning function
+
+var model = function() {
+  // Kelly's true feeling about the presentation (1-5 hearts, uniform prior)
+  var hearts = mem('kellys_hearts', function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Kelly's goals: how much she cares about honesty, niceness, and meanness
+  // Each goal weight is drawn independently
+  var goals = mem('goals', function() {
+    return {
+      honesty: sample(Gamma(1, 1)),
+      niceness: sample(Gamma(1, 1)),
+      meanness: sample(Gamma(1, 1))
+    };
+  });
+
+  // Whether Kelly wanted to be mean (meanness is dominant goal)
+  var wanted_to_be_mean = function(person) {
+    return Infer({method: 'enumerate', model: function() {
+      var g = goals;
+      var total = g.honesty + g.niceness + g.meanness;
+      var p_mean = g.meanness / total;
+      // She "wanted to be mean" if meanness is the dominant goal
+      return flip(p_mean > 0.4);
+    }});
+  };
+
+  // What Kelly said to Justine, given her hearts and goals
+  var said_to_justine = function(params) {
+    var words_options = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return Infer({method: 'enumerate', model: function() {
+      var g = goals;
+      var h = hearts;
+      
+      // Score each word option based on goals
+      var scores = map(function(word) {
+        var lm = literal_meaning({word: word, hearts: h});
+        // Honesty: word should match actual feeling (high literal meaning = good)
+        var honesty_score = g.honesty * lm;
+        
+        // Niceness: word should make the person feel good (higher words = nicer)
+        var niceness_value = literal_meaning({word: word, hearts: 5}) - literal_meaning({word: word, hearts: h});
+        // Actually, niceness means saying something more positive than truth
+        // Let's think of it as: niceness values words that are more positive than the true feeling
+        var word_positivity = indexOf(words_options, word) / 4; // 0 to 1 scale
+        var true_positivity = (h - 1) / 4; // 0 to 1 scale
+        var niceness_score = g.niceness * Math.max(0, word_positivity - true_positivity);
+        
+        // Meanness: word should make the person feel bad (lower words = meaner)
+        var meanness_score = g.meanness * Math.max(0, true_positivity - word_positivity);
+        
+        return honesty_score + niceness_score + meanness_score;
+      }, words_options);
+      
+      // Normalize scores to probabilities using softmax
+      var max_score = max(scores);
+      var exp_scores = map(function(s) { return Math.exp(s - max_score); }, scores);
+      var sum_exp = sum(exp_scores);
+      var probs = map(function(e) { return e / sum_exp; }, exp_scores);
+      
+      var chosen_word = categorical(probs, words_options);
+      return chosen_word;
+    }});
+  };
+
+  // CONDITIONS
+  condition(wanted_to_be_mean('kelly'));
+  observe(said_to_justine({speaker: 'kelly', words: 'amazing'}), 'amazing');
+
+  // QUERIES
+  Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt?
+  return hearts;
+};
+
+model();
+```
+<END_SCRATCHPAD>

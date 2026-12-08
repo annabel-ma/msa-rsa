@@ -1,0 +1,109 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 123: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4308,
+  lineNumber: 123,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Mika's communicative goals and true feeling about Hailey's review
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Prior over how many hearts Mika actually felt about the review (1=terrible to 5=amazing).
+    // Most written work receives mixed-to-slightly-positive reactions.
+    var heartsPrior = mem(function(person) {
+        return categorical({
+            ps: [0.1, 0.2, 0.3, 0.25, 0.15],
+            vs: [1, 2, 3, 4, 5]
+        })
+    })
+
+    // Communicative goal weights for a person: honesty, niceness, meanness.
+    // Each is drawn independently from a Beta distribution on [0, 1].
+    // These represent how much each goal matters to this person in this situation.
+    var goalWeights = mem(function(person) {
+        return {
+            honesty: beta(3, 2),   // most people lean toward honesty
+            niceness: beta(2, 2),  // moderate prior on niceness
+            meanness: beta(1, 4)   // most people are not very mean
+        }
+    })
+
+    // Whether a person wanted to be mean: their meanness weight exceeds a threshold.
+    var wanted_to_be_mean = function(person) {
+        return goalWeights(person).meanness > 0.5
+    }
+
+    // Given Mika's true feeling (hearts) and communicative goals, what utterance would Mika say?
+    // Returns a distribution over words.
+    var mika_said = function(person) {
+        var hearts = heartsPrior(person)
+        var goals = goalWeights(person)
+
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var heartValues = [1, 2, 3, 4, 5]
+
+        // Score each word using literal meaning adjusted by goals
+        var scores = mapIndexed(function(i, word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+
+            // Niceness pushes toward positive words (higher index = more positive)
+            var nicenessBias = goals.niceness * (heartValues[i] / 5)
+
+            // Meanness pushes toward negative words (lower index = more negative)
+            var meannessBias = goals.meanness * ((5 - heartValues[i]) / 5)
+
+            // Combine: base literal meaning + niceness pull + meanness pull
+            return Math.max(goals.honesty * lm + nicenessBias + meannessBias, 0.001)
+        }, words)
+
+        // Normalize scores into probabilities
+        var totalScore = sum(scores)
+        var probs = map(function(s) { return s / totalScore }, scores)
+
+        return categorical({ps: probs, vs: words})
+    }
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's review?
+    var mika_felt = function(person) {
+        return heartsPrior(person)
+    }
+
+    // CONDITIONS
+    // Mika wanted to be mean.
+    condition(wanted_to_be_mean('mika'))
+    // "Your review was bad," Mika said to Hailey.
+    observe(mika_said('mika'), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's review?
+    return {
+        query1: mika_felt('mika')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fix:** Replaced `factor(Math.log(mika_said_dist('mika').probability("bad")))` with `observe(mika_said('mika'), "bad")`. The `observe` call internally uses `.score()` on the distribution (which returns log-probability directly), avoiding the non-existent `.probability()` method entirely. This also matches the required interface from the parse (`observe(mika_said('mika'), "bad")`).
+<END_WEBPPL_MODEL>

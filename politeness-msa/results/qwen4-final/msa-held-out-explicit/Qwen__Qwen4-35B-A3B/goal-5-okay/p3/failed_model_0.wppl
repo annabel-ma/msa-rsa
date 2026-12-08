@@ -1,0 +1,106 @@
+/* ERROR:
+TypeError: honest_dist.score is not a function
+    at /tmp/tmp_l09pn91.wppl:102
+
+101|     var mixture_probs = mapIndexed(function(i, w) {
+102|       return (hw * honest_dist.score(w) +
+     -------------------------------^
+103|               nw * nice_dist.score(w) +
+*/
+<START_WEBPPL_MODEL>
+// Helper: build a distribution over words given a "target" heart level and a sharpness parameter.
+// The word whose literal meaning best matches the target gets the most probability mass.
+var word_distribution = function(target_hearts, sharpness) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var match_scores = map(function(w) {
+    return Math.exp(sharpness * (literal_meaning({word: w, hearts: target_hearts}) - 0.5))
+  }, words)
+  var total = sum(match_scores)
+  var probs = map(function(s) { return s / total }, match_scores)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Albert's true feeling about the monologue on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior reflects typical reactions to a school play monologue — somewhat centered around middle-to-good.
+  var albert_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Each communicative goal has an independently drawn weight reflecting how strongly it matters
+  // to this person in this situation. Weights range from 0 (goal absent) to 1 (goal dominant).
+  var honesty_weight = mem(function() {
+    return beta(2, 2)
+  })
+  var niceness_weight = mem(function() {
+    return beta(2, 2)
+  })
+  var meanness_weight = mem(function() {
+    return beta(2, 2)
+  })
+
+  // Given Albert's true feeling and his three goal weights, compute the distribution over what he says.
+  // The honest goal pushes toward words matching his true hearts;
+  // the nice goal pushes toward positive words (as if 5 hearts);
+  // the mean goal pushes toward negative words (as if 1 heart).
+  // These are combined as a weighted mixture of the three sub-distributions.
+  var albert_said = mem(function() {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var sharpness = 6
+
+    // Honest distribution: centered on true feeling
+    var honest_dist = word_distribution(albert_hearts(), sharpness)
+
+    // Nice distribution: shifted toward positive words (target = 5 hearts)
+    var nice_dist = word_distribution(5, sharpness)
+
+    // Mean distribution: shifted toward negative words (target = 1 heart)
+    var mean_dist = word_distribution(1, sharpness)
+
+    // Weighted mixture of the three distributions
+    var hw = honesty_weight()
+    var nw = niceness_weight()
+    var mw = meanness_weight()
+    var total_weight = hw + nw + mw
+
+    // Guard against all weights being zero
+    var safe_total = total_weight < 0.001 ? 1 : total_weight
+
+    var mixture_probs = mapIndexed(function(i, w) {
+      return (hw * honest_dist.score(w) +
+              nw * nice_dist.score(w) +
+              mw * mean_dist.score(w)) / safe_total
+    }, words)
+
+    // Normalize to ensure valid probabilities
+    var mixture_sum = sum(mixture_probs)
+    var normalized_probs = map(function(p) { return p / mixture_sum }, mixture_probs)
+
+    return categorical({vs: words, ps: normalized_probs})
+  })
+
+  // CONDITIONS
+  // Albert actually felt that Frank's monologue deserved 5 out of 5 hearts.
+  condition(albert_hearts() == 5)
+
+  // "Your monologue was okay," Albert said to Frank.
+  observe(albert_said(), 'okay')
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Albert said, how likely do you think it is that Albert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honesty_weight(),
+    query2: niceness_weight(),
+    query3: meanness_weight()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

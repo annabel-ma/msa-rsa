@@ -1,0 +1,91 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmppcnutjrq.wppl:101
+
+100|   // "Your recital performance was bad," Jasmine said to Victoria.
+101|   observe(speaker_said('jasmine', 'victoria'), "bad")
+     --^
+102|
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman RSA-style pragmatic speaker/listener model with social goals
+
+// Helper: map a word to its position on a 1-5 scale (1=most negative, 5=most positive)
+var wordPos = function(word) {
+  var positions = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+  return positions[word]
+}
+
+// The set of possible utterances and heart levels
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var heartLevels = [1, 2, 3, 4, 5]
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Jasmine's actual feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior: uniform over all five heart levels since Victoria has no prior information.
+  var actual_feeling_hearts = mem(function({person, event}) {
+    return uniformDraw(heartLevels)
+  })
+
+  // Whether Jasmine wanted to be mean in her communication.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // Given a true feeling level, compute the probability distribution over words for a mean speaker.
+  // A mean speaker shifts weight toward more negative words relative to the literal meaning.
+  var mean_speaker_word_distribution = function(hearts) {
+    var rawWeights = map(function(word) {
+      var lm = literal_meaning({word: word, hearts: hearts})
+      var shift = Math.exp(-2 * (wordPos(word) - hearts))
+      return lm * shift + 0.001
+    }, words)
+    return categorical({vs: words, ps: rawWeights})
+  }
+
+  // Given a true feeling level, compute the probability distribution over words for a kind/neutral speaker.
+  var neutral_speaker_word_distribution = function(hearts) {
+    var rawWeights = map(function(word) {
+      return literal_meaning({word: word, hearts: hearts}) + 0.001
+    }, words)
+    return categorical({vs: words, ps: rawWeights})
+  }
+
+  // Sample what Jasmine said, given her true feeling and meanness disposition.
+  // Returns a distribution (so that observe can call .score on it).
+  var speaker_said = function(speaker, listener) {
+    var hearts = actual_feeling_hearts({person: 'jasmine', event: 'recital'})
+    var mean = wanted_to_be_mean('jasmine')
+    if (mean) {
+      return mean_speaker_word_distribution(hearts)
+    } else {
+      return neutral_speaker_word_distribution(hearts)
+    }
+  }
+
+  // CONDITIONS
+  // Jasmine wanted to be mean.
+  condition(wanted_to_be_mean('jasmine'))
+  // "Your recital performance was bad," Jasmine said to Victoria.
+  observe(speaker_said('jasmine', 'victoria'), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jasmine actually felt about Victoria's recital performance?
+  return {
+    query1: actual_feeling_hearts({person: 'jasmine', event: 'recital'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

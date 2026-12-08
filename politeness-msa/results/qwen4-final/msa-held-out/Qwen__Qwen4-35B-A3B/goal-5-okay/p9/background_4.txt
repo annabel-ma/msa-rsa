@@ -1,0 +1,114 @@
+# score: 5.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Mika) has read a poem written by the author (Hailey) and is asked for their opinion. Mika's internal reaction to the poem is a genuine feeling on a 1-to-5 heart scale. When responding, Mika chooses a communicative goal—such as being honest, being nice, or being mean—which then influences the utterance they produce. 
+
+The actual feeling Mika has about the poem is drawn from a prior distribution over the 1-to-5 heart scale. The communicative goal Mika adopts also comes from a prior distribution over the possible goals (honest, nice, mean). 
+
+Given both Mika's true feeling (hearts) and her chosen goal, she selects an utterance from the set of available words ('terrible', 'bad', 'okay', 'good', 'amazing'). This selection process depends on how well each word matches her true feeling according to the `literal_meaning` function, weighted by how much she prioritizes honesty versus politeness or malice depending on her goal. For example, if her goal is to be nice and her true feeling is very positive, she might still say something less enthusiastic than she truly feels to avoid awkwardness, but generally, a "nice" goal aligns with saying pleasant things regardless of the true feeling. If her goal is to be mean, she might intentionally use a word that contradicts her true feeling to be hurtful.
+
+The listener (Hailey) hears the utterance and tries to infer Mika's goal based on the mismatch between what was said and what Mika actually felt. Since we are conditioning on Mika's actual feeling being 5 hearts, the inference about her goal relies entirely on observing which word she chose given that extreme positive feeling.
+
+<START_CONCEPT_TRACE>
+- mika_hearts
+- mika_goal
+- mika_said_to_hailey
+  - depends on: mika_hearts, mika_goal, literal_meaning
+</END_CONCEPT_TRACE>
+</START_SCRATCHPAD>
+
+<START_SCENARIO>
+BACKGROUND
+Imagine that Hailey wrote a poem, but Hailey had no idea what people thought about it. Hailey approached Mika, who had just read Hailey's poem, and asked "How was my poem?"
+How Mika actually felt about the poem can be described on a scale from 1 heart (worst) to 5 hearts (best). Mika could say that the poem was terrible, bad, okay, good, or amazing.
+
+CONDITIONS
+Mika actually felt that Hailey's poem deserved 5 out of 5 hearts.
+"Your poem was okay," Mika said to Hailey.
+
+QUERIES
+Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+</END_SCENARIO>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// CONDITIONS
+Mika actually felt that Hailey's poem deserved 5 out of 5 hearts.
+    condition(mika_hearts('haileys_poem') == 5)
+"Your poem was okay," Mika said to Hailey.
+    observe(mika_said_to_hailey(), "okay")
+
+// QUERIES
+Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    mika_goal == 'honest'
+Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    mika_goal == 'nice'
+Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    mika_goal == 'mean'
+</END_LANGUAGE_TO_WEBPPL_CODE>
+
+<START_WEBPPL_CODE>
+var mika_hearts = function(poem) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })()
+}
+
+var mika_goal = function() {
+  return mem(function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+  })()
+}
+
+var mika_said_to_hailey = function() {
+  var hearts = mika_hearts('haileys_poem')
+  var goal = mika_goal()
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  var utteranceDist = Infer({method: 'enumerate', model: function() {
+    var said = uniformDraw(words)
+    
+    // How well does this word match the true feeling?
+    var match = literal_meaning({word: said, hearts: hearts})
+    
+    // Adjust probability based on the goal
+    var logProb = 0
+    if (goal === 'honest') {
+      // Honest speakers say what they feel; high match = high prob
+      logProb = factor(match * 10)
+    } else if (goal === 'nice') {
+      // Nice speakers avoid negative words, even if feelings are low
+      // But here feelings are high, so nice and honest might overlap somewhat
+      // However, 'nice' usually implies boosting positivity or avoiding harshness
+      var isPositive = (match > 0.5) ? 1 : 0
+      logProb = factor(isPositive * 5 + match * 2)
+    } else if (goal === 'mean') {
+      // Mean speakers might contradict their true feelings to hurt
+      // Or they might amplify negativity if they feel negatively
+      // Given 5 hearts (very positive), a mean person would likely say something negative
+      var mismatch = 1 - match
+      logProb = factor(mismatch * 10)
+    }
+    
+    return said
+  }})
+  
+  return utteranceDist
+}
+
+var model = function() {
+  // CONDITIONS
+  condition(mika_hearts('haileys_poem') == 5)
+  observe(mika_said_to_hailey(), "okay")
+  
+  // QUERIES
+  var q1 = mika_goal() == 'honest'
+  var q2 = mika_goal() == 'nice'
+  var q3 = mika_goal() == 'mean'
+  
+  return {q1: q1, q2: q2, q3: q3}
+}
+
+model()
+</START_WEBPPL_CODE>
+<END_SCRATCHPAD>

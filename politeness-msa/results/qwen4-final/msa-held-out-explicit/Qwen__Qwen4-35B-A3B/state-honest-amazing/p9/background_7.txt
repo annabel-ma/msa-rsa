@@ -1,0 +1,121 @@
+# score: 7.0
+<START_SCRATCHPAD>
+
+The scenario involves a speaker (Matt) who heard a cello solo performed by Larry and is being asked for their opinion. We need to model how Matt's true feeling, his communicative goals, and his utterance relate causally.
+
+**Causal structure:**
+
+1. **True feeling about the solo**: Before any social considerations, Matt has an internal evaluation of Larry's cello solo on a scale from 1 heart (terrible/worst) to 5 hearts (amazing/best). This is drawn from some prior distribution over these five levels. The prior should reflect that most performances are neither extremely bad nor extremely good — perhaps centered around 3 (okay) with decreasing probability at the extremes.
+
+2. **Communicative goals**: When responding to someone's question about their work, Matt balances multiple goals:
+   - **Honesty**: wanting to tell Larry how good the solo really was. This varies per person and situation.
+   - **Niceness**: wanting to make Larry feel good. This also varies.
+   - **Meanness**: wanting to make Larry feel bad. This also varies.
+   
+   Each goal has a strength that is drawn independently. These strengths determine how much each goal influences word choice.
+
+3. **Word choice (utterance)**: Given Matt's true feeling and his goal strengths, Matt selects one of five possible words: "terrible," "bad," "okay," "good," or "amazing." The selection process works as follows:
+   - Each candidate word has a "literal meaning" score indicating how well it matches Matt's true feeling (using the `literal_meaning` function, which maps a word and a heart-level to a value between 0 and 1).
+   - Being honest means preferring words whose literal meaning is close to the true feeling.
+   - Being nice means preferring words that are more positive than the true feeling would warrant (upgrading).
+   - Being mean means preferring words that are more negative than the true feeling would warrant (downgrading).
+   - The final probability of choosing each word is a weighted combination: higher weight on honesty makes the word choice track the literal meaning; higher weight on niceness shifts toward more positive words; higher weight on meanness shifts toward more negative words. A softmax-like process over these combined scores determines the actual word chosen.
+
+4. **Observed evidence**: 
+   - We condition that Matt wanted to be honest (his honesty goal is high relative to others, or we can model this as conditioning on the honesty parameter being above some threshold, or simply as a categorical/boolean state).
+   - We observe that Matt said "amazing" — this is treated as an observation of the utterance, not a hard constraint, so we use `observe`.
+
+5. **Query**: We want to infer Matt's true feeling (1–5 hearts) given the observation that he said "amazing" and that he wanted to be honest. If honesty is high, saying "amazing" strongly suggests the true feeling was high (4 or 5 hearts), though there remains uncertainty since even an honest person might occasionally exaggerate slightly, and the prior matters.
+
+**Key relationships:**
+- True feeling → influences word choice (via literal meaning alignment when honesty is active)
+- Communicative goals (honesty, niceness, meanness) → modulate how true feeling maps to word choice
+- True feeling + goals → word choice (utterance)
+- Conditioning on "wanted to be honest" constrains the honesty goal
+- Observing "amazing" provides evidence about the word choice, which in turn provides evidence about the true feeling through the pragmatic reasoning chain
+
+<START_CONCEPT_TRACE>
+- feelingPrior
+  - independent draw, uniform or skewed prior over 1-5 hearts
+
+- goalStrengths
+  - independent draws for honesty, niceness, meanness parameters
+
+- wantedToBeHonest
+  - depends on: goalStrengths
+
+- literalListener
+  - depends on: feelingPrior
+
+- said
+  - depends on: feelingPrior, goalStrengths, literalListener
+
+- feltAboutSolo
+  - depends on: feelingPrior
+
+- intrinsic_skill_rank (not relevant here, but listed functions must appear)
+</START_CONCEPT_TRACE>
+
+Wait, let me re-examine. The concept trace needs to include all functions called in the language-to-WebPPL code parse. Let me list them:
+- `wanted_to_be_honest({person: 'matt'})`
+- `said({person: 'matt', listener: 'larry', topic: 'solo'}, "amazing")`
+- `felt_about_solo({person: 'matt', topic: 'solo'})`
+
+Let me redo the concept trace properly.
+
+<START_CONCEPT_TRACE>
+- feelingPrior
+  - Prior distribution over Matt's true feeling about the solo (1-5 hearts)
+
+- goalPrior
+  - Prior distributions over Matt's honesty, niceness, and meanness goal strengths
+
+- wantedToBeHonest
+  - depends on: goalPrior
+
+- wordFromFeelingAndGoals
+  - Distribution over possible utterances given a feeling level and goal strengths
+  - depends on: feelingPrior, goalPrior, literal_meaning
+
+- said
+  - depends on: wordFromFeelingAndGoals
+
+- feltAboutSolo
+  - depends on: feelingPrior
+</START_CONCEPT_TRACE>
+
+Actually, I need to think more carefully about the structure. Let me reconsider what goes inside the model vs. outside.
+
+The model function will draw:
+1. Matt's true feeling (1-5 hearts)
+2. Matt's goal strengths (honesty, niceness, meanness)
+3. Matt's utterance, chosen based on feeling and goals
+
+Then we condition on `wantedToBeHonest` and observe the utterance "amazing".
+
+The query asks for `felt_about_solo`, which is just the true feeling variable.
+
+Let me refine:
+
+<START_CONCEPT_TRACE>
+- feelingPrior
+  - Prior over Matt's true feeling about the solo, 1 to 5 hearts
+
+- goalPrior  
+  - Prior over honesty, niceness, and meanness goal strengths for Matt
+
+- wantedToBeHonest
+  - Whether Matt prioritized honesty; depends on: goalPrior
+
+- utteranceDistribution
+  - Distribution over utterances given true feeling and goal strengths; uses literal_meaning to score each word
+  - depends on: feelingPrior, goalPrior
+
+- said
+  - The actual utterance Matt made; depends on: utteranceDistribution
+
+- feltAboutSolo
+  - Matt's true feeling about the solo; depends on: feelingPrior
+</START_CONCEPT_TRACE>
+
+<END_SCRATCHPAD>

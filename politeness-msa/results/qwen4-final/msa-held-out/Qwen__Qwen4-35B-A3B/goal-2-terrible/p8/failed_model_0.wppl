@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpwg58lgf6.wppl:94
+
+93|     // "Your cake was terrible," Heather said to Grace.
+94|     observe(heathers_utterance({speaker: 'heather', hearer: 'grace'}), "Your cake was terrible")
+    ----^
+95|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible utterances about cake quality
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Heather's actual feeling about the cake on a scale from 1 heart (worst) to 5 hearts (best).
+    var heathers_felt_hearts = mem(function(speaker) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Heather's communicative goal when responding to Grace's question.
+    // Each goal is equally likely a priori.
+    var heathers_goal = mem(function(speaker) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Given Heather's felt hearts and her communicative goal, she produces an utterance.
+    // The base mapping from hearts to words uses literal_meaning, but the goal modulates it:
+    // - Honest: use direct mapping with some noise
+    // - Nice: upgrade language (shift hearts perception upward)
+    // - Mean: downgrade language (shift hearts perception downward)
+    var heathers_utterance = function({speaker, hearer}) {
+      var hearts = heathers_felt_hearts(speaker)
+      var goal = heathers_goal(speaker)
+
+      // Compute how well each word describes the feeling, modulated by goal
+      var word_scores = mapIndexed(function(i, w) {
+        var lm = literal_meaning({word: w, hearts: hearts})
+        if (goal == 'honest') {
+          // Use direct mapping with some noise to allow natural variability
+          return Math.pow(lm, 0.7)
+        } else if (goal == 'nice') {
+          // Upgrade: evaluate as if the cake deserved more hearts (shift up by ~1.5 levels)
+          var upgraded_hearts = Math.min(hearts + 1.5, 5)
+          return Math.pow(literal_meaning({word: w, hearts: upgraded_hearts}), 1.0)
+        } else {
+          // Mean: downgrade: evaluate as if the cake deserved fewer hearts (shift down by ~1.5 levels)
+          var downgraded_hearts = Math.max(hearts - 1.5, 1)
+          return Math.pow(literal_meaning({word: w, hearts: downgraded_hearts}), 1.0)
+        }
+      }, words)
+
+      // Normalize scores into a probability distribution over words
+      var total = sum(word_scores)
+      var probs = map(function(s) { return s / total }, word_scores)
+
+      return categorical({vs: words, ps: probs})
+    }
+
+    // CONDITIONS
+    // Heather actually felt that Grace's cake deserved 2 out of 5 hearts.
+    condition(heathers_felt_hearts('heather') == 2)
+    // "Your cake was terrible," Heather said to Grace.
+    observe(heathers_utterance({speaker: 'heather', hearer: 'grace'}), "Your cake was terrible")
+
+    // QUERIES
+    // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: heathers_goal('heather') == 'honest',
+        query2: heathers_goal('heather') == 'nice',
+        query3: heathers_goal('heather') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

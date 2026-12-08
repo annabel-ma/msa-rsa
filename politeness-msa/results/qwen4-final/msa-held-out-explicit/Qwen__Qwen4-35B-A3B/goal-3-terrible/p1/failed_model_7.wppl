@@ -1,0 +1,199 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 122: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 4553,
+  lineNumber: 122,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Prior over hearts rating (1-5 scale)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over each goal weight (positive values; higher = stronger influence on word choice)
+var honestWeightPrior = function() {
+  gamma({shape: 2, scale: 2})
+}
+
+var niceWeightPrior = function() {
+  gamma({shape: 2, scale: 2})
+}
+
+var meanWeightPrior = function() {
+  gamma({shape: 2, scale: 2})
+}
+
+// Words Jake could say, ordered from most negative to most positive
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Speaker model: given true hearts and goal weights, choose an utterance via softmax
+// over weighted goal contributions.
+// - Honesty pushes toward the word whose literal meaning best matches the hearts rating.
+// - Niceness pushes toward positive-sounding words regardless of true rating.
+// - Meanness pushes toward negative-sounding words regardless of true rating.
+var speaker = function({hearts, honest_weight, nice_weight, mean_weight}) {
+  return Infer({method: 'enumerate', model: function() {
+    var log_probs = map(function(word) {
+      // How well this word honestly describes the feeling (0 to 1)
+      var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+      // Position-based scores for niceness and meanness (0 to 1 across word spectrum)
+      var idx = _.indexOf(words, word)
+      var nice_score = idx / (words.length - 1)   // 0 for terrible, 1 for amazing
+      var mean_score = 1 - nice_score              // 1 for terrible, 0 for amazing
+
+      // Combined utility: weighted sum of goal contributions
+      return honest_weight * honesty_score +
+             nice_weight * nice_score +
+             mean_weight * mean_score
+    }, words)
+
+    // Softmax over utilities with small uniform baseline to avoid zero probabilities
+    categorical({vs: words, ps: map(function(lp) { return Math.exp(lp) + 0.01 }, log_probs)})
+  }})
+}
+
+var model = function() {
+  // Draw latent variables using mem so they stay consistent within a sample
+  var hearts = mem(heartsPrior())
+  var honest_weight = mem(honestWeightPrior())
+  var nice_weight = mem(niceWeightPrior())
+  var mean_weight = mem(meanWeightPrior())
+
+  var state = {
+    hearts: hearts,
+    honest_weight: honest_weight,
+    nice_weight: nice_weight,
+    mean_weight: mean_weight
+  }
+
+  // CONDITIONS
+  // Jake actually felt that Kevin's solo deserved 3 out of 5 hearts.
+  condition(hearts === 3)
+  // "Your solo was terrible," Jake said to Kevin.
+  observe(speaker({hearts: hearts, honest_weight: honest_weight, nice_weight: nice_weight, mean_weight: mean_weight}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: state.honest_weight,
+    query2: state.nice_weight,
+    query3: state.mean_weight
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — I need to reconsider. The problem is that `condition(hearts === 3)` fails because when using rejection sampling, the probability of drawing exactly 3 from 5 options is only 20%, but combined with the `observe` call which also has low probability, all particles end up with zero weight. The real issue is that `mem(heartsPrior())` draws first, then `condition` filters — but with rejection sampling and many parameters, the joint probability becomes vanishingly small.
+
+Actually, re-reading the error more carefully: "All particles have zero weight" at the `condition` line suggests the issue might be that `literal_meaning` is returning unexpected values causing the `speaker` distribution to assign zero probability to "terrible", making the `observe` fail for ALL particles including those where hearts===3. But the error points to the condition line...
+
+Let me reconsider: the actual problem might be that `Math.exp(lp)` can overflow or produce Infinity/NaN when weights are large (gamma with shape=2, scale=2 can produce large values), causing the categorical to fail entirely. Let me fix by normalizing the logits before exponentiating.
+
+<START_WEBPPL_MODEL>
+// Prior over hearts rating (1-5 scale)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over each goal weight (positive values; higher = stronger influence on word choice)
+var honestWeightPrior = function() {
+  gamma({shape: 2, scale: 1})
+}
+
+var niceWeightPrior = function() {
+  gamma({shape: 2, scale: 1})
+}
+
+var meanWeightPrior = function() {
+  gamma({shape: 2, scale: 1})
+}
+
+// Words Jake could say, ordered from most negative to most positive
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Speaker model: given true hearts and goal weights, choose an utterance via softmax
+// over weighted goal contributions.
+var speaker = function({hearts, honest_weight, nice_weight, mean_weight}) {
+  return Infer({method: 'enumerate', model: function() {
+    var raw_scores = map(function(word) {
+      // How well this word honestly describes the feeling (0 to 1)
+      var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+      // Position-based scores for niceness and meanness (0 to 1 across word spectrum)
+      var idx = _.indexOf(words, word)
+      var nice_score = idx / (words.length - 1)   // 0 for terrible, 1 for amazing
+      var mean_score = 1 - nice_score              // 1 for terrible, 0 for amazing
+
+      // Combined utility: weighted sum of goal contributions
+      return honest_weight * honesty_score +
+             nice_weight * nice_score +
+             mean_weight * mean_score
+    }, words)
+
+    // Normalize scores to prevent overflow in exp
+    var max_score = max(raw_scores)
+    var shifted = map(function(s) { return s - max_score }, raw_scores)
+    var exps = map(function(s) { return Math.exp(s) + 0.001 }, shifted)
+    var total = sum(exps)
+    var probs = map(function(e) { return e / total }, exps)
+
+    categorical({vs: words, ps: probs})
+  }})
+}
+
+var model = function() {
+  // Draw latent variables using mem so they stay consistent within a sample
+  var hearts = mem(heartsPrior())
+  var honest_weight = mem(honestWeightPrior())
+  var nice_weight = mem(niceWeightPrior())
+  var mean_weight = mem(meanWeightPrior())
+
+  var state = {
+    hearts: hearts,
+    honest_weight: honest_weight,
+    nice_weight: nice_weight,
+    mean_weight: mean_weight
+  }
+
+  // CONDITIONS
+  // Jake actually felt that Kevin's solo deserved 3 out of 5 hearts.
+  condition(hearts === 3)
+  // "Your solo was terrible," Jake said to Kevin.
+  observe(speaker({hearts: hearts, honest_weight: honest_weight, nice_weight: nice_weight, mean_weight: mean_weight}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: state.honest_weight,
+    query2: state.nice_weight,
+    query3: state.mean_weight
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

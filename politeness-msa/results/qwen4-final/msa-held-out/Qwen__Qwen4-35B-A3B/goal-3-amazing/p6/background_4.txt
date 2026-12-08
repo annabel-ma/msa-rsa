@@ -1,0 +1,127 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Mika composed a song and asked Hailey for feedback. Mika's true feeling about the song is represented as a number of hearts from 1 to 5, where 1 is worst and 5 is best. We are told that Mika's true feeling was 3 hearts.
+
+Given Mika's true feeling (hearts), Mika chooses a goal for what to communicate: honest, nice, or mean. Each goal has a prior probability — we assume roughly equal priors unless there's reason otherwise.
+
+Given Mika's goal and true feeling, Mika selects a word from {terrible, bad, okay, good, amazing} to describe the song. The choice of word depends on both the true feeling and the communicative goal:
+- An honest speaker picks a word whose literal meaning matches their true feeling as closely as possible.
+- A nice speaker picks a word more positive than their true feeling warrants, aiming to make the listener feel better.
+- A mean speaker picks a word more negative than their true feeling warrants, perhaps to be critical or hurtful.
+
+The mapping from words to heart levels uses the `literal_meaning` function: each word has an associated "hearts" value indicating how well it describes a given feeling level. For example, "amazing" might correspond to 4-5 hearts, "good" to 3-4, "okay" to 2-3, "bad" to 1-2, "terrible" to 1.
+
+Hailey observes Mika's utterance ("amazing") but does not know Mika's true feeling or goal. She must infer Mika's goal by reasoning about which goal would most likely lead someone with 3 hearts of true feeling to say "amazing."
+
+The key inference: given that Mika truly felt 3 hearts and said "amazing," we update beliefs over Mika's goal. Saying "amazing" when you only feel 3 hearts is more consistent with being nice (inflating positivity) than being honest (which would yield a word matching 3 hearts like "okay" or "good") or being mean (which would produce a negative word).
+
+Causal chain:
+1. True feeling (hearts) — exogenous, conditioned at 3
+2. Goal — drawn from prior, independent of hearts
+3. Utterance — depends on both hearts and goal; the speaker picks the word that best serves their goal given their true feeling
+4. Listener (Hailey) infers goal from the observed utterance, knowing nothing else except the utterance itself (though in this case we condition on hearts=3)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- mika_hearts
+- mika_goal_prior
+- mika_goal
+  - depends on: mika_goal_prior
+- mika_said
+  - depends on: mika_hearts, mika_goal
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+// FUNCTIONS
+
+// Mika's true feeling: 1 to 5 hearts
+var mika_hearts = function(who) {
+    return mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    })();
+};
+
+// Prior over goals
+var mika_goal_prior = function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+};
+
+// Mika's goal
+var mika_goal = function() {
+    return mem(mika_goal_prior);
+};
+
+// Given hearts and goal, what word does Mika say?
+// Words map to heart values via literal_meaning
+var mika_said_distribution = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    // Each word has a "hearts" value representing its ideal feeling level
+    var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+    
+    if (goal === 'honest') {
+        // Pick the word closest to true hearts
+        var probs = map(words, function(w) {
+            var diff = Math.abs(wordHearts[w] - hearts);
+            return Math.exp(-2 * diff);
+        });
+        return categorical(probs, words);
+    } else if (goal === 'nice') {
+        // Pick a word more positive than true feeling
+        var probs = map(words, function(w) {
+            var diff = wordHearts[w] - hearts;
+            // Prefer words above true feeling; bonus for being more positive
+            if (diff >= 0) return Math.exp(-0.5 * diff);
+            return Math.exp(-3 * (-diff));
+        });
+        return categorical(probs, words);
+    } else { // mean
+        // Pick a word more negative than true feeling
+        var probs = map(words, function(w) {
+            var diff = hearts - wordHearts[w];
+            // Prefer words below true feeling; bonus for being more negative
+            if (diff >= 0) return Math.exp(-0.5 * diff);
+            return Math.exp(-3 * (-diff));
+        });
+        return categorical(probs, words);
+    }
+};
+
+var mika_said = function() {
+    var hearts = mika_hearts('hailey');
+    var goal = mika_goal();
+    return mika_said_distribution(hearts, goal);
+};
+
+// MODEL
+var model = function() {
+    // CONDITIONS
+    // Mika actually felt that Hailey's song deserved 3 out of 5 hearts.
+    condition(mika_hearts('hailey') == 3);
+    // "Your song was amazing," Mika said to Hailey.
+    observe(mika_said(), 'amazing');
+
+    // QUERIES
+    // Query 1: How likely do you think it is that Mika's goal was to be honest?
+    var q1 = Infer({method: 'enumerate', model: function() {
+        var h = mika_hearts('hailey');
+        condition(h == 3);
+        var g = mika_goal();
+        observe(mika_said_distribution(h, g), 'amazing');
+        return g;
+    }});
+    var honest_prob = expectation(q1, function(g) { return g === 'honest' ? 1 : 0; });
+
+    // Query 2: How likely do you think it is that Mika's goal was to be nice?
+    var nice_prob = expectation(q1, function(g) { return g === 'nice' ? 1 : 0; });
+
+    // Query 3: How likely do you think it is that Mika's goal was to be mean?
+    var mean_prob = expectation(q1, function(g) { return g === 'mean' ? 1 : 0; });
+
+    return {honest: honest_prob, nice: nice_prob, mean: mean_prob};
+};
+
+model();
+```
+<END_SCRATCHPAD>

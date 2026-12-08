@@ -1,0 +1,96 @@
+# score: 8.0
+<START_SCRATCHPAD>
+James baked cookies and asked James for feedback. James tasted the cookie and formed a genuine feeling about it, which can be described on a hearts scale from 1 (worst) to 5 (best). We are told James's true feeling was 4 hearts.
+
+When James chooses what to say, he balances three goals: honesty (telling Kyle how good the cookie really was), niceness (choosing words that make Kyle feel good), and meanness (choosing words that make Kyle feel bad). Each goal has a weight that varies by person and situation. The utterance James produces depends on both his true feeling and these goal weights.
+
+The available utterances are: terrible, bad, okay, good, amazing — corresponding to how well each word describes a given hearts level. We use the literal_meaning function to determine how well each word matches a given hearts value. For example, "terrible" is a poor description of 4 hearts (high hearts), while "amazing" is a good description of 4 hearts.
+
+An honest speaker picks the word that best matches their true feeling — i.e., the word whose literal meaning most closely corresponds to the actual hearts rating. A nice speaker picks the most positive-sounding word they can reasonably get away with, shifting upward from their true feeling. A mean speaker picks the most negative-sounding word, shifting downward. In practice, each goal contributes a scoring function over utterances given the true hearts, and the speaker combines these scores weighted by the importance of each goal.
+
+The listener (Kyle, or us) observes the utterance and reasons backward: given that James said "terrible," what must his goals have been? Since "terrible" is a very negative word and James's true feeling was quite positive (4 hearts), this utterance is inconsistent with honesty and niceness but consistent with meanness. So the posterior should strongly favor the mean goal.
+
+Key modeling decisions:
+- James's hearts: conditioned at 4.
+- Goal weights: drawn from some distribution (e.g., Dirichlet or uniform over simplex) representing how much each goal matters.
+- Speaker model: given hearts and goal weights, compute a probability distribution over utterances. For each candidate utterance, score it based on how well it serves each goal. The honest component favors the utterance closest to the true hearts; the nice component favors more positive utterances; the mean component favors more negative utterances. Combine via weighted mixture or softmax.
+- We observe the utterance "terrible" and infer the goal weights / which goal dominated.
+
+The speaker_said function takes the hearts value and returns a distribution over utterances, parameterized by the goal weights. We then observe that the output was "terrible."
+
+To query which goal was dominant, we can either marginalize over goal weights or define a categorical "dominant goal" variable. Given the structure, we can sample goal weights, compute the utterance distribution, and observe "terrible." Then queries ask about the posterior over which goal had highest weight or was most influential.
+
+Alternatively, we can model the speaker as choosing among strategies: with probability proportional to each goal's weight, the speaker follows that goal's recommendation. This gives a cleaner mapping to the queries about individual goals.
+
+Let's go with: sample goal weights (honest_weight, nice_weight, mean_weight) from a Dirichlet. For each goal, there is an optimal utterance given the true hearts. The speaker picks the utterance recommended by one of the goals, with probability proportional to that goal's weight. The "recommended utterance" for each goal is determined by comparing the utterance's desirability under that goal to the true hearts:
+- Honest: pick the utterance whose literal meaning best matches the true hearts.
+- Nice: pick the most positive utterance (or shift upward).
+- Mean: pick the most negative utterance (or shift downward).
+
+Actually, a cleaner approach: for each goal, compute a utility of each utterance given the hearts. The speaker samples a goal according to the weights, then picks the utterance that maximizes that goal's utility. This way, observing "terrible" tells us about the goal weights.
+
+Utility functions per goal:
+- Honest utility of saying word w when hearts = h: literal_meaning({word: w, hearts: h}) — how accurately the word describes the feeling.
+- Nice utility: prefer positive words regardless of truth. Could be modeled as the valence of the word itself (how positive the word is on its own), e.g., terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1.0.
+- Mean utility: prefer negative words. Valence inverted: terrible=1.0, bad=0.75, okay=0.5, good=0.25, amazing=0.0.
+
+Given hearts=4, the honest choice would be "good" or "amazing", the nice choice would also be "amazing" (most positive), and the mean choice would be "terrible". So observing "terrible" strongly suggests the mean goal was selected.
+
+For querying individual goal likelihoods, we can report the posterior probability that each goal had the highest weight, or simply the posterior marginal of each weight being above average. Alternatively, we can introduce a categorical "dominant_goal" variable equal to whichever goal had the highest weight, and query its posterior.
+
+But looking at the code structure, james_goal('honest') etc. suggests we need a function that returns the probability associated with each goal. Perhaps the simplest approach: model a single categorical variable "goal" with three options, drawn from a prior, and the speaker follows that goal. Then james_goal(goal_name) returns the posterior probability of that goal.
+
+Let's use: goal ~ categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']). Speaker picks utterance based on goal and hearts. Observe "terrible". Query posterior over goal.
+
+This is clean and directly maps to the queries.
+
+Concepts:
+- james_hearts: James's true feeling (conditioned at 4)
+- goal: which goal James followed (categorical over honest/nice/mean)
+- utterance_utility: utility of each utterance under each goal given hearts
+- chosen_utterance: the utterance James says, determined by goal and hearts
+- speaker_said: function returning the distribution over utterances given hearts (marginalizing over goal)
+- james_goal: function returning posterior probability of a named goal
+
+Wait, but the code uses observe(speaker_said(4), "terrible") and condition(james_hearts('james') == 4). Let me reconcile.
+
+james_hearts is a function that returns the hearts value. It's conditioned at 4.
+speaker_said(hearts) returns a distribution over utterances given the hearts value. Inside, it samples a goal and picks the utterance accordingly.
+james_goal(goal_name) returns the posterior probability that the goal was goal_name.
+
+<START_CONCEPT_TRACE>
+- utteranceValence
+  - purpose: assigns each utterance a positivity score (terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1.0)
+
+- honestUtility
+  - depends on: literal_meaning
+  - purpose: how accurately an utterance describes the true hearts
+
+- niceUtility
+  - depends on: utteranceValence
+  - purpose: how positive the utterance is (higher = nicer)
+
+- meanUtility
+  - depends on: utteranceValence
+  - purpose: how negative the utterance is (higher = meaner)
+
+- chooseUtterance
+  - depends on: honestUtility, niceUtility, meanUtility
+  - purpose: given hearts and a goal, deterministically pick the best utterance for that goal
+
+- james_hearts
+  - purpose: James's true feeling about the cookie on a 1-5 hearts scale
+
+- goal
+  - depends on: nothing (prior categorical over honest, nice, mean)
+
+- speaker_said
+  - depends on: james_hearts, goal, chooseUtterance
+  - purpose: returns distribution over utterances given hearts, sampling goal and picking utterance
+
+- james_goal
+  - depends on: goal
+  - purpose: returns posterior probability that James's dominant goal was the named goal
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+<END_SCRATCHPAD>

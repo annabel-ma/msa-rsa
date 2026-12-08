@@ -1,0 +1,92 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpbood368e.wppl:66
+
+65|             var goal_draw = goal
+66|             var utterance = categorical(utterances)
+    ----------------------------^
+67|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Oliver's actual feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    var olivers_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Oliver's communicative goal: honest (convey true opinion), nice (inflate assessment), or mean (deflate assessment).
+    var olivers_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // The set of possible utterances Oliver could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given a goal and true hearts rating, Oliver chooses an utterance.
+    // For each candidate word, compute how well it matches his true feeling (via literal_meaning),
+    // then adjust the match based on his goal:
+    //   - honest: use the literal match directly
+    //   - nice: boost positive words (those matching higher hearts) relative to his true feeling
+    //   - mean: boost negative words (those matching lower hearts) relative to his true feeling
+    var speaker = function({goal, hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var goal_draw = goal
+            var utterance = categorical(utterances)
+
+            // How well this word describes his true feeling (0 to 1).
+            var match = literal_meaning({word: utterance, hearts: hearts})
+
+            // Adjust the log-probability based on goal.
+            if (goal_draw === 'honest') {
+                // Honest speakers pick the word that best matches their true feeling.
+                factor(Math.log(match + 0.01))
+            } else if (goal_draw === 'nice') {
+                // Nice speakers inflate: they prefer words that describe the song more positively
+                // than their true feeling warrants. We boost words whose implied hearts exceed
+                // the true hearts.
+                var implied_hearts = _.findIndex(function(h) { return literal_meaning({word: utterance, hearts: h}) >= 0.5 }, [1, 2, 3, 4, 5])
+                var inflation = implied_hearts - hearts
+                // Higher inflation gives more utility for being nice, but there is noise.
+                factor(inflation * 0.8 + Math.log(match + 0.01) * 0.3)
+            } else {
+                // Mean speakers deflate: they prefer words that describe the song more negatively
+                // than warranted, to hurt the listener's feelings.
+                var implied_hearts_mean = _.findIndex(function(h) { return literal_meaning({word: utterance, hearts: h}) >= 0.5 }, [1, 2, 3, 4, 5])
+                var deflation = hearts - implied_hearts_mean
+                factor(deflation * 0.8 + Math.log(match + 0.01) * 0.3)
+            }
+
+            return utterance
+        }})
+    }
+
+    // CONDITIONS
+    // Oliver actually felt that Robert's song deserved 2 out of 5 hearts.
+    condition(olivers_hearts('oliver') == 2)
+    // "Your song was amazing," Oliver said to Robert.
+    observe(speaker({goal: olivers_goal(), hearts: olivers_hearts('oliver')}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Oliver said, how likely do you think it is that Oliver's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: olivers_goal() === 'honest',
+        query2: olivers_goal() === 'nice',
+        query3: olivers_goal() === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

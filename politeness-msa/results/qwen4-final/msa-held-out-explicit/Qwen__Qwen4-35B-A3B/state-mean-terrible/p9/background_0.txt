@@ -1,0 +1,94 @@
+# score: 7.0
+<START_SCRATCHPAD>
+The state is how Barbara actually felt about Stephanie's review, on a scale from 1 heart (worst) to 5 hearts (best). We can model this as a uniform prior over {1,2,3,4,5} since we have no information about Barbara's true feelings before hearing what she said.
+
+Barbara has three communicative goals that vary by person and situation: honesty (tell the truth about how good the work was), niceness (make the person feel good), and meanness (make the person feel bad). Each goal has an associated weight that differs from person to person and situation to situation. We model these as random draws, e.g., each goal's importance drawn from some distribution (like a Dirichlet or independent uniform/normal distributions). The condition tells us Barbara wanted to be mean, so we condition on the meanness weight being high (or simply that meanness was her dominant goal).
+
+When Barbara chooses what to say, she picks from five utterances: "terrible," "bad," "okay," "good," "amazing." Her choice depends on both her true feeling (the state) and her goals. A pragmatic speaker model works here: for each possible utterance, we compute the expected utility under Barbara's goals. 
+
+- Honesty: choosing a word whose literal meaning matches her true feeling well. The function `literal_meaning({word: w, hearts: h})` gives how well word w describes a feeling of h hearts. So the honesty score for saying word w when feeling h hearts is `literal_meaning({word: w, hearts: h})`.
+- Niceness: choosing words that make Stephanie feel good. Saying "amazing" or "good" makes the recipient feel better; saying "terrible" or "bad" makes them feel worse. The niceness score for saying word w is roughly how positive the word is — we can think of it as `1 - literal_meaning({word: w, hearts: 3})` or more directly as the valence of the word. Actually, niceness means wanting the recipient to feel good, so saying positive words scores high on niceness. We can model the niceness value of each word as its position on the positivity scale: terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1.0.
+- Meanness: choosing words that make the recipient feel bad. This is the inverse of niceness: terrible scores highest on meanness, amazing scores lowest.
+
+Barbara's overall utility for saying word w given true feeling h is:
+utility(w, h) = honesty_weight * literal_meaning({word: w, hearts: h}) + niceness_weight * pos(w) + meanness_weight * (1 - pos(w))
+
+where pos(w) maps each word to its positivity level.
+
+Barbara then chooses the utterance with the highest utility (possibly with some softmax noise, or deterministically picking the argmax).
+
+Since we condition on Barbara wanting to be mean, the meanness weight should be high relative to other weights. We can model this by conditioning on the meanness weight being the largest among the three, or by drawing all three weights and conditioning on meanness being dominant.
+
+Actually, let me reconsider. The condition says "Barbara wanted to be mean." This could mean meanness was her primary/dominant goal. We can draw three weights (honesty, niceness, meanness) from some distribution and condition that meanness is the maximum. Or we could set up the weights such that one is conditioned to be high.
+
+A cleaner approach: draw three goal weights independently from a uniform distribution (e.g., Uniform(0,1)). Then condition that the meanness weight is the highest of the three. Barbara then picks the utterance that maximizes her weighted utility.
+
+For the listener (Stephanie, and for our inference), we need to reason backwards: given that Barbara said "terrible" and we know she wanted to be mean, what does this tell us about her true feeling? Since meanness dominates, Barbara would say "terrible" regardless of her true feeling (because "terrible" maximizes the meanness component). So the observation might not update our belief much about her true feeling — but if there's still some honesty component, saying "terrible" is slightly more likely when she genuinely felt it was terrible, which would push our inference slightly toward lower hearts.
+
+Wait, but we're the listeners inferring Barbara's state. We don't observe Barbara's internal goals directly (except through the condition). Let me restructure:
+
+The model structure:
+1. Draw Barbara's true feeling (state): uniform over {1,2,3,4,5}
+2. Draw Barbara's goal weights: honesty, niceness, meanness (each ~ Uniform(0,1))
+3. Condition: meanness is the highest weight (Barbara wanted to be mean)
+4. Given state and goal weights, Barbara computes utility for each utterance and picks the best one (argmax, possibly with softmax)
+5. Observe: Barbara said "terrible"
+
+The query asks for the posterior over state given the observation and the condition.
+
+Let me think about the concept trace:
+
+- statePrior: uniform over {1,2,3,4,5}
+- goalWeights: draws for honesty, niceness, meanness weights
+- wordPositivity: mapping from words to positivity values (this is deterministic, doesn't need to be a concept)
+- speakerUtility: function of state and goal weights giving utility for each word
+- speaker: function that, given state and goal weights, returns a distribution over utterances (using factor() in a nested Infer)
+- said: the observed utterance
+- wanted_to_be_mean: whether meanness is the dominant goal
+
+Let me refine:
+
+- statePrior
+- goalWeights  
+- wanted_to_be_mean (depends on goalWeights)
+- speakerUtility (depends on statePrior, goalWeights)
+- speaker (depends on speakerUtility)
+- said (depends on speaker)
+
+Actually, looking at the code translation more carefully:
+
+```
+condition(wanted_to_be_mean('barbara'))
+observe(said('barbara', 'stephanie'), "terrible")
+```
+
+So `wanted_to_be_mean` is a function of a person name, and `said` is a function of (speaker, listener). These are memoized functions inside the model.
+
+Let me structure the concepts:
+
+- statePrior: prior over Barbara's true feeling (hearts 1-5)
+- goalWeights: the three goal weights (honesty, niceness, meanness)
+- wanted_to_be_mean: whether meanness is the dominant goal, depends on goalWeights
+- speakerUtility: utility of each utterance given state and goal weights
+- speaker: distribution over what Barbara says, depends on speakerUtility
+- said: the actual utterance, depends on speaker
+
+<START_CONCEPT_TRACE>
+- statePrior
+
+- goalWeights
+
+- wanted_to_be_mean
+  - depends on: goalWeights
+
+- speakerUtility
+  - depends on: statePrior, goalWeights
+
+- speaker
+  - depends on: speakerUtility
+
+- said
+  - depends on: speaker
+</END_CONCEPT_TRACE>
+</START_SCRATCHPAD>
+<END_SCRATCHPAD>

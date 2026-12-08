@@ -1,0 +1,96 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 61: You tried to assign to a field of result, but you can only assign to fields of globalStore
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by Frank & Goodman (2012) RSA model and the literal_meaning helper.
+
+// The words Stephanie could use, mapped to their corresponding heart levels (1-5).
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var word_to_heart = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+// Prior over Stephanie's true feeling about the review (1 to 5 hearts), uniform.
+var statePrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// How well each word literally describes a given heart level, using the provided helper.
+// Returns a mapping from word to its literal meaning score for a given heart level.
+var literalMeanings = function(hearts) {
+  var scores = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, utterances)
+  // Return as an object keyed by word
+  var result = {}
+  forEachIndex(function(i, word) {
+    result[word] = scores[i]
+  }, utterances)
+  return result
+}
+
+// Speaker utility: how attractive it is for Stephanie to say a given word,
+// depending on her true feeling (state) and whether she wants to be nice.
+// When not nice: utility = literal match quality of the word for her true feeling.
+// When nice: utility = literal match + niceness bonus proportional to the word's positivity.
+var speakerUtility = function({state, wanted_to_be_nice, utterance}) {
+  var meanings = literalMeanings(state)
+  var base_utility = meanings[utterance]
+  var niceness_bonus = wanted_to_be_nice ? 0.3 * word_to_heart[utterance] : 0
+  return base_utility + niceness_bonus
+}
+
+// Pragmatic speaker model: Stephanie chooses what to say based on her true feeling
+// and her desire to be nice. She picks the utterance with probability proportional
+// to exp(alpha * utility).
+var alpha = 1
+
+var speaker_said = cache(function({state, wanted_to_be_nice}) {
+  return Infer({method: 'enumerate', model: function() {
+    var utterance = uniformDraw(utterances)
+    var util = speakerUtility({state: state, wanted_to_be_nice: wanted_to_be_nice, utterance: utterance})
+    factor(alpha * util)
+    return utterance
+  }})
+})
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Stephanie's true feeling about the review (1 to 5 hearts).
+  var state = statePrior()
+
+  // Whether Stephanie wanted to be nice (binary social motivation).
+  var wanted_to_be_nice = flip(0.5)
+
+  // CONDITIONS
+  // Stephanie wanted to be nice.
+  condition(wanted_to_be_nice)
+  // "Your review was okay," Stephanie said to Barbara.
+  observe(speaker_said({state: state, wanted_to_be_nice: wanted_to_be_nice}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt about Barbara's review?
+  return {
+    query1: state
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

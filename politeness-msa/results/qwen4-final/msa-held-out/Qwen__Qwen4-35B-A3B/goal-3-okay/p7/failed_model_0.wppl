@@ -1,0 +1,97 @@
+/* ERROR:
+ReferenceError: indexOf is not defined
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     ----------------------------------------------------------^
+203| }
+
+    at /tmp/tmp5bcgoefv.wppl:72
+
+71|         var words = ["terrible", "bad", "okay", "good", "amazing"]
+72|         var rawScores = map(function(word) {
+    ------------------------^
+73|             var lm = literal_meaning({word: word, hearts: hearts})
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // James's intrinsic feeling about the app: 1 heart (worst) to 5 hearts (best).
+    // Kyle had no idea what people thought, so we use a uniform prior over heart ratings.
+    var james_hearts = mem(function({speaker}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior distribution over communicative goals.
+    // People are generally more likely to be honest or nice than mean.
+    var goalPrior = function() {
+        return categorical({
+            ps: [0.6, 0.3, 0.1],
+            vs: ["honest", "nice", "mean"]
+        })
+    }
+
+    // James's communicative goal for this utterance.
+    var james_goal = mem(function({speaker}) {
+        return goalPrior()
+    })
+
+    // Maps (hearts, goal) to a distribution over words {terrible, bad, okay, good, amazing}.
+    // Uses literal_meaning to compute how well each word matches the true feeling,
+    // then adjusts the match based on the speaker's goal:
+    //   - Honest: uses the literal meaning directly (minimal distortion).
+    //   - Nice: shifts toward positive words (upward distortion).
+    //   - Mean: shifts toward negative words (downward distortion).
+    var wordFromHeartsAndGoal = function({hearts, goal}) {
+        var words = ["terrible", "bad", "okay", "good", "amazing"]
+        var rawScores = map(function(word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+            if (goal == "honest") {
+                // Honest speakers report their true feeling; sharpen the distribution
+                return Math.pow(lm, 8) + 0.001
+            } else if (goal == "nice") {
+                // Nice speakers shift upward: boost words that rate higher than true feeling
+                var wordHeartLevel = indexOf(words, word) + 1
+                var shift = wordHeartLevel - hearts
+                return Math.pow(lm, 3) * Math.exp(0.5 * shift)
+            } else {
+                // Mean speakers shift downward: boost words that rate lower than true feeling
+                var wordHeartLevel = indexOf(words, word) + 1
+                var shift = hearts - wordHeartLevel
+                return Math.pow(lm, 3) * Math.exp(0.5 * shift)
+            }
+        }, words)
+        return categorical({vs: words, ps: rawScores})
+    }
+
+    // Returns a distribution over what the speaker would say to the listener,
+    // marginalizing over the speaker's goal given their true feeling.
+    var james_said_to_kyle = function({speaker, listener}) {
+        var hearts = james_hearts({speaker: speaker})
+        var goal = james_goal({speaker: speaker})
+        return wordFromHeartsAndGoal({hearts: hearts, goal: goal})
+    }
+
+    // CONDITIONS
+    // James actually felt that Kyle's app deserved 3 out of 5 hearts.
+    condition(james_hearts({speaker: 'james'}) == 3)
+    // "Your app was okay," James said to Kyle.
+    observe(james_said_to_kyle({speaker: 'james', listener: 'kyle'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: james_goal({speaker: 'james'}) == "honest",
+        query2: james_goal({speaker: 'james'}) == "nice",
+        query3: james_goal({speaker: 'james'}) == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

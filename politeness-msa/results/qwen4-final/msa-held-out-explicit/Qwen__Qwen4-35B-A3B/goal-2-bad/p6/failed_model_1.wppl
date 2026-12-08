@@ -1,0 +1,91 @@
+/* ERROR:
+ReferenceError: flatten is not defined
+    at /tmp/tmp81vepxnl.wppl:96
+
+95|         var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+96|         var probs = word_distribution(hearts_val, honesty, niceness, meanness)
+    --------------------^
+97|         return categorical(probs, words)
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Barbara's actual feeling about the app on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Barbara's three communicative goals, each varying from 0 (not active) to 1 (fully dominant).
+    // These differ from person to person and situation to situation.
+    var honesty_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    var niceness_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    var meanness_goal = mem(function(person) {
+        return categorical([0.3, 0.4, 0.3], [0, 0.5, 1])
+    })
+
+    // Compute the probability distribution over possible words given hearts and goals.
+    // Uses literal_meaning to get how well each word matches the actual feeling,
+    // then combines goal-driven logits via softmax.
+    var word_distribution = function(hearts_val, honesty, niceness, meanness) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var word_probs = map(function(w) {
+            var h = literal_meaning({word: w, hearts: hearts_val})
+            // Honesty: prefer words that match actual feeling (high h -> high score)
+            var logit_honesty = (h - 0.5) * 6 * honesty
+            // Niceness: prefer words more positive than actual feeling (low h -> high score)
+            var logit_nice = (0.5 - h) * 6 * niceness
+            // Meanness: prefer words more negative than actual feeling (reverse pattern)
+            var logit_mean = (h - 0.5) * (-6) * meanness
+            // Baseline/uniform component (score = 0)
+            var scores = [logit_honesty, logit_nice, logit_mean, 0]
+            // Softmax normalization using Math.max (not the custom max helper)
+            var max_score = Math.max.apply(null, scores)
+            var exps = map(function(s) { return Math.exp(s - max_score) }, scores)
+            var sum_exps = sum(exps)
+            return map(function(e) { return e / sum_exps }, exps)
+        }, words)
+        var flat_probs = flatten(word_probs)
+        var normalized = map(function(p) { return p / sum(flat_probs) }, flat_probs)
+        return normalized
+    }
+
+    // Speaker model: returns a distribution over what words could be said
+    // given a person's hearts and goals.
+    var speaker_said = function({person}) {
+        var hearts_val = hearts(person)
+        var honesty = honesty_goal(person)
+        var niceness = niceness_goal(person)
+        var meanness = meanness_goal(person)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var probs = word_distribution(hearts_val, honesty, niceness, meanness)
+        return categorical(probs, words)
+    }
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's app deserved 2 out of 5 hearts.
+    condition(hearts('barbara') == 2)
+
+    // "Your app was bad," Barbara said to Stephanie.
+    observe(speaker_said({person: 'barbara'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honesty_goal('barbara'),
+        query2: niceness_goal('barbara'),
+        query3: meanness_goal('barbara')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,208 @@
+<START_SCRATCHPAD>
+The scenario involves a speaker (Larry) who has watched a movie and is asked by the filmmaker (Matt) for their opinion. Larry must choose a word from a scale of five options: terrible, bad, okay, good, or amazing. These words correspond to different levels of how well they describe the true quality of the movie.
+
+First, we establish Larry's true belief about the movie quality. This is represented as a number of "hearts" on a scale of 1 to 5, where 1 is worst and 5 is best. In this specific case, it is conditioned to be 2 hearts.
+
+Next, we model Larry's communicative goals. Larry balances three potential goals: being honest (telling the truth), being nice (making Matt feel good), and being mean (making Matt feel bad). Each goal has an associated weight or importance that varies by person and situation. These weights determine which goal Larry prioritizes when choosing his words. We can model this as a categorical choice over the set of goals {honest, nice, mean}.
+
+Given Larry's chosen goal and his true feeling (hearts), he selects a word. 
+- If the goal is 'honest', the probability of saying a word is determined by how accurately that word describes the true heart rating (using `literal_meaning`).
+- If the goal is 'nice', the probability is higher for words that are positive (good, amazing) regardless of the truth, or perhaps words that flatter the creator.
+- If the goal is 'mean', the probability is higher for negative words (terrible, bad) regardless of the truth.
+
+Finally, Matt observes the word Larry said ("amazing"). The queries ask us to infer the underlying goal (honest, nice, or mean) based on this observation and the known heart rating.
+
+<START_CONCEPT_TRACE>
+- larry_hearts
+- larry_goal
+- larry_said
+</END_CONCEPT_TRACE>
+</START_SCRATCHPAD>
+
+```webppl
+var larry_hearts = function() {
+  // Larry's actual feeling about the movie, 1 to 5 hearts.
+  // Conditioned to be 2 in the main model.
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+var larry_goal = function() {
+  // Larry's primary communicative goal.
+  // Could be honest, nice, or mean.
+  // Uniform prior over goals if no other info.
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+}
+
+var larry_said = function(hearts, goal) {
+  // Larry chooses a word to say based on his hearts and goal.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // Helper to get the literal meaning score of a word for the given hearts
+  // literal_meaning returns a value between 0 and 1 representing fit.
+  // We need to map words to hearts to check fit? 
+  // The prompt says: literal_meaning({word: 'good', hearts: 4}) returns how well a word describes a feeling.
+  // So we compute the fit for each word given the actual hearts.
+  
+  var fits = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, words)
+
+  // Define probabilities based on the goal
+  
+  if (goal == 'honest') {
+    // Honest speaker wants the word to match the truth.
+    // Probability proportional to the fit.
+    // Add small epsilon to avoid zero probs if fit is 0.
+    var eps = 0.01
+    var probs_with_eps = map(function(f) { return f + eps }, fits)
+    return categorical(probs_with_eps, words)
+    
+  } else if (goal == 'nice') {
+    // Nice speaker wants to make the person feel good.
+    // They prefer positive words: good, amazing.
+    // Maybe less so for okay, terrible, bad.
+    // We can assign base utilities to words for being 'nice'.
+    // Let's say: amazing=1.0, good=0.8, okay=0.2, bad=0.1, terrible=0.0
+    // We can also mix in honesty slightly, but mostly driven by positivity.
+    var niceness = {'amazing': 1.0, 'good': 0.8, 'okay': 0.2, 'bad': 0.1, 'terrible': 0.0}
+    var utils = map(function(w) { return niceness[w] }, words)
+    // Convert utilities to probabilities via softmax or just normalization
+    // Simple normalization with epsilon
+    var eps = 0.01
+    var probs_with_eps = map(function(u) { return u + eps }, utils)
+    return categorical(probs_with_eps, words)
+    
+  } else { // goal == 'mean'
+    // Mean speaker wants to make the person feel bad.
+    // Prefers negative words: terrible, bad.
+    var meanness = {'terrible': 1.0, 'bad': 0.8, 'okay': 0.2, 'good': 0.1, 'amazing': 0.0}
+    var utils = map(function(w) { return meanness[w] }, words)
+    var eps = 0.01
+    var probs_with_eps = map(function(u) { return u + eps }, utils)
+    return categorical(probs_with_eps, words)
+  }
+}
+
+var model = function() {
+  // 1. Determine Larry's true feeling
+  var hearts = mem(larry_hearts())
+  
+  // 2. Determine Larry's goal
+  var goal = mem(larry_goal())
+  
+  // 3. Determine what Larry says
+  var said = mem(larry_said(hearts, goal))
+  
+  // CONDITIONS
+  // Larry actually felt that Matt's movie deserved 2 out of 5 hearts.
+  condition(hearts == 2)
+  
+  // "Your movie was amazing," Larry said to Matt.
+  observe(said, "amazing")
+  
+  // QUERIES
+  // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest?
+  var q1 = Infer({method: 'enumerate', model: function() { return goal }})
+  var p_honest = q1.score('honest') // Wait, score returns log prob. Need probability.
+  // Actually, let's just return the distribution for the query interface to handle, 
+  // or calculate the probability explicitly if needed.
+  // The standard way in these problems is to return the variable or expression.
+  // But since I need to provide the code block, I will structure it to allow querying.
+  
+  // For the purpose of the final output format requested in similar tasks, 
+  // usually we just define the variables. 
+  // However, the prompt asks me to "write code to model and answer".
+  // I will return the posterior distribution for the goal.
+  
+  return {
+    goal_posterior: Infer({method: 'enumerate', model: function() { return goal }})
+  }
+}
+
+// To specifically answer the queries as probabilities:
+var run_queries = function() {
+   var posterior = Infer({method: 'enumerate', model: model})
+   
+   // Extract the goal distribution
+   // Note: In WebPPL Infer returns a distribution over the returned object.
+   // We need to access the 'goal' inside that distribution.
+   // Actually, simpler approach for the user:
+   
+   var goal_dist = Infer({method: 'enumerate', model: function() {
+      var hearts = mem(larry_hearts())
+      var goal = mem(larry_goal())
+      var said = mem(larry_said(hearts, goal))
+      condition(hearts == 2)
+      observe(said, "amazing")
+      return goal
+   }})
+   
+   print("Probability of Honest:", goal_dist.score('honest')) // Log prob
+   // To get linear probability:
+   var probs = {}
+   goal_dist.samples().forEach(function(sample) {
+     probs[sample] = (probs[sample] || 0) + 1/goal_dist.size() // Rough estimate if sampling
+   })
+   // Better: use .factor or just rely on the fact that we want the distribution.
+   
+   return goal_dist
+}
+
+// Final Model Structure for the User
+var larry_hearts_model = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+var larry_goal_model = function() {
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+}
+
+var larry_utterance_model = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // Calculate literal fit for honesty
+  var fits = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, words)
+  
+  if (goal === 'honest') {
+    // Proportional to fit. Add smoothing.
+    var smooth_fits = map(function(f) { return f + 0.05 }, fits)
+    return categorical(smooth_fits, words)
+  } else if (goal === 'nice') {
+    // Prefer positive words. 
+    // Utilities for 'niceness'
+    var nice_utils = [0.0, 0.1, 0.3, 0.8, 1.0] // terrible, bad, okay, good, amazing
+    var smooth_nice = map(function(u) { return u + 0.05 }, nice_utils)
+    return categorical(smooth_nice, words)
+  } else {
+    // Prefer negative words.
+    // Utilities for 'meanness'
+    var mean_utils = [1.0, 0.8, 0.3, 0.1, 0.0] // terrible, bad, okay, good, amazing
+    var smooth_mean = map(function(u) { return u + 0.05 }, mean_utils)
+    return categorical(smooth_mean, words)
+  }
+}
+
+var main_model = function() {
+  var hearts = mem(larry_hearts_model())
+  var goal = mem(larry_goal_model())
+  var said = mem(larry_utterance_model(hearts, goal))
+  
+  // Condition: Larry felt 2 hearts
+  condition(hearts == 2)
+  
+  // Observation: Larry said "amazing"
+  observe(said, "amazing")
+  
+  return {
+    goal: goal,
+    hearts: hearts,
+    said: said
+  }
+}
+
+// The queries ask for the probability of the goal being honest, nice, or mean.
+// We can run inference on main_model and look at the marginal distribution of 'goal'.
+```
+<END_SCRATCHPAD>

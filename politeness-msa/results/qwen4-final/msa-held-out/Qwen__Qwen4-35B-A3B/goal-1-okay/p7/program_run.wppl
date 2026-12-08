@@ -1,0 +1,156 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank, M.C. & Goodman, M.D. (2012). Predicting pragmatic reasoning in language games.
+
+// The set of utterances Albert could use
+var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// Heart levels corresponding to each utterance (1-5 scale)
+var utterance_to_hearts = {
+  "terrible": 1,
+  "bad": 2,
+  "okay": 3,
+  "good": 4,
+  "amazing": 5
+}
+
+// Prior over how many hearts Albert actually feels about the dance (uniform over 1-5)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over Albert's communicative goal (equally likely)
+var goalPrior = function() {
+  return uniformDraw(["honest", "nice", "mean"])
+}
+
+// Given true hearts and a goal, compute the probability distribution over utterances.
+// - honest: says the word that best matches his true feeling (via literal_meaning), with some noise
+// - nice: shifts toward more positive words than his true feeling warrants
+// - mean: shifts toward more negative words than his true feeling warrants
+var speakerUtteranceDistribution = function(hearts, goal) {
+  // Compute how well each utterance describes the true feeling using literal_meaning
+  var literalScores = map(function(utt) {
+    return literal_meaning({word: utt, hearts: hearts})
+  }, utterances)
+
+  if (goal == "honest") {
+    // Honest speaker: probability proportional to how well each word matches the true feeling
+    // Use scores raised to a power to sharpen around the best match
+    var sharpness = 5
+    var probs = map(function(s) { return Math.pow(s + 0.01, sharpness) }, literalScores)
+    var total = sum(probs)
+    var normalizedProbs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalizedProbs})
+  } else if (goal == "nice") {
+    // Nice speaker: shifts perception upward — evaluates words as if hearts were higher
+    // Add a bonus to hearts to simulate wanting to say something nicer
+    var shiftedHearts = Math.min(hearts + 2, 5)
+    var shiftedScores = map(function(utt) {
+      return literal_meaning({word: utt, hearts: shiftedHearts})
+    }, utterances)
+    var sharpness = 3
+    var probs = map(function(s) { return Math.pow(s + 0.01, sharpness) }, shiftedScores)
+    var total = sum(probs)
+    var normalizedProbs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalizedProbs})
+  } else {
+    // Mean speaker: shifts perception downward — evaluates words as if hearts were lower
+    var shiftedHearts = Math.max(hearts - 2, 1)
+    var shiftedScores = map(function(utt) {
+      return literal_meaning({word: utt, hearts: shiftedHearts})
+    }, utterances)
+    var sharpness = 3
+    var probs = map(function(s) { return Math.pow(s + 0.01, sharpness) }, shiftedScores)
+    var total = sum(probs)
+    var normalizedProbs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalizedProbs})
+  }
+}
+
+// Albert's actual feeling about the dance (in hearts, 1-5)
+var albert_hearts = mem(function(topic) {
+  return heartsPrior()
+})
+
+// Albert's communicative goal when speaking
+var albert_goal = mem(function(topic) {
+  return goalPrior()
+})
+
+// What Albert says given his true feeling and goal
+var speaker_said = function({speaker, listener, topic}) {
+  var hearts = albert_hearts(topic)
+  var goal = albert_goal(topic)
+  return Infer({method: 'enumerate', model: function() {
+    return speakerUtteranceDistribution(hearts, goal)
+  }})
+}
+
+var model = function() {
+  // Draw Albert's true feeling and goal
+  var hearts = albert_hearts('dance')
+  var goal = albert_goal('dance')
+
+  // CONDITIONS
+  // Albert actually felt that Frank's dance deserved 1 out of 5 hearts.
+  condition(albert_hearts('dance') == 1)
+  // "Your dance was okay," Albert said to Frank.
+  observe(speaker_said({speaker: 'albert', listener: 'frank', topic: 'dance'}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Albert said, how likely do you think it is that Albert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: albert_goal('dance') == "honest",
+    query2: albert_goal('dance') == "nice",
+    query3: albert_goal('dance') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

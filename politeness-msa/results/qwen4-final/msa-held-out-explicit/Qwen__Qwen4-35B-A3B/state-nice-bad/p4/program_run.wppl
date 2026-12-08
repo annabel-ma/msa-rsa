@@ -1,0 +1,130 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Prior over how many hearts John felt about the monologue (1=worst, 5=best).
+    // Most performances are neither great nor terrible, so centered around 3.
+    var feelingPrior = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goals prior: each goal (honest, nice, mean) is drawn independently from a Beta distribution.
+    // Higher values mean that goal matters more to the speaker.
+    var goalsPrior = mem(function() {
+      return {
+        honest: beta(1, 2),
+        nice: beta(1, 2),
+        mean: beta(1, 2)
+      }
+    })
+
+    // Speaker model: given a feeling (in hearts) and goals, choose an utterance.
+    // Returns a distribution over words using Infer so observe() works correctly.
+    var speaker = function(feeling, goals) {
+      return Infer({method: 'enumerate', model: function() {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var wordHearts = [1, 2, 3, 4, 5]
+
+        var logProbs = mapIndexed(function(i, word) {
+          // How literally appropriate is this word for the true feeling?
+          var lm = literal_meaning({word: word, hearts: feeling})
+
+          // How much does saying this word serve each goal?
+          // Nice goal: prefer words that rate higher than the true feeling
+          var niceScore = Math.exp(0.5 * (wordHearts[i] - feeling))
+          // Mean goal: prefer words that rate lower than the true feeling
+          var meanScore = Math.exp(0.5 * (feeling - wordHearts[i]))
+          // Honest goal: just the literal meaning
+          var honestScore = lm
+
+          // Combine weighted by goal strengths
+          var score = goals.honest * Math.log(lm + 0.01)
+                    + goals.nice * Math.log(niceScore + 0.01)
+                    + goals.mean * Math.log(meanScore + 0.01)
+
+          return score
+        }, words)
+
+        // Normalize log-probs to probabilities
+        var maxLP = max(function(x) { return x }, logProbs)
+        var probs = map(function(lp) { return Math.exp(lp - maxLP) }, logProbs)
+        var total = sum(probs)
+        var normalizedProbs = map(function(p) { return p / total }, probs)
+
+        return categorical({vs: words, ps: normalizedProbs})
+      }})
+    }
+
+    // Check whether niceness is the dominant goal among the three
+    var wanted_to_be_nice = function(person) {
+      var goals = goalsPrior()
+      return goals.nice >= goals.honest && goals.nice >= goals.mean
+    }
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's monologue?
+    var johns_feeling = feelingPrior()
+
+    // Draw John's goals
+    var johns_goals = goalsPrior()
+
+    // CONDITIONS
+    // John wanted to be nice.
+    condition(wanted_to_be_nice('john'))
+    // "Your monologue was bad," John said to Bob.
+    observe(speaker(johns_feeling, johns_goals), 'bad')
+
+    // Return the query
+    return {
+      query1: johns_feeling
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp3iphpics.wppl:94
+
+93|   // "Your song was amazing," Mika said to Hailey.
+94|   observe(mika_said(), "amazing")
+    --^
+95|
+*/
+<START_WEBPPL_MODEL>
+// Mika's true feeling about Hailey's song, on a scale from 1 heart (worst) to 5 hearts (best).
+var mika_hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Mika's communicative goal: honest, nice, or mean.
+var mika_goal = mem(function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// The set of words Mika could use to describe the song.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given a true heart rating and a goal, produce a distribution over what Mika says.
+// For "honest": pick the word whose literal meaning best matches the true hearts, with noise.
+// For "nice": upgrade — shift toward more positive words.
+// For "mean": downgrade — shift toward more negative words.
+var mika_said = function() {
+  var hearts = mika_hearts('hailey')
+  var goal = mika_goal()
+
+  // Compute how well each word literally describes the true feeling (0–1 scale).
+  var word_scores = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, utterances)
+
+  // Depending on the goal, adjust scores to reflect the tendency to upgrade or downgrade.
+  // We do this by shifting the effective hearts used for scoring.
+  // "honest" uses the true hearts; "nice" inflates them; "mean" deflates them.
+  var effective_hearts = goal == 'nice' ? Math.min(hearts + 2, 5) :
+                         goal == 'mean' ? Math.max(hearts - 2, 1) :
+                                         hearts
+
+  var adjusted_scores = map(function(word) {
+    return literal_meaning({word: word, hearts: effective_hearts})
+  }, utterances)
+
+  // Convert scores to probabilities via softmax-like weighting with temperature.
+  var temperature = 0.3
+  var exp_scores = map(function(s) {
+    return Math.exp(s / temperature)
+  }, adjusted_scores)
+  var total = sum(exp_scores)
+  var probs = map(function(e) { return e / total }, exp_scores)
+
+  return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Mika actually felt that Hailey's song deserved 3 out of 5 hearts.
+  condition(mika_hearts('hailey') == 3)
+  // "Your song was amazing," Mika said to Hailey.
+  observe(mika_said(), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: mika_goal() == "honest",
+    query2: mika_goal() == "nice",
+    query3: mika_goal() == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

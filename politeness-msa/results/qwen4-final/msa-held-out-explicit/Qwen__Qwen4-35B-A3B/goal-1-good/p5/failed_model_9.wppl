@@ -1,0 +1,83 @@
+/* ERROR:
+dist { params: { mu: 1.5, sigma: 1 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Goal weights vary from person to person and situation to situation.
+    // Each weight is drawn independently from a half-normal distribution over non-negative values.
+    var honest_goal_weight = mem(function() {
+        return Math.abs(gaussian(1.5, 1))
+    })
+
+    var nice_goal_weight = mem(function() {
+        return Math.abs(gaussian(1.5, 1))
+    })
+
+    var mean_goal_weight = mem(function() {
+        return Math.abs(gaussian(1.5, 1))
+    })
+
+    // Victoria's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The set of words Victoria could use, ordered from worst to best.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How much each word would make the listener feel good (niceness utility):
+    // higher-hearts words are more positive for the listener.
+    var niceness_utility = function(word) {
+        var target_hearts = _.indexOf(words, word) + 1
+        return literal_meaning({word: word, hearts: target_hearts})
+    }
+
+    // How much each word would make the listener feel bad (meanness utility):
+    // lower-hearts words are more negative for the listener.
+    var meanness_utility = function(word) {
+        var target_hearts = 6 - (_.indexOf(words, word) + 1)
+        return literal_meaning({word: word, hearts: target_hearts})
+    }
+
+    // Victoria chooses the word based on a weighted combination
+    // of honesty, niceness, and meanness utilities given her true feeling.
+    // Returns a distribution over words via factor().
+    var victoria_said = mem(function() {
+        Infer({method: 'enumerate', model: function() {
+            var h_weight = honest_goal_weight()
+            var n_weight = nice_goal_weight()
+            var m_weight = mean_goal_weight()
+            var actual_hearts = hearts()
+
+            var word = uniformDraw(words)
+
+            var score = h_weight * literal_meaning({word: word, hearts: actual_hearts}) +
+                        n_weight * niceness_utility(word) +
+                        m_weight * meanness_utility(word)
+
+            factor(score)
+            return word
+        }})
+    })
+
+    // CONDITIONS
+    // Victoria actually felt that Jasmine's app deserved 1 out of 5 hearts.
+    condition(hearts() === 1)
+    // "Your app was good," Victoria said to Jasmine.
+    observe(victoria_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: honest_goal_weight(),
+        query2: nice_goal_weight(),
+        query3: mean_goal_weight()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

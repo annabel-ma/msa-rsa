@@ -1,0 +1,151 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Rebecca's actual feeling about the cake, on a 1-5 heart scale.
+    // Prior centered around 3 (okay) since we don't know the cake quality beforehand.
+    var actual_feeling_hearts = mem(function(person) {
+        return categorical({
+            ps: [0.1, 0.2, 0.4, 0.2, 0.1],
+            vs: [1, 2, 3, 4, 5]
+        })
+    })
+
+    // Goal strengths for each person. Each goal is a continuous value drawn from a Gaussian.
+    // These vary by person and situation.
+
+    // How much this person cares about being honest in their communication.
+    var honesty_goal_strength = mem(function(person) {
+        return Math.max(gaussian(0.5, 0.25), 0)
+    })
+
+    // How much this person cares about making the other person feel good (niceness).
+    var niceness_goal_strength = mem(function(person) {
+        return Math.max(gaussian(0.5, 0.25), 0)
+    })
+
+    // How much this person cares about making the other person feel bad (meanness).
+    var meanness_goal_strength = mem(function(person) {
+        return Math.max(gaussian(0.3, 0.2), 0)
+    })
+
+    // Whether niceness was a dominant/salient goal for this person.
+    // Returns true if niceness is the strongest goal and above a threshold.
+    var wanted_to_be_nice = function(person) {
+        var niceness = niceness_goal_strength(person)
+        var meanness = meanness_goal_strength(person)
+        var honesty = honesty_goal_strength(person)
+        return niceness > 0.6 && niceness > meanness && niceness >= honesty
+    }
+
+    // The set of possible utterances Rebecca could choose from.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Map each utterance to its corresponding "true hearts" level for literal meaning.
+    var utterance_hearts = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    }
+
+    // Helper: compute the raw score for one utterance given the true feeling and goals.
+    var utterance_score = function(utt, hearts, honesty, niceness, meanness) {
+        var utt_hearts = utterance_hearts[utt]
+
+        // Base score from honesty: how well the word describes the true feeling.
+        // literal_meaning returns a value between 0 and 1.
+        var base_score = literal_meaning({word: utt, hearts: hearts})
+
+        // Honesty contribution: weight the base score by honesty strength.
+        var honesty_scale = 5.0
+        var honesty_component = honesty * honesty_scale * base_score
+
+        // Niceness bonus: more positive words get boosted when niceness is high.
+        var niceness_component = niceness * Math.max((utt_hearts - hearts) / 4.0, 0)
+
+        // Meanness bonus: more negative words get boosted when meanness is high.
+        var meanness_component = meanness * Math.max((hearts - utt_hearts) / 4.0, 0)
+
+        // Combine all components; add a small floor to avoid zero.
+        return Math.max(honesty_component + niceness_component + meanness_component, 0.001)
+    }
+
+    // Rebecca's utterance selection given her true feeling and communicative goals.
+    // Returns a distribution over what she says.
+    var rebecca_said = function(person) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = actual_feeling_hearts(person)
+            var honesty = honesty_goal_strength(person)
+            var niceness = niceness_goal_strength(person)
+            var meanness = meanness_goal_strength(person)
+
+            var utt = uniformDraw(utterances)
+            var score = utterance_score(utt, hearts, honesty, niceness, meanness)
+            factor(Math.log(score))
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Rebecca wanted to be nice.
+    condition(wanted_to_be_nice('rebecca'))
+
+    // "Your cake was bad," Rebecca said to Cheryl.
+    observe(rebecca_said('rebecca'), 'bad')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Rebecca actually felt about Cheryl's cake?
+    return {
+        query1: actual_feeling_hearts('rebecca')
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,92 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 106: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3788,
+  lineNumber: 106,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model of Cheryl's communication about Rebecca's book review.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Cheryl actually felt that Rebecca's review deserved 5 out of 5 hearts.
+var cherils_hearts = mem(function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Cheryl's communicative goal: honest, nice, or mean.
+var cheryls_goal = mem(function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// The desirability of each word given Cheryl's goal and true feeling.
+// Honest: desirability matches the true heart level.
+// Nice: desirability reflects an inflated (5-heart) perspective.
+// Mean: desirability reflects a deflated (1-heart) perspective.
+var wordDesirability = function(goal, hearts, word) {
+  var effective_hearts = goal === 'honest' ? hearts :
+                         goal === 'nice'   ? 5 :
+                                             1
+  return literal_meaning({word: word, hearts: effective_hearts})
+}
+
+// Convert raw desirabilities into a proper probability mass function.
+var makePMF = function(desirabilities) {
+  var total = sum(desirabilities)
+  if (total <= 0) {
+    // If all desirabilities are zero, fall back to uniform
+    return map(function(d) { return 1 / words.length }, words)
+  }
+  return map(function(d) { return d / total }, desirabilities)
+}
+
+var model = function() {
+  // Draw latents
+  var hearts = cherils_hearts()
+  var goal = cheryls_goal()
+
+  // CONDITIONS
+  // Cheryl actually felt that Rebecca's review deserved 5 out of 5 hearts.
+  condition(hearts == 5)
+
+  // "Your review was okay," Cheryl said to Rebecca.
+  // Compute desirability for each word based on goal and hearts, add noise, pick word.
+  var desirabilities = map(function(w) {
+    return wordDesirability(goal, hearts, w) + uniform(0, 0.05)
+  }, words)
+  var pmf = makePMF(desirabilities)
+  observe(categorical({vs: words, ps: pmf}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fix:** The original code passed raw `literal_meaning` values directly as `ps` to `categorical`, but those values aren't normalized probabilities (they can be 0, and don't sum to 1). The `makePMF` helper normalizes the noisy desirabilities into a valid PMF by dividing each by their sum, with a fallback to uniform if all values happen to be zero. This ensures `categorical` receives a proper probability distribution, which resolves the `dist.score is not a function` error.
+<END_WEBPPL_MODEL>

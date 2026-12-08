@@ -1,0 +1,89 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpczdn2bqq.wppl:78
+
+77|                                           mean_word_distribution(chris_hearts)
+78|   return categorical({vs: words, ps: dist})
+    ---------^
+79| }})
+*/
+<START_WEBPPL_MODEL>
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each word describes a given hearts level (0-1 scale), using the provided helper
+var literal_listener_distribution = function(hearts) {
+  var raw_scores = map(function(word) { return literal_meaning({word: word, hearts: hearts}) }, words)
+  var total = sum(raw_scores)
+  return map(function(s) { return s / total }, raw_scores)
+}
+
+// Distribution of words when being nice: choose words implying a higher hearts level than actual
+var nice_word_distribution = function(hearts) {
+  var implied_hearts_levels = [5, 4, 3, 2, 1] // terrible=5, bad=4, okay=3, good=2, amazing=1
+  var raw_scores = map(function(implied_h) {
+    return Math.exp(-Math.abs(implied_h - hearts))
+  }, implied_hearts_levels)
+  var total = sum(raw_scores)
+  return map(function(s) { return s / total }, raw_scores)
+}
+
+// Distribution of words when being mean: choose words implying a lower hearts level than actual
+var mean_word_distribution = function(hearts) {
+  var implied_hearts_levels = [1, 2, 3, 4, 5] // terrible=1, bad=2, okay=3, good=4, amazing=5
+  var raw_scores = map(function(implied_h) {
+    return Math.exp(-Math.abs(implied_h - hearts))
+  }, implied_hearts_levels)
+  var total = sum(raw_scores)
+  return map(function(s) { return s / total }, raw_scores)
+}
+
+// Speaker model: given hearts and goal weights, pick the dominant goal then sample a word
+var speaker_said = Infer({method: 'enumerate', model: function() {
+  var chris_hearts = mem(function() { return chris_hearts })
+  var goal_weights = mem(function() { return goal_weights })
+  var dominant_goal = argMax(function(g) { return goal_weights[g] }, ['honest', 'nice', 'mean'])
+  var dist = dominant_goal === 'honest' ? literal_listener_distribution(chris_hearts) :
+             dominant_goal === 'nice'   ? nice_word_distribution(chris_hearts) :
+                                          mean_word_distribution(chris_hearts)
+  return categorical({vs: words, ps: dist})
+}})
+
+var model = function() {
+  // Chris's true feeling about the poem (1 heart = worst, 5 hearts = best)
+  var chris_hearts = mem(function() { return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]}) })
+
+  // Goal weights vary from person to person and situation to situation (Dirichlet-distributed)
+  var goal_weights = mem(function() {
+    var w1 = gamma({a: 1, b: 1}), w2 = gamma({a: 1, b: 1}), w3 = gamma({a: 1, b: 1})
+    var total = w1 + w2 + w3
+    return {honest: w1 / total, nice: w2 / total, mean: w3 / total}
+  })
+
+  // CONDITIONS
+  // Chris actually felt that Sean's poem deserved 4 out of 5 hearts.
+  condition(chris_hearts == 4)
+  // "Your poem was okay," Chris said to Sean.
+  observe(speaker_said, "okay")
+
+  // QUERIES
+  // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: argMax(function(g) { return goal_weights[g] }, ['honest', 'nice', 'mean']) == 'honest',
+    query2: argMax(function(g) { return goal_weights[g] }, ['honest', 'nice', 'mean']) == 'nice',
+    query3: argMax(function(g) { return goal_weights[g] }, ['honest', 'nice', 'mean']) == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

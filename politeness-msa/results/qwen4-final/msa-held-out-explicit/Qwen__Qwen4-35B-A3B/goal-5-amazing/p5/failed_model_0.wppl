@@ -1,0 +1,102 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpnpdqyhdi.wppl:109
+
+108|   // "Your cake was amazing," Grace said to Heather.
+109|   observe(grace_said(), "amazing")
+     --^
+110|
+*/
+<START_WEBPPL_MODEL>
+// Helper: determine the dominant goal from goal weights
+var dominant_goal = function({honesty, niceness, meanness}) {
+  var goals = ['honest', 'nice', 'mean']
+  var weights = [honesty, niceness, meanness]
+  return argMax(function(i) { return weights[i] }, _.range(3)) == 0 ? 'honest' :
+         argMax(function(i) { return weights[i] }, _.range(3)) == 1 ? 'nice' : 'mean'
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Grace's true feeling about the cake on a scale of 1 heart (worst) to 5 hearts (best).
+  var hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Grace draws goal weights from a Dirichlet-like prior. Each goal weight is drawn
+  // independently from a Beta distribution; higher values mean that goal matters more.
+  // We use a symmetric prior centered around moderate importance for each goal.
+  var goal_weights = mem(function() {
+    var honesty_weight = beta(2, 3)  // Prior: honesty is moderately important
+    var niceness_weight = beta(2, 3) // Prior: niceness is moderately important
+    var meanness_weight = beta(1, 5) // Prior: meanness is less likely to be dominant
+    return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+  })
+
+  // The five possible utterances and their valence direction (how positive they are).
+  // Valence ranges from -1 (very negative) to +1 (very positive).
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var valences = [-1, -0.5, 0, 0.5, 1]
+
+  // Grace chooses an utterance based on her true feeling and goal weights.
+  // For each candidate utterance, we compute a utility that combines:
+  //   1. Honesty: how well the word literally describes her true feeling (via literal_meaning)
+  //   2. Niceness: how positive the word is (makes Heather feel good)
+  //   3. Meanness: how negative the word is (makes Heather feel bad)
+  // The utility is weighted by Grace's goal weights plus a small base rate for noise.
+  var grace_said = function() {
+    var gw = goal_weights()
+    var h = hearts('grace')
+    var total_weight = gw.honesty + gw.niceness + gw.meanness + 0.5 // base noise
+
+    // Compute utility for each utterance
+    var utilities = mapIndexed(function(i, utt) {
+      var honesty_component = gw.honesty * literal_meaning({word: utt, hearts: h})
+      var niceness_component = gw.niceness * Math.max(0, valences[i])
+      var meanness_component = gw.meanness * Math.max(0, -valences[i])
+      return (honesty_component + niceness_component + meanness_component + 0.01) / total_weight
+    }, utterances)
+
+    // Normalize to get probabilities
+    var total_utility = sum(utilities)
+    var probs = map(function(u) { return u / total_utility }, utilities)
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // Determine which goal was dominant (had the highest weight)
+  var goal = function() {
+    var gw = goal_weights()
+    var goals = ['honest', 'nice', 'mean']
+    var weights = [gw.honesty, gw.niceness, gw.meanness]
+    return argMax(function(i) { return weights[i] }, _.range(3)) == 0 ? 'honest' :
+           argMax(function(i) { return weights[i] }, _.range(3)) == 1 ? 'nice' : 'mean'
+  }
+
+  // CONDITIONS
+  // Grace actually felt that Heather's cake deserved 5 out of 5 hearts.
+  condition(hearts('grace') == 5)
+  // "Your cake was amazing," Grace said to Heather.
+  observe(grace_said(), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal() == 'honest',
+    query2: goal() == 'nice',
+    query3: goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

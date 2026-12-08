@@ -1,0 +1,118 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     -------------------------^
+203| }
+
+    at /tmp/tmpbyqmas5u.wppl:7
+
+6| var max = function(f, ar){ 
+7|     return maxWith(f, ar)[1]
+   -----------^
+8| }
+*/
+<START_WEBPPL_MODEL>
+// Helper: map an utterance word to its heart level (1-5)
+var utterance_to_hearts = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var hearts = [1, 2, 3, 4, 5]
+  return words[word] != undefined ? hearts[words.indexOf(word)] : 0
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  
+  // Nathan's actual feeling about the review on a hearts scale from 1 (worst) to 5 (best).
+  var nathan_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Nathan's dominant communicative goal: honest, nice, or mean.
+  // Each person/situation differs in which goal matters most.
+  var nathan_goal = mem(function() {
+    return categorical({ps: [1/3, 1/3, 1/3], vs: ['honest', 'nice', 'mean']})
+  })
+
+  // How much each goal influences Nathan's choice (weights that vary by person and situation).
+  var honesty_weight = mem(function() {
+    return gaussian(0.7, 0.2)
+  })
+  var niceness_weight = mem(function() {
+    return gaussian(0.5, 0.2)
+  })
+  var meanness_weight = mem(function() {
+    return gaussian(0.3, 0.2)
+  })
+
+  // The five possible utterances Nathan could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Nathan chooses what to say based on his true feeling and his goals.
+  // If honesty dominates, he picks the word closest to his true feeling.
+  // If niceness dominates, he picks a more positive word than his true feeling.
+  // If meanness dominates, he picks a more negative word than his true feeling.
+  var nathan_said = mem(function() {
+    var hearts = nathan_hearts()
+    var goal = nathan_goal()
+    var h_w = Math.max(honesty_weight(), 0)
+    var n_w = Math.max(niceness_weight(), 0)
+    var m_w = Math.max(meanness_weight(), 0)
+
+    // Compute a target heart level for each goal
+    // Honest: target = actual hearts
+    // Nice: target shifted upward (more positive)
+    // Mean: target shifted downward (more negative)
+    var honest_target = hearts
+    var nice_target = Math.min(hearts + 2, 5)
+    var mean_target = Math.max(hearts - 2, 1)
+
+    // Blend targets based on weights
+    var total_weight = h_w + n_w + m_w
+    var blended_target = (h_w * honest_target + n_w * nice_target + m_w * mean_target) / total_weight
+
+    // Now pick the utterance whose heart level is closest to the blended target,
+    // with some noise to account for imprecision.
+    // We compute a score for each utterance: how close it is to the blended target.
+    // Closer = higher probability. We use a softmax-like approach.
+    var scores = map(function(u) {
+      var u_hearts = utterance_to_hearts(u)
+      var distance = Math.abs(u_hearts - blended_target)
+      // Convert distance to a log-probability (Gaussian kernel around the target)
+      return -Math.pow(distance, 2) / (2 * 0.5)
+    }, utterances)
+
+    // Normalize scores to probabilities
+    var max_score = max(scores)
+    var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+    var sum_exp = sum(exp_scores)
+    var probs = map(function(s) { return s / sum_exp }, exp_scores)
+
+    return categorical({vs: utterances, ps: probs})
+  })
+
+  // CONDITIONS
+  // Nathan actually felt that Patrick's review deserved 3 out of 5 hearts.
+  condition(nathan_hearts() == 3)
+
+  // "Your review was bad," Nathan said to Patrick.
+  observe(nathan_said(), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: nathan_goal() == "honest",
+    query2: nathan_goal() == "nice",
+    query3: nathan_goal() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

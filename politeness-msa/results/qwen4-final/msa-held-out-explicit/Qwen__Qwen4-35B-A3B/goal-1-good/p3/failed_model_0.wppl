@@ -1,0 +1,97 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpcffdicth.wppl:101
+
+100|   // "Your poem was good," Kelly said to Justine.
+101|   observe(kelly_said(hearts('kelly'), gw.honesty, gw.niceness, gw.meanness), "good")
+     --^
+102|
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: compute the probability of each utterance given hearts and goal weights
+var utteranceProbabilities = function(hearts, honesty_weight, niceness_weight, meanness_weight) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // For each word, compute a utility score based on the three goals
+  var scores = map(function(word) {
+    // How well does this word match the true feeling? (honesty component)
+    var lm = literal_meaning({word: word, hearts: hearts})
+    
+    // Niceness: how positive is this word? (1 = terrible, 0.25 = bad, 0.5 = okay, 0.75 = good, 1 = amazing)
+    var positivity = literal_meaning({word: word, hearts: 5})
+    
+    // Meanness: how negative is this word? (inverse of positivity)
+    var negativity = 1 - positivity
+    
+    // Combined utility: weighted sum of the three goals
+    return honesty_weight * lm + niceness_weight * positivity + meanness_weight * negativity
+  }, words)
+  
+  // Convert scores to probabilities via softmax
+  var maxScore = max(function(x) {return x}, scores)
+  var expScores = map(function(s) {return Math.exp(s - maxScore)}, scores)
+  var totalExp = sum(expScores)
+  var probs = map(function(e) {return e / totalExp}, expScores)
+  
+  return categorical({vs: words, ps: probs})
+}
+
+// Kelly's utterance model: depends on her true feeling and goal weights
+var kelly_said = function(hearts_val, honesty_w, niceness_w, meanness_w) {
+  return utteranceProbabilities(hearts_val, honesty_w, niceness_w, meanness_w)
+}
+
+var model = function() {
+  // Kelly's true feeling about the poem (1-5 hearts scale)
+  var hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Kelly's goal weights for this situation (drawn independently of her feeling)
+  var goal_weights = mem(function(person) {
+    // Draw relative importance of each goal from a Dirichlet-like distribution
+    // We use a simple approach: draw three independent gamma-ish values and normalize
+    var raw_honesty = Math.max(gaussian(1, 0.5), 0.01)
+    var raw_niceness = Math.max(gaussian(1, 0.5), 0.01)
+    var raw_meanness = Math.max(gaussian(1, 0.5), 0.01)
+    var total = raw_honesty + raw_niceness + raw_meanness
+    return {
+      honesty: raw_honesty / total,
+      niceness: raw_niceness / total,
+      meanness: raw_meanness / total
+    }
+  })
+
+  var gw = goal_weights('kelly')
+
+  // CONDITIONS
+  // Kelly actually felt that Justine's poem deserved 1 out of 5 hearts.
+  condition(hearts('kelly') == 1)
+  // "Your poem was good," Kelly said to Justine.
+  observe(kelly_said(hearts('kelly'), gw.honesty, gw.niceness, gw.meanness), "good")
+
+  // QUERIES
+  // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: gw.honesty,
+    query2: gw.niceness,
+    query3: gw.meanness
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

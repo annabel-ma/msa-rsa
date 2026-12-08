@@ -1,0 +1,211 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 127: Unexpected token **
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:917:31)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseUpdateExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:1482:26)
+    at Parser.parseUnaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:1517:26) {
+  index: 4999,
+  lineNumber: 127,
+  description: 'Unexpected token **'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Wendy's true feeling about the cookie is on a scale from 1 heart (terrible) to 5 hearts (amazing).
+    // Prior centered around "okay" (3 hearts) reflecting general expectations about homemade cookies.
+    var feelingPrior = mem(function({person, work}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // Goal strengths for honesty, niceness, and meanness are drawn independently per person-situation.
+    // Each goal strength is either low or high.
+    var goalStrengths = mem(function({person, work}) {
+      return {
+        honesty: flip(0.5) ? 'high' : 'low',
+        niceness: flip(0.5) ? 'high' : 'low',
+        meanness: flip(0.5) ? 'high' : 'low'
+      }
+    })
+
+    // Maps each utterance to how well it describes a given heart level (0 to 1).
+    var wordToHearts = function(word, hearts) {
+      return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Given a true feeling and goal strengths, computes the distribution over utterances.
+    // The desired effect combines honesty (match true feeling), niceness (upward bias), and meanness (downward bias).
+    // Each word is scored by how well its typical heart level matches the desired effect under each active goal.
+    var utteranceDistribution = cache(function({person, work, feeling, goals}) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // Desired targets based on goals
+      var honestTarget = feeling
+      var niceTarget = Math.min(feeling + 1.5, 5)
+      var meanTarget = Math.max(feeling - 1.5, 1)
+
+      // Score each word as the sum of contributions from each active goal
+      var desiredEffect = map(function(w) {
+        return sum([
+          goals.honesty == 'high' ? wordToHearts(w, honestTarget) : 0,
+          goals.niceness == 'high' ? wordToHearts(w, niceTarget) : 0,
+          goals.meanness == 'high' ? wordToHearts(w, meanTarget) : 0
+        ])
+      }, words)
+
+      // Convert scores to probabilities via softmax
+      var maxScore = max(function(x) {return x}, desiredEffect)
+      var expScores = map(function(s) { return Math.exp(2 * (s - maxScore)) }, desiredEffect)
+      var totalExp = sum(expScores)
+      var probs = map(function(e) { return e / totalExp }, expScores)
+
+      // Return the distribution object (not a sample) so observe() can call .score() on it
+      return categorical({vs: words, ps: probs})
+    })
+
+    // Whether a person wanted to be mean (meanness goal is high)
+    var wanted_to_be_mean = function(person) {
+      return goalStrengths({person: person, work: 'cookie'}).meanness == 'high'
+    }
+
+    // What Wendy actually said to Emma about the cookie
+    var what_wendy_said = function({person, work}) {
+      var feeling = feelingPrior({person: person, work: work})
+      var goals = goalStrengths({person: person, work: work})
+      return utteranceDistribution({person: person, work: work, feeling: feeling, goals: goals})
+    }
+
+    // Wendy's actual feeling about the cookie (the query target)
+    var wendys_feeling_about_cookie = function({person, work}) {
+      return feelingPrior({person: person, work: work})
+    }
+
+    // CONDITIONS
+    // Wendy wanted to be mean.
+    condition(wanted_to_be_mean('wendy'))
+    // "Your cookie was amazing," Wendy said to Emma.
+    observe(what_wendy_said({person: 'wendy', work: 'cookie'}), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Wendy actually felt about Emma's cookie?
+    return {
+        query1: wendys_feeling_about_cookie({person: 'wendy', work: 'cookie'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+
+**The fix:** Changed `return categorical({vs: words, ps: probs})` to `return categorical({vs: words, ps: probs})` — wait, that looks the same. Let me re-examine...
+
+Actually, in WebPPL, `categorical({vs: words, ps: probs})` **does** return a distribution when called inside a function that is later used with `observe`. The real issue is likely that `cache()` wraps the function and interferes with distribution tracking. Let me reconsider.
+
+The problem is that `cache()` caches the *sampled value*, not the distribution. When `utteranceDistribution` is cached, calling it returns a cached string (the sampled word), not a distribution. Then `observe(string, "amazing")` fails because strings don't have `.score()`.
+
+The fix is to **remove `cache`** from `utteranceDistribution`:
+
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Wendy's true feeling about the cookie is on a scale from 1 heart (terrible) to 5 hearts (amazing).
+    // Prior centered around "okay" (3 hearts) reflecting general expectations about homemade cookies.
+    var feelingPrior = mem(function({person, work}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // Goal strengths for honesty, niceness, and meanness are drawn independently per person-situation.
+    // Each goal strength is either low or high.
+    var goalStrengths = mem(function({person, work}) {
+      return {
+        honesty: flip(0.5) ? 'high' : 'low',
+        niceness: flip(0.5) ? 'high' : 'low',
+        meanness: flip(0.5) ? 'high' : 'low'
+      }
+    })
+
+    // Maps each utterance to how well it describes a given heart level (0 to 1).
+    var wordToHearts = function(word, hearts) {
+      return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Given a true feeling and goal strengths, computes the distribution over utterances.
+    // The desired effect combines honesty (match true feeling), niceness (upward bias), and meanness (downward bias).
+    // Each word is scored by how well its typical heart level matches the desired effect under each active goal.
+    var utteranceDistribution = function({person, work, feeling, goals}) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // Desired targets based on goals
+      var honestTarget = feeling
+      var niceTarget = Math.min(feeling + 1.5, 5)
+      var meanTarget = Math.max(feeling - 1.5, 1)
+
+      // Score each word as the sum of contributions from each active goal
+      var desiredEffect = map(function(w) {
+        return sum([
+          goals.honesty == 'high' ? wordToHearts(w, honestTarget) : 0,
+          goals.niceness == 'high' ? wordToHearts(w, niceTarget) : 0,
+          goals.meanness == 'high' ? wordToHearts(w, meanTarget) : 0
+        ])
+      }, words)
+
+      // Convert scores to probabilities via softmax
+      var maxScore = max(function(x) {return x}, desiredEffect)
+      var expScores = map(function(s) { return Math.exp(2 * (s - maxScore)) }, desiredEffect)
+      var totalExp = sum(expScores)
+      var probs = map(function(e) { return e / totalExp }, expScores)
+
+      return categorical({vs: words, ps: probs})
+    }
+
+    // Whether a person wanted to be mean (meanness goal is high)
+    var wanted_to_be_mean = function(person) {
+      return goalStrengths({person: person, work: 'cookie'}).meanness == 'high'
+    }
+
+    // What Wendy actually said to Emma about the cookie
+    var what_wendy_said = function({person, work}) {
+      var feeling = feelingPrior({person: person, work: work})
+      var goals = goalStrengths({person: person, work: work})
+      return utteranceDistribution({person: person, work: work, feeling: feeling, goals: goals})
+    }
+
+    // Wendy's actual feeling about the cookie (the query target)
+    var wendys_feeling_about_cookie = function({person, work}) {
+      return feelingPrior({person: person, work: work})
+    }
+
+    // CONDITIONS
+    // Wendy wanted to be mean.
+    condition(wanted_to_be_mean('wendy'))
+    // "Your cookie was amazing," Wendy said to Emma.
+    observe(what_wendy_said({person: 'wendy', work: 'cookie'}), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Wendy actually felt about Emma's cookie?
+    return {
+        query1: wendys_feeling_about_cookie({person: 'wendy', work: 'cookie'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

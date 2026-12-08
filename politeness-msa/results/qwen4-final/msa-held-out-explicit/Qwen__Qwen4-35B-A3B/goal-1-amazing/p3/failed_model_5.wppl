@@ -1,0 +1,125 @@
+/* ERROR:
+Error: The score argument is not a number.
+    at original-msa-replication/node_modules/webppl/src/header.js:103
+
+102|     if (typeof _score !== 'number' || isNaN(_score)) {
+103|       throw new Error('The score argument is not a number.');
+     ------------^
+104|     }
+
+    at /tmp/tmpe9n7ufpq.wppl:116
+
+115|       var chosen_index = argMax(function(w) { return w === chosen_word ? 1 : 0 }, words)
+116|       factor(Math.log(probs[chosen_index]))
+     ------^
+117|       return chosen_word
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, Chapter 3, https://www.problang.org/chapters/03-social-pragmatics.html
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible words Grace could use to describe the poem.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Helper: map each word to its implied hearts level (how many hearts it conveys).
+    var wordImpliedHearts = function(word) {
+      return argMax(function(h) { return literal_meaning({word: word, hearts: h}) }, [1, 2, 3, 4, 5])
+    }
+
+    // Precompute implied hearts for each word
+    var terrible_hearts = wordImpliedHearts('terrible')   // Should be ~1
+    var bad_hearts = wordImpliedHearts('bad')             // Should be ~2
+    var okay_hearts = wordImpliedHearts('okay')           // Should be ~3
+    var good_hearts = wordImpliedHearts('good')           // Should be ~4
+    var amazing_hearts = wordImpliedHearts('amazing')     // Should be ~5
+
+    // The honest score for a word is how well that word literally describes the actual feeling.
+    // Uses literal_meaning with the hearts value, giving a measure of accuracy between 0 and 1.
+    var honestScore = function({word, hearts}) {
+      return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // The nice score for a word reflects how much saying it would make Heather feel good.
+    // A word that is more positive than warranted increases Heather's feelings.
+    var niceScore = function({word, hearts}) {
+      var implied = wordImpliedHearts(word)
+      return Math.max(0, Math.min(1, (implied - hearts) / 4))
+    }
+
+    // The mean score for a word reflects how much Heather would feel bad.
+    // A word that is much worse than deserved scores high on meanness.
+    var meanScore = function({word, hearts}) {
+      var implied = wordImpliedHearts(word)
+      return Math.max(0, Math.min(1, (hearts - implied) / 4))
+    }
+
+    // Grace's private feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Drawn uniformly before any goals or utterances.
+    var hearts = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Grace has three goals that determine how she chooses her words.
+    // Each goal has an importance weight drawn independently from a uniform distribution over [0, 1].
+    // These weights vary by person and situation.
+    var honest_weight = mem(function() { return uniform(0, 1) })
+    var nice_weight = mem(function() { return uniform(0, 1) })
+    var mean_weight = mem(function() { return uniform(0, 1) })
+
+    // Grace chooses among the five words with probability proportional to
+    // exp(honest_weight * honest_score + nice_weight * nice_score + mean_weight * mean_score).
+    // This is a soft-max over the weighted combination of goal scores.
+    // We use factor() directly instead of returning a distribution to avoid observe/score issues.
+    var grace_said = mem(function() {
+      var h = hearts()
+      var hw = honest_weight()
+      var nw = nice_weight()
+      var mw = mean_weight()
+      // Compute raw scores for each word
+      var raw_scores = map(function(word) {
+        return hw * honestScore({word: word, hearts: h}) +
+               nw * niceScore({word: word, hearts: h}) +
+               mw * meanScore({word: word, hearts: h})
+      }, words)
+      // Softmax: subtract max for numerical stability
+      var max_score = max(function(x) { return x }, raw_scores)
+      var exp_scores = map(function(s) { return Math.exp(s - max_score) }, raw_scores)
+      var sum_exp = sum(exp_scores)
+      var probs = map(function(s) { return s / sum_exp }, exp_scores)
+      // Pick a word and apply log-probability via factor
+      var chosen_word = categorical({vs: words, ps: probs})
+      var chosen_index = argMax(function(w) { return w === chosen_word ? 1 : 0 }, words)
+      factor(Math.log(probs[chosen_index]))
+      return chosen_word
+    })
+
+    // probability_of_goal computes the posterior probability that the given goal had high importance (> 0.5).
+    var probability_of_goal = function(goal) {
+      var w = goal === 'honest' ? honest_weight() :
+              goal === 'nice' ? nice_weight() :
+                                mean_weight()
+      return w > 0.5
+    }
+
+    // CONDITIONS
+    // Grace actually felt that Heather's poem deserved 1 out of 5 hearts.
+    condition(hearts() == 1)
+    // "Your poem was amazing," Grace said to Heather.
+    condition(grace_said() == "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Grace said, how likely do you think it is that Grace's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Grace said, how likely do you think it is that Grace's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Grace said, how likely do you think it is that Grace's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

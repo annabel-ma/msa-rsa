@@ -1,0 +1,86 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Larry's true feeling about the cookie, on a 1-5 heart scale (1=worst, 5=best).
+    var larry_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior over Larry's communicative goal: honest, nice, or mean.
+    var larry_goal_prior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+    }
+
+    // Larry's goal is drawn from the prior.
+    var larry_goal = mem(function() {
+        return larry_goal_prior()
+    })
+
+    // The set of words Larry could use to describe the cookie.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute unnormalized scores for each word given hearts and goal.
+    // Returns an array of 5 numbers (one per word).
+    var word_scores = function(hearts, goal) {
+        var matchScores = map(function(word) {
+            return literal_meaning({word: word, hearts: hearts})
+        }, words)
+        // matchScores[0]=terrible, [1]=bad, [2]=okay, [3]=good, [4]=amazing
+
+        if (goal == 'honest') {
+            // Honest speaker: choose word proportional to how well it describes the true feeling.
+            // Cube the match to sharpen toward best match, add small base rate for noise.
+            return map(function(m) {
+                return Math.pow(m, 3) + 0.01
+            }, matchScores)
+        } else if (goal == 'nice') {
+            // Nice speaker: biases toward positive words to make the listener feel good.
+            // Avoid negative words; still somewhat influenced by true feeling.
+            return mapIndexed(function(i, word) {
+                var positivity_bias = i >= 3 ? 0.3 : (i == 2 ? 0.15 : 0.01)
+                var match_score = Math.pow(matchScores[i], 2) * 0.1
+                return match_score + positivity_bias
+            }, words)
+        } else {
+            // Mean speaker: deliberately misleads or understates. Biases toward negative words.
+            return mapIndexed(function(i, word) {
+                var negativity_bias = i <= 1 ? 0.3 : (i == 2 ? 0.15 : 0.01)
+                var mismatch_bonus = hearts >= 4 && i <= 2 ? 0.2 : 0
+                return negativity_bias + mismatch_bonus
+            }, words)
+        }
+    }
+
+    // Given Larry's true feeling and his communicative goal, what word does he say?
+    // Wrapped in Infer with enumerate so that observe() receives a proper distribution object.
+    var larry_said_to_matt = function({speaker, listener}) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = larry_hearts(speaker)
+            var goal = larry_goal()
+            var scores = word_scores(hearts, goal)
+            return categorical({vs: words, ps: scores})
+        }})
+    }
+
+    // CONDITIONS
+    // Larry actually felt that Matt's cookie deserved 5 out of 5 hearts.
+    condition(larry_hearts('larry') == 5)
+    // "Your cookie was okay," Larry said to Matt.
+    observe(larry_said_to_matt({speaker: 'larry', listener: 'matt'}), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: larry_goal() == "honest",
+        query2: larry_goal() == "nice",
+        query3: larry_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

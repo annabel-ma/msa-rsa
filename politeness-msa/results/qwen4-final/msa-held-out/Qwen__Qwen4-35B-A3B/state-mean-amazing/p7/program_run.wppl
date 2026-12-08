@@ -1,0 +1,111 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Based on the RSA framework with a "mean speaker" extension.
+
+// Cheryl's actual feeling about the movie, on a scale from 1 heart (worst) to 5 hearts (best).
+var actual_feeling = function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Cheryl wants to be mean (i.e., say something misleading or opposite to her true feelings).
+var wanted_to_be_mean = function(who) {
+  return flip(0.5)
+}
+
+// The set of possible utterances Cheryl could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each utterance describes a given number of hearts (from 0 to 1).
+// Uses the provided literal_meaning helper function.
+var meaning_of_utterance = function(utt, hearts) {
+  return literal_meaning({word: utt, hearts: hearts})
+}
+
+// Cheryl's choice of what to say, given her actual feeling and whether she wants to be mean.
+// If not mean: she picks the utterance that best matches her true feeling (highest literal meaning).
+// If mean: she picks an utterance that is opposite/misleading relative to her true feeling.
+var said = mem(function(who, listener) {
+  return Infer({method: 'enumerate', model: function() {
+    var feeling = actual_feeling(who)
+    var mean = wanted_to_be_mean(who)
+
+    // Compute scores for each utterance based on meanness disposition
+    var scores = map(function(utt) {
+      var lm = meaning_of_utterance(utt, feeling)
+      if (!mean) {
+        // Honest speaker: prefer utterances with high literal meaning for true feeling
+        return lm
+      } else {
+        // Mean speaker: prefer utterances with LOW literal meaning for true feeling
+        // (i.e., say the opposite of what you think)
+        return 1 - lm
+      }
+    }, utterances)
+
+    // Use softmax-style selection: factor by a scaled version of the score
+    // Higher temperature makes it more deterministic; we use a moderate value
+    var alpha = 5
+    var chosen_utt = categorical({vs: utterances, ps: map(function(s) { return Math.exp(alpha * s) }, scores)})
+    return chosen_utt
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Cheryl wanted to be mean.
+  condition(wanted_to_be_mean('cheryl'))
+  // "Your movie was amazing," Cheryl said to Rebecca.
+  observe(said('cheryl', 'rebecca'), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Cheryl actually felt about Rebecca's movie?
+  return {
+    query1: actual_feeling('cheryl')
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

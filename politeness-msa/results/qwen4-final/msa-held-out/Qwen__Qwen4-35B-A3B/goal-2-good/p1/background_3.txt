@@ -1,0 +1,143 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Heather played a cello solo at a concert and asked Grace, who had just heard it, how it was. Grace has an actual feeling about the solo that can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is independent of Heather's performance quality in terms of modeling — it is simply drawn as a prior over the five heart levels.
+
+Grace then chooses what to say to Heather. She has a communicative goal that determines her utterance strategy. The goals are: honest (report her true feeling accurately), nice (be kind and say something positive regardless of her true feeling), or mean (say something negative regardless of her true feeling). Each goal is equally likely a priori.
+
+Given her goal and her true feeling (in hearts), Grace selects a word from the set {terrible, bad, okay, good, amazing}. The `literal_meaning` function maps each word to how well it describes a given number of hearts (0 to 1). Under the honest goal, Grace picks a word proportional to its literal meaning for her true feeling. Under the nice goal, she picks a word biased toward positive words (good, amazing) regardless of her true feeling. Under the mean goal, she picks a word biased toward negative words (terrible, bad) regardless of her true feeling.
+
+A listener hearing Grace's word would infer Grace's goal by reasoning backwards: which goal would have led Grace, given some possible true feeling, to produce this utterance? Since we condition on the true feeling being 2 hearts, the listener knows Grace felt the solo deserved only 2 out of 5 hearts but still said "good." The key inference is about which goal best explains why someone with a mediocre opinion would say something positive.
+
+The model structure:
+- Grace's true feeling (hearts) is drawn from a uniform prior over 1–5.
+- Grace's goal is drawn from a uniform prior over {honest, nice, mean}.
+- Given the goal and hearts, Grace produces an utterance. The probability of each word depends on the goal: honest speakers use literal_meaning weighted by hearts; nice speakers are biased toward positive words; mean speakers are biased toward negative words.
+- We observe that Grace said "good" and condition on hearts being 2.
+- We query the posterior distribution over Grace's goal.
+
+Key dependencies:
+- hearts depends on heartsPrior
+- grace_goal depends on goalPrior
+- speaker_said depends on grace_goal, hearts, literal_meaning, and goal-specific biases
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- goalPrior
+- hearts
+- grace_goal
+- wordUtteranceDistribution
+  - depends on: hearts, grace_goal, literal_meaning
+- speaker_said
+  - depends on: wordUtteranceDistribution
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper functions
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+// Priors
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+};
+
+var goalPrior = function() {
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+};
+
+// Word utterance distribution given hearts and goal
+var wordUtteranceDistribution = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // Compute base literal meanings for each word given the hearts
+  var lm = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+  
+  if (goal === 'honest') {
+    // Honest: choose word proportional to literal meaning
+    var total = sum(lm)
+    var probs = map(function(x) { return x / total }, lm)
+    return categorical(probs, words)
+  } else if (goal === 'nice') {
+    // Nice: bias toward positive words (good, amazing)
+    // Weight: high for good/amazing, low for terrible/bad, moderate for okay
+    var niceWeights = [0.05, 0.1, 0.25, 0.35, 0.25]
+    // Still somewhat influenced by literal meaning
+    var combined = mapIndexed(function(i, w) {
+      return niceWeights[i] * (lm[i] + 0.1)
+    }, words)
+    var totalC = sum(combined)
+    var probsC = map(function(x) { return x / totalC }, combined)
+    return categorical(probsC, words)
+  } else {
+    // Mean: bias toward negative words (terrible, bad)
+    var meanWeights = [0.35, 0.25, 0.15, 0.1, 0.05]
+    var combinedM = mapIndexed(function(i, w) {
+      return meanWeights[i] * (lm[i] + 0.1)
+    }, words)
+    var totalM = sum(combinedM)
+    var probsM = map(function(x) { return x / totalM }, combinedM)
+    return categorical(probsM, words)
+  }
+};
+
+// Speaker says a word
+var speaker_said = function(params) {
+  var speaker = params.speaker
+  // In this scenario there's only one speaker (Grace), so we use her goal and hearts
+  var dist = wordUtteranceDistribution(mem('grace_hearts'), mem('grace_goal'))
+  return dist
+};
+
+var model = function() {
+  // Draw Grace's true feeling
+  var grace_hearts = memoize('grace_hearts', heartsPrior)
+  
+  // Draw Grace's goal
+  var grace_goal = memoize('grace_goal', goalPrior)
+  
+  // CONDITION: Grace actually felt that Heather's solo deserved 2 out of 5 hearts.
+  condition(grace_hearts === 2)
+  
+  // CONDITION: "Your solo was good," Grace said to Heather.
+  observe(speaker_said({speaker: 'grace', word: 'good'}), 'good')
+  
+  // Return queries
+  var result = {}
+  
+  // Query 1: How likely is it that Grace's goal was to be honest?
+  result.honest = grace_goal === 'honest'
+  
+  // Query 2: How likely is it that Grace's goal was to be nice?
+  result.nice = grace_goal === 'nice'
+  
+  // Query 3: How likely is it that Grace's goal was to be mean?
+  result.mean = grace_goal === 'mean'
+  
+  return result
+};
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

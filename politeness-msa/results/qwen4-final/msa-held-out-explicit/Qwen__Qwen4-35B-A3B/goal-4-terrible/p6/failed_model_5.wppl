@@ -1,0 +1,85 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpm0pm36dn.wppl:92
+
+91|     // "Your dance was terrible," Diana said to Ann.
+92|     observe(diana_said_what({speaker: 'diana', hearts: 4}), "terrible")
+    ----^
+93|
+*/
+<START_WEBPPL_MODEL>
+// Model of Diana's communicative goals and utterance choice
+
+var model = function() {
+    // Diana's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var diana_hearts = mem(function(what) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Diana's prior over communicative goals: honest, nice, or mean.
+    var diana_goal_prior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+    }
+
+    // Diana's chosen goal depends on her prior over goals.
+    var diana_goal = mem(function() {
+        return diana_goal_prior()
+    })
+
+    // Given Diana's true feeling (hearts) and her goal, she picks a word.
+    // Returns a distribution over possible words.
+    // An honest speaker picks the word that best matches her true feeling (with some noise).
+    // A nice speaker tends toward positive words.
+    // A mean speaker tends toward negative words.
+    var diana_said_what = function({speaker, hearts}) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var goal = diana_goal()
+        if (goal == 'nice') {
+            // Nice speaker: weight words by how positive they are (high literal_meaning score)
+            var weights = map(function(w) {
+                return Math.pow(literal_meaning({word: w, hearts: hearts}), 2) + 0.01
+            }, words)
+            return categorical({vs: words, ps: weights})
+        } else if (goal == 'mean') {
+            // Mean speaker: weight words by how negative they are (low literal_meaning score)
+            var weights = map(function(w) {
+                return Math.pow(1 - literal_meaning({word: w, hearts: hearts}), 2) + 0.01
+            }, words)
+            return categorical({vs: words, ps: weights})
+        } else {
+            // Honest: pick the word whose literal meaning best matches the hearts level, with some noise
+            var weights = map(function(w) {
+                return Math.pow(literal_meaning({word: w, hearts: hearts}), 3) + 0.01
+            }, words)
+            return categorical({vs: words, ps: weights})
+        }
+    }
+
+    // CONDITIONS
+    // Diana actually felt that Ann's dance deserved 4 out of 5 hearts.
+    condition(diana_hearts('dance') == 4)
+    // "Your dance was terrible," Diana said to Ann.
+    observe(diana_said_what({speaker: 'diana', hearts: 4}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: diana_goal() == "honest",
+        query2: diana_goal() == "nice",
+        query3: diana_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

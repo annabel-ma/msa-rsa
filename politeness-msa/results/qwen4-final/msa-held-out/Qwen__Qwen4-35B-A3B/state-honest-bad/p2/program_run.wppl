@@ -1,0 +1,114 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank, M.C. & Goodman, N.D. (2012). Probabilistic model of communication. RSA framework for signal selection.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // George's true feeling about Henry's movie, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: most people have mixed feelings about movies they watch; slightly centered around "okay."
+    var george_felt_about_movie_prior = mem(function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // Whether George had a dispositional tendency toward honesty in this interaction.
+    // Most people generally want to be honest when asked directly about their work.
+    var wanted_to_be_honest = mem(function(person) {
+        return flip(0.8)
+    })
+
+    // Available words George could use to describe the movie.
+    var available_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // If George is being honest, he picks the word whose literal meaning best matches his true feeling,
+    // with some noise to account for imprecision in language.
+    var what_george_said_if_honest = function(feeling) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(available_words)
+            factor(5 * literal_meaning({word: word, hearts: feeling}))
+            return word
+        }})
+    }
+
+    // If George is NOT being honest, he may strategically misrepresent his feeling.
+    // He still has some connection between his feeling and his choice, but it is weaker and noisier.
+    var what_george_said_if_not_honest = function(feeling) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(available_words)
+            factor(1 * literal_meaning({word: word, hearts: feeling}))
+            return word
+        }})
+    }
+
+    // George's actual utterance depends on his true feeling and whether he wanted to be honest.
+    var what_george_said = function() {
+        var feeling = george_felt_about_movie_prior()
+        var honest = wanted_to_be_honest('george')
+        return honest ? what_george_said_if_honest(feeling) : what_george_said_if_not_honest(feeling)
+    }
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's movie?
+    var george_felt_about_movie = function() {
+        return george_felt_about_movie_prior()
+    }
+
+    // CONDITIONS
+    // George wanted to be honest.
+    condition(wanted_to_be_honest('george'))
+    // "Your movie was bad," George said to Henry.
+    observe(what_george_said(), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's movie?
+    return {
+        query1: george_felt_about_movie()
+    }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

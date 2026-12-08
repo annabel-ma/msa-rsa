@@ -1,0 +1,97 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmplnkydrrd.wppl:104
+
+103|   // "Your cookie was good," Bill said to Tom.
+104|   observe(speaker_utterance({hearts: 1}), "good")
+     --^
+105|
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016), "Probabilistic pragmatics, or why Bayes' rule is probably important," Zeitschrift für Sprachwissenschaft.
+// Utility-based speaker model with multiple communicative goals (honesty, niceness, meanness).
+
+var model = function() {
+  // The set of possible utterances Bill could use, each associated with a sentiment level (1=most negative, 5=most positive).
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utterance_sentiments = [1, 2, 3, 4, 5] // the implied heart-level of each word on its own
+
+  // Prior over goal weights: each weight is drawn from a uniform distribution on [0, 1],
+  // representing how much Bill cares about being honest, nice, or mean in this situation.
+  var weight_honest = mem(function() { return uniform(0, 1) })
+  var weight_nice = mem(function() { return uniform(0, 1) })
+  var weight_mean = mem(function() { return uniform(0, 1) })
+
+  // Bill's actual feeling about the cookie, on a scale from 1 heart (worst) to 5 hearts (best).
+  var actual_hearts = mem(function() {
+    return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+  })
+
+  // Utility of saying a given utterance, combining three goals:
+  //   - Honest utility: how well the word's literal meaning matches Bill's true feeling (higher when they align).
+  //   - Nice utility: how positive the word is for the listener (makes Tom feel good), regardless of truth.
+  //   - Mean utility: how negative the word is for the listener (makes Tom feel bad), regardless of truth.
+  var utterance_utility = function({utterance, hearts}) {
+    var sent = utterance_sentiments[_.indexOf(utterances, utterance)]
+
+    // Honesty: closeness between what Bill truly felt and what the word implies.
+    // Ranges from 0 (very dishonest) to 1 (perfectly honest).
+    var honest_utility = 1 - Math.abs(sent - hearts) / 4
+
+    // Niceness: how positive the word makes the listener feel (0 to 1).
+    var nice_utility = (sent - 1) / 4
+
+    // Meanness: how negative the word makes the listener feel (0 to 1).
+    var mean_utility = (5 - sent) / 4
+
+    // Weighted combination of the three utilities.
+    return weight_honest() * honest_utility +
+           weight_nice() * nice_utility +
+           weight_mean() * mean_utility
+  }
+
+  // Pragmatic speaker: Bill chooses an utterance by sampling proportionally to its utility.
+  // Higher-utility utterances are more likely to be chosen via softmax-style selection.
+  var speaker_utterance = function({hearts}) {
+    var utilities = map(function(u) {
+      return utterance_utility({utterance: u, hearts: hearts})
+    }, utterances)
+
+    // Use Boltzmann/rich-get-wealthier style sampling: sample an index proportional to utility.
+    // We add a small epsilon so that zero-utility options still have minimal chance.
+    var epsilon = 0.01
+    var shifted_utilities = map(function(u) { return u + epsilon }, utilities)
+    var total = sum(shifted_utilities)
+    var probs = map(function(u) { return u / total }, shifted_utilities)
+
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // CONDITIONS
+  // Bill actually felt that Tom's cookie deserved 1 out of 5 hearts.
+  condition(actual_hearts() === 1)
+  // "Your cookie was good," Bill said to Tom.
+  observe(speaker_utterance({hearts: 1}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Bill said, how likely do you think it is that Bill's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Bill said, how likely do you think it is that Bill's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Bill said, how likely do you think it is that Bill's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: weight_honest(),
+    query2: weight_nice(),
+    query3: weight_mean()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

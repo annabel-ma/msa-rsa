@@ -1,0 +1,97 @@
+<START_SCRATCHPAD>
+Kelly wrote a review and asked Justine for feedback. Justine read the review and formed her own genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This is Justine's true internal assessment of the quality of Kelly's review.
+
+When Justine communicates her opinion to Kelly, she must choose a word: terrible, bad, okay, good, or amazing. Each of these words maps to a range of hearts — terrible corresponds roughly to 1 heart, bad to about 2 hearts, okay to about 3 hearts, good to about 4 hearts, and amazing to about 5 hearts. The function literal_meaning gives how well each word describes a given number of hearts.
+
+Justine's choice of word depends on two things: her true feeling (how many hearts she thinks the review deserved) and her communicative goals. Her goals determine how much she weights honesty versus niceness versus meanness in choosing what to say. These goal weights vary from person to person and situation to situation. A highly honest speaker would pick the word that best matches their true feeling. A nice-oriented speaker would tend to upgrade their rating to make Kelly feel better. A mean-oriented speaker would downgrade to make Kelly feel worse.
+
+The model works as follows: first, Justine's true feeling (hearts) is established. Then, Justine has a set of goal weights (honesty, niceness, meanness) drawn from some prior distribution. Given her hearts and her goal weights, she chooses an utterance by balancing how literally accurate each word is (weighted by honesty) against how positive or negative she wants to make Kelly feel (weighted by niceness or meanness). The probability of saying each word is determined by combining these factors into a scoring function over the possible utterances.
+
+We condition on Justine having felt 2 hearts and then observe that she said "good." The queries ask us to infer the posterior distribution over which goal was dominant — whether Justine was primarily trying to be honest, nice, or mean. Since saying "good" (which maps to ~4 hearts) when one truly feels 2 hearts is a significant upward shift, this observation should update beliefs toward niceness being the dominant goal.
+
+- hearts
+- goal_weights
+  - depends on: nothing (drawn from prior)
+- justine_said
+  - depends on: hearts, goal_weights, literal_meaning
+</START_CONCEPT_TRACE>
+
+```webppl
+// Model
+
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Map each utterance to its "natural" heart level for reference
+var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+
+// Draw goal weights from a Dirichlet-like distribution
+var draw_goal_weights = function() {
+  var h = Gamma({a: 1, b: 1});
+  var n = Gamma({a: 1, b: 1});
+  var m = Gamma({a: 1, b: 1});
+  var total = h + n + m;
+  return {honesty: h / total, niceness: n / total, meanness: m / total};
+};
+
+// Determine the dominant goal label
+var dominant_goal = function(goal_weights) {
+  var goals = ['honest', 'nice', 'mean'];
+  var weights = [goal_weights.honesty, goal_weights.niceness, goal_weights.meanness];
+  return argMax(function(i) { return weights[i]; }, [0, 1, 2]) === 0 ? 'honest' :
+         argMax(function(i) { return weights[i]; }, [0, 1, 2]) === 1 ? 'nice' : 'mean';
+};
+
+// Score each utterance given hearts and goal weights
+var score_utterance = function(utterance, hearts, goal_weights) {
+  // How literally accurate is this word for the true feeling?
+  var accuracy = literal_meaning({word: utterance, hearts: hearts});
+  
+  // How nice would this word be? (higher if the word implies better than truth)
+  var diff = utterance_hearts[utterance] - hearts;
+  var niceness_score = Math.max(0, diff) / 4;  // upgrading is nice
+  var meanness_score = Math.max(0, -diff) / 4;  // downgrading is mean
+  
+  // Combined utility
+  var utility = goal_weights.honesty * accuracy 
+              + goal_weights.niceness * niceness_score 
+              + goal_weights.meanness * meanness_score;
+  return utility;
+};
+
+// Distribution over what Justine could say
+var justine_said_dist = function(hearts, goal_weights) {
+  var scores = map(function(u) { return score_utterance(u, hearts, goal_weights); }, utterances);
+  var max_score = max(function(u) { return score_utterance(u, hearts, goal_weights); }, utterances);
+  // Softmax with temperature
+  var exp_scores = map(function(s) { return Math.exp((s - max_score) * 5); }, scores);
+  var total = sum(exp_scores);
+  var probs = map(function(e) { return e / total; }, exp_scores);
+  return categorical(probs, utterances);
+};
+
+// Full model
+var model = function() {
+  var hearts = mem(function() { return 2; });
+  condition(hearts === 2);
+  
+  var goal_weights = mem(draw_goal_weights);
+  
+  var said = observe(justine_said_dist(hearts, goal_weights), 'good');
+  
+  var goal = dominant_goal(goal_weights);
+  
+  return {goal: goal};
+};
+
+// Query 1: likelihood goal was honest
+Infer({method: 'rejection', samples: 5000, model: model})();
+var q1 = Infer({method: 'rejection', samples: 5000, model: model});
+console.log('P(honest):', q1.filter(function(x) { return x.goal === 'honest'; }).length / 5000);
+
+// Query 2: likelihood goal was nice
+console.log('P(nice):', q1.filter(function(x) { return x.goal === 'nice'; }).length / 5000);
+
+// Query 3: likelihood goal was mean
+console.log('P(mean):', q1.filter(function(x) { return x.goal === 'mean'; }).length / 5000);
+```
+<END_SCRATCHPAD>

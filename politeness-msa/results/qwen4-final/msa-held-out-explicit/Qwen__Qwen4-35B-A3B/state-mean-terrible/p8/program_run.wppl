@@ -1,0 +1,114 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model: Kelly asked Justine about her poem. Justine's feedback is modeled as a pragmatic speaker
+// balancing honesty, niceness, and meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Justine's genuine feeling about the poem on a scale from 1 heart (worst) to 5 hearts (best).
+    // Since we have no information about the poem itself, the prior is uniform over {1,2,3,4,5}.
+    var justine_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Justine's goal weights for each communicative goal, drawn independently from Uniform(0,1).
+    // These represent how much each goal matters to Justine in this situation.
+    var justine_honest_goal = mem(function() {
+        return uniformDraw([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+    })
+
+    var justine_nice_goal = mem(function() {
+        return uniformDraw([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+    })
+
+    var justine_mean_goal = mem(function() {
+        return uniformDraw([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+    })
+
+    // The five possible utterances Justine could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Utility of saying each word given Justine's true hearts and goal weights.
+    // literal_meaning returns how well a word describes a feeling (0 to 1).
+    // Honesty pushes toward the word that matches the true feeling (high lm).
+    // Niceness pushes toward positive words regardless of truth (high lm).
+    // Meanness pushes toward negative words regardless of truth (low lm).
+    var justine_word_utility = function({word}) {
+        var lm = literal_meaning({word: word, hearts: justine_hearts()})
+        var utility = justine_honest_goal() * lm
+                    + justine_nice_goal() * lm
+                    + justine_mean_goal() * (1 - lm)
+        return utility
+    }
+
+    // Justine's speech: she chooses a word with probability proportional to exp(alpha * utility).
+    // alpha controls speaker rationality; higher alpha means more optimal word choice.
+    // We use Infer to produce a distribution so that observe() works correctly.
+    var justine_speech = mem(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            var u = justine_word_utility({word: word})
+            factor(5 * u)
+            return word
+        }})
+    })
+
+    // CONDITIONS
+    // Justine wanted to be mean.
+    condition(justine_mean_goal() >= 0.5)
+    // "Your poem was terrible," Justine said to Kelly.
+    observe(justine_speech(), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Justine actually felt about Kelly's poem?
+    return {
+        query1: justine_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

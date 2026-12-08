@@ -1,0 +1,75 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp28a9y8q6.wppl:86
+
+85|     // "Your cake was okay," Diana said to Ann.
+86|     observe(diana_said({speaker: 'diana', cake: 'anns_cake'}), "okay")
+    ----^
+87|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The cake's intrinsic quality on a scale from 1 heart (worst) to 5 hearts (best).
+    // Ann had no idea what people thought, so we use a uniform prior.
+    var cake_quality_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Diana's honesty disposition — whether she intends to communicate truthfully.
+    var honest = mem(function(who) {
+        return flip(0.8)
+    })
+
+    // Diana's actual feeling about the cake corresponds to the cake's quality,
+    // with some personal variation in perception (noise around the true quality).
+    var dianas_felt_hearts = mem(function({person, cake}) {
+        var base_quality = cake_quality_hearts()
+        // With probability 0.7, Diana perceives the quality exactly;
+        // otherwise there is one step of perceptual noise up or down.
+        var noise = categorical({vs: [-1, 0, 1], ps: [0.15, 0.7, 0.15]})
+        return Math.max(1, Math.min(5, base_quality + noise))
+    })
+
+    // What Diana says depends on her felt hearts and her honesty.
+    // When honest, she uses literal_meaning to map her felt hearts to a word.
+    // When not honest, she might shift positively (to be polite), exaggerating by one level.
+    // Uses cache (not mem) so the returned distribution can be used with observe().
+    var diana_said = cache(function({speaker, cake}) {
+        var felt = dianas_felt_hearts({person: speaker, cake: cake})
+        var is_honest = honest(speaker)
+        var effective_hearts = is_honest ? felt : Math.min(5, felt + 1)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var scores = map(function(word) {
+            return literal_meaning({word: word, hearts: effective_hearts})
+        }, words)
+        // Normalize scores into probabilities
+        var total = sum(scores)
+        var probs = map(function(s) { return s / total }, scores)
+        return categorical({vs: words, ps: probs})
+    })
+
+    // CONDITIONS
+    // Diana wanted to be honest.
+    condition(honest('diana'))
+    // "Your cake was okay," Diana said to Ann.
+    observe(diana_said({speaker: 'diana', cake: 'anns_cake'}), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Diana actually felt about Ann's cake?
+    return {
+        query1: dianas_felt_hearts({person: 'diana', cake: 'anns_cake'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

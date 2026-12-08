@@ -1,0 +1,70 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpf4nr3nhb.wppl:80
+
+79|   // "Your poem was bad," Jasmine said to Victoria.
+80|   observe(categorical(choose_utterance(jasmine_feeling(), jasmine_intent('jasmine')).ps,
+    ----------^
+81|                       choose_utterance(jasmine_feeling(), jasmine_intent('jasmine')).vs), 'bad')
+*/
+<START_WEBPPL_MODEL>
+// Helper: map a feeling level (1-5 hearts) and an intent ('kind', 'honest', 'mean')
+// to one of five possible utterances, using literal_meaning as a guide.
+var choose_utterance = function(hearts, intent) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var lm_scores = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+
+  // A kind speaker inflates how positive each word seems (shifts toward positive words).
+  // A mean speaker deflates how positive each word seems (shifts toward negative words).
+  // An honest speaker uses the raw literal meaning scores.
+  var adjusted_scores = map(function(lm) {
+    return intent === 'kind' ? Math.min(lm + 0.3, 1.0) :
+           intent === 'mean' ? Math.max(lm - 0.3, 0.0) :
+                               lm
+  }, lm_scores)
+
+  // Normalize to probabilities and sample
+  var total = sum(adjusted_scores)
+  var probs = map(function(s) { return s / total }, adjusted_scores)
+  return categorical(probs, words)
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Jasmine's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior centered around moderate values with some variation.
+  var jasmine_feeling = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Jasmine's communicative intent: how she chooses to express her feeling.
+  // 'kind' = soften feedback, 'honest' = say what she truly thinks, 'mean' = harsher than warranted.
+  var jasmine_intent = mem(function(person) {
+    return categorical([1/3, 1/3, 1/3], ['kind', 'honest', 'mean'])
+  })
+
+  // CONDITIONS
+  // Jasmine wanted to be mean.
+  condition(jasmine_intent('jasmine') == 'mean')
+  // "Your poem was bad," Jasmine said to Victoria.
+  observe(categorical(choose_utterance(jasmine_feeling(), jasmine_intent('jasmine')).ps,
+                      choose_utterance(jasmine_feeling(), jasmine_intent('jasmine')).vs), 'bad')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jasmine actually felt about Victoria's poem?
+  return {
+    query1: jasmine_feeling()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

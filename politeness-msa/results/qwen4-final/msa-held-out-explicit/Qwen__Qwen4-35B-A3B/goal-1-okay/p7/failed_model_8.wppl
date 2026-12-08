@@ -1,0 +1,102 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpph_2tfbg.wppl:109
+
+108|   // "Your dance was okay," Albert said to Frank.
+109|   observe(albert_said(), 'okay')
+     --^
+110|
+*/
+<START_WEBPPL_MODEL>
+// Model of Albert's utterance about Frank's tap dance performance.
+
+// The set of possible words and their heart-level associations
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Albert's true feeling about the dance (1-5 hearts scale)
+var hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Helper: normalize a list of probabilities with a small floor to avoid zeros
+var safeCategorical = function(vs, rawProbs) {
+  var floored = map(function(p) { return Math.max(p, 0.001) }, rawProbs)
+  var total = sum(floored)
+  var normalized = map(function(p) { return p / total }, floored)
+  return categorical({vs: vs, ps: normalized})
+}
+
+// Distribution over words if Albert were being honest
+// He picks the word that best matches his true feeling
+var honest_utterance_distribution = function(h) {
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: h})
+  }, words)
+  return safeCategorical(words, probs)
+}
+
+// Distribution over words if Albert were being nice
+// He picks a word that makes Frank feel better than he truly felt
+var nice_utterance_distribution = function(h) {
+  // Nice speaker inflates the rating - shifts toward higher hearts
+  var inflated_h = Math.min(h + 2, 5)
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: inflated_h})
+  }, words)
+  return safeCategorical(words, probs)
+}
+
+// Distribution over words if Albert were being mean
+// He picks a word that makes Frank feel worse than he truly felt
+var mean_utterance_distribution = function(h) {
+  // Mean speaker deflates the rating - shifts toward lower hearts
+  var deflated_h = Math.max(h - 2, 1)
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: deflated_h})
+  }, words)
+  return safeCategorical(words, probs)
+}
+
+// Which goal is dominant for Albert (drawn uniformly since we don't have prior info)
+var albert_goal = cache(function() {
+  return uniformDraw(['honest', 'nice', 'mean'])
+})
+
+// What Albert actually says - draws from the distribution corresponding to the dominant goal
+var albert_said = function() {
+  var h = hearts('albert')
+  var goal = albert_goal()
+  return goal === 'honest' ? honest_utterance_distribution(h) :
+         goal === 'nice'   ? nice_utterance_distribution(h) :
+                             mean_utterance_distribution(h)
+}
+
+var model = function() {
+  // CONDITIONS
+  // Albert actually felt that Frank's dance deserved 1 out of 5 hearts.
+  condition(hearts('albert') == 1)
+  // "Your dance was okay," Albert said to Frank.
+  observe(albert_said(), 'okay')
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Albert said, how likely do you think it is that Albert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: albert_goal() == 'honest',
+    query2: albert_goal() == 'nice',
+    query3: albert_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

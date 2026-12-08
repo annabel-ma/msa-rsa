@@ -1,0 +1,123 @@
+# score: 3.0
+<START_SCRATCHPAD>
+The set of states is the speaker's true feeling about the quality of the work, measured in hearts from 1 to 5. The prior over hearts is uniform across all five levels.
+
+Each person has three communicative goals — honest, nice, and mean — each drawn independently with some base rate (roughly equal probability). These goals determine how the person chooses their words given their true feeling.
+
+A word is literally true of a heart level if it describes that level well. Using the literal_meaning function: "terrible" maps well to 1 heart, "bad" to 2 hearts, "okay" to 3 hearts, "good" to 4 hearts, and "amazing" to 5 hearts. Each word has values for all five heart levels, not just one.
+
+The speaker chooses a word by weighing their goals against the true feeling. An honest speaker picks the word whose literal meaning best matches their actual hearts. A nice speaker picks the most positive word that is still somewhat plausible given their feeling (or simply the most positive word overall, weighted by plausibility). A mean speaker picks the most negative word, weighted by how much they want to be mean versus other considerations. The relative weight of each goal varies per person and situation, modeled as random weights drawn from a distribution.
+
+Given the goals and their random weights, the speaker computes a utility for each possible word based on how well it serves each goal (honesty = closeness of word's literal meaning to actual hearts; niceness = how positive the word is; meanness = how negative the word is), then chooses stochastically via a softmax over utilities.
+
+A listener who hears what was said does not directly observe the goals or the true feeling. They reason backwards: given what was said, which combination of goals and true feelings would have led the speaker to say that? The listener infers the posterior over goals by marginalizing over possible true feelings and reasoning about the speaker's pragmatic choice.
+
+- heartsPrior
+- goalPrior
+- goalWeightPrior
+- speakerWordDistribution
+  - depends on: heartsPrior, goalPrior, goalWeightPrior, literal_meaning
+- karen_hearts
+  - depends on: heartsPrior
+- karen_goal
+  - depends on: goalPrior
+- karen_said
+  - depends on: speakerWordDistribution, karen_hearts, karen_goal
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+// Helper: prior over hearts (1-5)
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+};
+
+// Prior over goals: honest, nice, mean
+var goalPrior = function() {
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+};
+
+// Random weights for each goal, varying per person/situation
+var goalWeightPrior = function() {
+  var w_honest = gamma(2, 0.5);
+  var w_nice = gamma(2, 0.5);
+  var w_mean = gamma(2, 0.5);
+  return {honest: w_honest, nice: w_nice, mean: w_mean};
+};
+
+// Words available
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Speaker word distribution given hearts, goals, and weights
+var speakerWordDistribution = function(hearts, goals, weights) {
+  // Compute utility of each word for each goal
+  var utilities = map(function(word) {
+    var lm = literal_meaning({word: word});
+    // Honest utility: how close the word's implied hearts are to actual hearts
+    // We infer the "implied hearts" from the word by checking literal_meaning scores
+    // Actually, we need to figure out what hearts each word implies.
+    // Let's use a different approach: compute how well each word matches the actual hearts.
+    // For honesty: reward words whose typical heart level matches actual hearts.
+    // We'll define typical hearts for each word.
+    var wordHearts = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5};
+    var impliedH = wordHearts[word];
+    var honestUtility = -Math.abs(impliedH - hearts);
+    
+    // Nice utility: more positive words are nicer
+    var niceUtility = impliedH; // higher hearts = nicer
+    
+    // Mean utility: more negative words are meaner
+    var meanUtility = 6 - impliedH; // lower hearts = meaner
+    
+    // Total utility is weighted sum
+    var totalUtility = weights.honest * honestUtility + 
+                       weights.nice * niceUtility + 
+                       weights.mean * meanUtility;
+    return totalUtility;
+  }, words);
+  
+  // Softmax over utilities
+  var maxUtil = Math.max.apply(null, utilities);
+  var expUtilities = map(function(u) { return Math.exp(u - maxUtil); }, utilities);
+  var sumExp = sum(expUtilities);
+  var probs = map(function(eu) { return eu / sumExp; }, expUtilities);
+  
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // Karen's true feeling
+  var karen_hearts_val = mem(function() { return heartsPrior(); });
+  
+  // Karen's goals
+  var karen_goal_val = mem(function() { return goalPrior(); });
+  
+  // Karen's goal weights
+  var karen_weights = mem(function() { return goalWeightPrior(); });
+  
+  // What Karen says
+  var karen_said_val = mem(function() {
+    return sample(speakerWordDistribution(karen_hearts_val(), karen_goal_val(), karen_weights()));
+  });
+  
+  // CONDITIONS
+  // Karen actually felt that Jenny's cookie deserved 5 out of 5 hearts.
+  condition(karen_hearts_val() == 5);
+  
+  // "Your cookie was bad," Karen said to Jenny.
+  observe(speakerWordDistribution(karen_hearts_val(), karen_goal_val(), karen_weights()), 'bad');
+  
+  // QUERIES
+  var result = {
+    q1: karen_goal_val() == 'honest' ? 1 : 0,
+    q2: karen_goal_val() == 'nice' ? 1 : 0,
+    q3: karen_goal_val() == 'mean' ? 1 : 0
+  };
+  
+  return result;
+};
+
+Infer({method: 'importance', samples: 5000}, model);
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,106 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // Barbara's private evaluation of the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var felt_hearts_prior = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for honesty, niceness, and meanness. Most people prioritize honesty and niceness moderately; meanness is typically low.
+    var goal_weights = mem(function() {
+        var honesty_weight = beta(5, 2)   // mean ~0.71, most people value honesty
+        var niceness_weight = beta(4, 3)  // mean ~0.57, most people want to be nice
+        var meanness_weight = beta(1, 8)  // mean ~0.11, few people want to be mean
+        return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+    })
+
+    // Whether Barbara wanted to be honest: her honesty weight is high relative to other goals.
+    var wanted_to_be_honest = function(speaker) {
+        var w = goal_weights()
+        return w.honesty > w.niceness && w.honesty > w.meanness
+    }
+
+    // Barbara chooses an utterance by balancing her goals given her true feeling.
+    // Returns a distribution over utterances.
+    var said = function({speaker, listener}) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = felt_hearts_prior()
+            var weights = goal_weights()
+            var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var utterance_heart_values = [1, 2, 3, 4, 5]
+
+            var utilities = map(function(utt) {
+                var lm = literal_meaning({word: utt, hearts: hearts})
+                var honesty_utility = lm
+                var niceness_utility = mean(map(function(hv) {
+                    return literal_meaning({word: utt, hearts: hv})
+                }, utterance_heart_values))
+                var meanness_utility = 1 - niceness_utility
+                return weights.honesty * honesty_utility +
+                       weights.niceness * niceness_utility +
+                       weights.meanness * meanness_utility
+            }, utterances)
+
+            var ps = map(function(u) { return Math.exp(u) }, utilities)
+            categorical({vs: utterances, ps: ps})
+        }})
+    }
+
+    // CONDITIONS
+    // Barbara wanted to be honest.
+    condition(wanted_to_be_honest('barbara'))
+    // "Your solo was okay," Barbara said to Stephanie.
+    observe(said({speaker: 'barbara', listener: 'stephanie'}), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Barbara actually felt about Stephanie's solo?
+    return {
+        query1: felt_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

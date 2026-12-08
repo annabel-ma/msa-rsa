@@ -1,0 +1,261 @@
+# score: 4.0
+<START_SCRATCHPAD>
+
+In this scenario, Kara has tasted Molly's cookie and must decide what to say about it. The causal structure involves several layers:
+
+**Kara's true feeling:** Kara has an internal assessment of how good the cookie was, measured on a scale from 1 heart (terrible) to 5 hearts (best). This is her genuine, private evaluation before any social filtering occurs. In this case, we know she gave 3 hearts.
+
+**Kara's communicative goals:** Before speaking, Kara weighs three competing social goals that influence what she chooses to say. Being honest means choosing words that accurately reflect her true assessment. Being nice means choosing words that make Molly feel good regardless of the cookie's actual quality. Being mean means choosing words that make Molly feel bad. Each goal has a variable weight that differs by person and situation. These goal weights are drawn independently before Kara speaks.
+
+**Kara's utterance selection:** Given her true feeling (hearts), her goal weights (honesty, niceness, meanness), and the available words (terrible, bad, okay, good, amazing), Kara selects the word she will say. She uses a pragmatic reasoning process: for each candidate word, she considers how well it matches her true feeling (via literal meaning), how much it would make Molly feel good or bad, and how much each of these considerations matters given her current goal weights. The word with the highest combined utility—balancing accuracy against social goals—is chosen. A word's "niceness" corresponds to how positively it describes the experience (amazing being nicest, terrible being least nice), and "meanness" is the inverse.
+
+**Molly's perspective:** Molly hears Kara's word but does not know Kara's true feeling or goal weights. To interpret what Kara meant, Molly must reason backwards: she considers all possible combinations of true feelings and goal weights that could have led Kara to produce the observed utterance, weighted by their plausibility. From this inference, Molly can estimate which goals were most likely driving Kara's choice of words.
+
+The key insight is that observing "okay" when the true feeling was 3 hearts is consistent with multiple goal profiles—it could be honest (since "okay" reasonably matches 3 hearts), nice (since "okay" isn't overly negative), or even driven by other factors. The relative probability of each goal depends on how predictive each goal is of producing the specific word "okay" given the known hearts value.
+
+<START_CONCEPT_TRACE>
+- hearts
+- goal_weights
+- utterance_utility
+  - depends on: hearts, goal_weights
+- kara_said
+  - depends on: utterance_utility
+- probability_of_goal
+  - depends on: kara_said, hearts, goal_weights
+<END_CONCEPT_TRACE>
+
+</START_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper: softmax over a list of scores
+var softmax = function(scores) {
+  var m = max(function(x){return x}, scores);
+  var exps = map(function(s){return Math.exp(s - m)}, scores);
+  var total = sum(exps);
+  return map(function(e){return e / total}, exps);
+};
+
+// CONDITIONS
+condition(hearts('kara') == 3)
+observe(kara_said(), "okay")
+
+// QUERIES
+probability_of_goal({goal: 'honest'})
+probability_of_goal({goal: 'nice'})
+probability_of_goal({goal: 'mean'})
+```
+
+Now let me write the full model:
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var softmax = function(scores) {
+  var m = max(function(x){return x}, scores);
+  var exps = map(function(s){return Math.exp(s - m)}, scores);
+  var total = sum(exps);
+  return map(function(e){return e / total}, exps);
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Hearts: 1 to 5
+var hearts = function(person) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+// Goal weights: honesty, niceness, meanness — drawn from Dirichlet-like distribution
+// We use independent gamma draws normalized, or simpler: sample from a categorical + magnitude
+var goal_weights = function() {
+  return mem(function() {
+    // Sample raw weights from exponential-ish distributions
+    var h = stochastic('gamma', {a: 2, b: 1/3});
+    var n = stochastic('gamma', {a: 2, b: 1/3});
+    var m = stochastic('gamma', {a: 2, b: 1/3});
+    var total = h + n + m;
+    return {honest: h / total, nice: n / total, mean: m / total};
+  })();
+};
+
+// How nice/mean a word is (mapping from word to valence)
+var word_valence = function(word) {
+  var valences = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1.0};
+  return valences[word];
+};
+
+// Utility of saying a given word, given hearts and goal weights
+var utterance_utility = function(word, h, gw) {
+  var lm = literal_meaning({word: word, hearts: h});
+  var valence = word_valence(word);
+  // Honesty: how literally accurate the word is
+  var honesty_score = lm;
+  // Niceness: how positive the word is (higher valence = nicer)
+  var nice_score = valence;
+  // Meanness: how negative the word is (lower valence = meaner)
+  var mean_score = 1 - valence;
+  return gw.honest * honesty_score + gw.nice * nice_score + gw.mean * mean_score;
+};
+
+// What Kara says: choose word by softmax over utilities
+var kara_said = function() {
+  var h = hearts('kara');
+  var gw = goal_weights();
+  var utilities = map(function(w) { return utterance_utility(w, h, gw); }, words);
+  var probs = softmax(map(function(u) { return u * 5; }, utilities));
+  return categorical(probs, words);
+};
+
+// Model
+var model = function() {
+  var h = hearts('kara');
+  var gw = goal_weights();
+  var said = kara_said();
+  
+  condition(h == 3);
+  observe(kara_said(), "okay");
+  
+  return {gw: gw};
+};
+
+var posterior = Infer({method: 'importance', samples: 5000, model: model});
+
+var probability_of_goal = function(params) {
+  return mean(map(function(s) {
+    return s.gw[params.goal];
+  }, posterior.samples));
+};
+
+// CONDITIONS
+condition(hearts('kara') == 3)
+observe(kara_said(), "okay")
+
+// QUERIES
+probability_of_goal({goal: 'honest'})
+probability_of_goal({goal: 'nice'})
+probability_of_goal({goal: 'mean'})
+```
+
+Wait — I need to restructure this properly. The model should be written as a single `model` function, and the queries should be expressions evaluated in the context of that model. Let me rewrite cleanly:
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var softmax = function(scores) {
+  var m = max(function(x){return x}, scores);
+  var exps = map(function(s){return Math.exp(s - m)}, scores);
+  var total = sum(exps);
+  return map(function(e){return e / total}, exps);
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var word_valence = function(word) {
+  var valences = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1.0};
+  return valences[word];
+};
+
+var utterance_utility = function(word, h, gw) {
+  var lm = literal_meaning({word: word, hearts: h});
+  var valence = word_valence(word);
+  var honesty_score = lm;
+  var nice_score = valence;
+  var mean_score = 1 - valence;
+  return gw.honest * honesty_score + gw.nice * nice_score + gw.mean * mean_score;
+};
+
+var model = function() {
+  var h = mem(function() { return uniformDraw([1, 2, 3, 4, 5]); })();
+  var gw = mem(function() {
+    var h_w = stochastic('gamma', {a: 2, b: 1/3});
+    var n_w = stochastic('gamma', {a: 2, b: 1/3});
+    var m_w = stochastic('gamma', {a: 2, b: 1/3});
+    var total = h_w + n_w + m_w;
+    return {honest: h_w / total, nice: n_w / total, mean: m_w / total};
+  })();
+  
+  var utilities = map(function(w) { return utterance_utility(w, h, gw) * 5; }, words);
+  var probs = softmax(utilities);
+  var said = categorical(probs, words);
+  
+  condition(h == 3);
+  observe(said, "okay");
+  
+  return {gw: gw, said: said};
+};
+
+var posterior = Infer({method: 'importance', samples: 5000, model: model});
+
+var probability_of_goal = function(params) {
+  return mean(map(function(s) {
+    return s.gw[params.goal];
+  }, posterior.samples));
+};
+
+// CONDITIONS
+condition(hearts('kara') == 3)
+observe(kara_said(), "okay")
+
+// QUERIES
+probability_of_goal({goal: 'honest'})
+probability_of_goal({goal: 'nice'})
+probability_of_goal({goal: 'mean'})
+```
+<END_SCRATCHPAD>

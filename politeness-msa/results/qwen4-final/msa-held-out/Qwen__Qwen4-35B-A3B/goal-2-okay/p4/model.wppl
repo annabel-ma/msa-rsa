@@ -1,0 +1,86 @@
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics; literal_meaning-based speaker model.
+
+// Hailey's true feeling about the song, on a 1-5 heart scale.
+var hailey_hearts = mem(function(who) {
+  // Prior over hearts: uniform over 1 to 5.
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// The set of possible utterances.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over communicative goals.
+var hailey_goal_prior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Hailey's goal is drawn from the prior.
+var hailey_goal = mem(function() {
+  return hailey_goal_prior()
+})
+
+// Given her true feeling and her goal, Hailey picks an utterance.
+// An honest speaker says what matches her hearts.
+// A nice speaker inflates (picks more positive words).
+// A mean speaker deflates (picks more negative words).
+var hailey_said = function() {
+  var hearts = hailey_hearts('hailey')
+  var goal = hailey_goal()
+
+  // Compute how well each word matches her true feeling.
+  var word_scores = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, utterances)
+
+  // Adjust scores based on goal.
+  var adjusted_scores = mapIndexed(function(i, score) {
+    if (goal == 'honest') {
+      // Honest: use the literal meaning directly.
+      return Math.max(score, 0.001)
+    } else if (goal == 'nice') {
+      // Nice: boost higher-rated words by taking square root (compresses toward 1).
+      return Math.max(Math.pow(score, 0.5), 0.001)
+    } else {
+      // Mean: suppress higher-rated words by squaring (pushes toward 0).
+      return Math.max(Math.pow(score, 2), 0.001)
+    }
+  }, word_scores)
+
+  // Normalize to get probabilities.
+  var total = sum(adjusted_scores)
+  var probs = map(function(s) { return s / total }, adjusted_scores)
+
+  // Use Infer to guarantee a proper distribution object.
+  return Infer({method: 'enumerate', model: function() {
+    return categorical({vs: utterances, ps: probs})
+  }})
+}
+
+var model = function() {
+  // Draw the latent variables.
+  var hearts = hailey_hearts('hailey')
+  var goal = hailey_goal()
+  var said = hailey_said()
+
+  // CONDITIONS
+  // Hailey actually felt that Mika's song deserved 2 out of 5 hearts.
+  condition(hailey_hearts('hailey') == 2)
+  // "Your song was okay," Hailey said to Mika.
+  observe(hailey_said(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: hailey_goal() == 'honest',
+    query2: hailey_goal() == 'nice',
+    query3: hailey_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

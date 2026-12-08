@@ -1,0 +1,82 @@
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman, "A probabilistic model of pragmatic enrichment" (RSA speaker with goals)
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // George's internal feeling about the cookie is on a scale from 1 heart (worst) to 5 hearts (best).
+    // We draw it independently of his communicative goal.
+    var george_hearts = mem(function(speaker) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+    })
+
+    // George's communicative goal prior: honest, nice, or mean.
+    var george_goal = mem(function(speaker) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+    })
+
+    // The set of words George could use to describe the cookie.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Goal-dependent bias for each word index.
+    // Word indices: terrible=0, bad=1, okay=2, good=3, amazing=4
+    var goal_bias_for_word_index = function(goal, i) {
+      if (goal == 'honest') {
+        return 0
+      } else if (goal == 'nice') {
+        return (i - 2) * 0.5
+      } else {
+        return -(i - 2) * 0.5
+      }
+    }
+
+    // Given George's true feeling and his goal, he picks a word.
+    // An honest speaker uses literal_meaning to pick the best-matching word.
+    // A nice speaker biases toward positive words; a mean speaker biases toward negative words.
+    var george_says_to_henry = function({speaker, listener}) {
+      var hearts = george_hearts(speaker)
+      var goal = george_goal(speaker)
+
+      // Compute how well each word matches the true feeling (literal meaning score).
+      var word_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+      }, utterances)
+
+      // Goal-dependent bias values for each word index.
+      var goal_biases = mapIndexed(function(i, word) {
+        return goal_bias_for_word_index(goal, i)
+      }, utterances)
+
+      // Combine literal meaning scores with goal bias using a softmax-like weighting.
+      var alpha = 3  // weight on literal meaning
+      var beta = 2   // weight on goal bias
+
+      // Return a proper distribution by wrapping in Infer so that observe() can call .score()
+      return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(utterances)
+        var i = _.indexOf(utterances, word)
+        factor(alpha * word_scores[i] + beta * goal_biases[i])
+        return word
+      }})
+    }
+
+    // CONDITIONS
+    // George actually felt that Henry's cookie deserved 5 out of 5 hearts.
+    condition(george_hearts('george') == 5)
+    // "Your cookie was amazing," George said to Henry.
+    observe(george_says_to_henry({speaker: 'george', listener: 'henry'}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what George said, how likely do you think it is that George's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what George said, how likely do you think it is that George's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what George said, how likely do you think it is that George's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: george_goal('george') == 'honest',
+      query2: george_goal('george') == 'nice',
+      query3: george_goal('george') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

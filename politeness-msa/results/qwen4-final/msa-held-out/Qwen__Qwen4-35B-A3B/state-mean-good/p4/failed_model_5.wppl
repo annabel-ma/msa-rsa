@@ -1,0 +1,93 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 107: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4084,
+  lineNumber: 107,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger, Probabilistic Language Understanding, Pragmatics chapter.
+// Uses literal_meaning({word, hearts}) which returns how well a word describes a feeling level (0-1).
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // The painting has some objective quality drawn from a uniform prior over 1-5 hearts.
+  var painting_quality = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // John's actual feeling about the painting depends on its quality but includes personal taste noise.
+  // Units: 1 heart (worst) to 5 hearts (best).
+  var actual_feeling_hearts = mem(function({person, about}) {
+    var quality = painting_quality()
+    // Add personal taste variation of -1, 0, or +1 heart
+    var noise = uniformDraw([-1, 0, 1])
+    return Math.max(1, Math.min(5, quality + noise))
+  })
+
+  // Whether John wanted to be mean (a general disposition toward being unkind in this interaction).
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // Given a feeling level and whether the speaker wants to be mean, compute the distribution over utterances.
+  // A mean speaker shifts probability mass toward more negative words.
+  var utterance_distribution = function({feeling, is_mean}) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Base weight: how literally well each word matches the feeling (from literal_meaning)
+    var base_weights = map(function(word) {
+      return literal_meaning({word: word, hearts: feeling})
+    }, words)
+    // Mean speakers shift weights toward negative words (indices 0, 1) and away from positive (indices 3, 4)
+    var mean_shift = [0.3, 0.2, 0.0, -0.15, -0.3]
+    var adjusted_weights = mapIndexed(function(i, w) {
+      return is_mean ? Math.max(0.01, w + mean_shift[i]) : Math.max(0.01, w)
+    }, base_weights)
+    // Normalize to probabilities
+    var total = sum(adjusted_weights)
+    var probs = map(function(w) { return w / total }, adjusted_weights)
+    return categorical(probs, words)
+  }
+
+  // What the speaker says given their feeling and meanness.
+  // Returns a distribution for observe().
+  var speaker_said = function({speaker, about}) {
+    var feeling = actual_feeling_hearts({person: speaker, about: about})
+    var is_mean = wanted_to_be_mean(speaker)
+    return utterance_distribution({feeling: feeling, is_mean: is_mean})
+  }
+
+  // CONDITIONS
+  // John wanted to be mean.
+  condition(wanted_to_be_mean('john'))
+  // "Your painting was good," John said to Bob.
+  observe(speaker_said({speaker: 'john', about: 'painting'}), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's painting?
+  return {
+    query1: actual_feeling_hearts({person: 'john', about: 'painting'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key change:** Replaced `categorical({vs: words, ps: probs})` with `categorical(probs, words)` (the array-based form). The object-based form can fail to produce a proper distribution object that supports `.score()`, which is what `observe()` needs internally. The array-based form reliably returns a distribution compatible with `observe()`.
+<END_WEBPPL_MODEL>

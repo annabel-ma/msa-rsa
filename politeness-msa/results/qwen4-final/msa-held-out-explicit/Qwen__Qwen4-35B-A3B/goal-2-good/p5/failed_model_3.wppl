@@ -1,0 +1,109 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpp4hfa2b9.wppl:113
+
+112|     // "Your cookie was good," Stephanie said to Barbara.
+113|     observe(stephanie_said(), "good")
+     ----^
+114|
+*/
+<START_WEBPPL_MODEL>
+// Model of Stephanie's word choice given her true feeling and communicative goals
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Stephanie could use, each associated with how many hearts it implies (1=terrible to 5=amazing)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Map each word to its implied hearts on the 1-5 scale based on general associations
+    var word_to_hearts = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    }
+
+    // Stephanie's actual felt rating: how many hearts the cookie deserved (1-5 scale)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each goal matters to Stephanie in this situation (0 to 1 scale)
+    // These are independent continuous values drawn from a bell-shaped prior centered around 0.5
+    var goal_weights = mem(function() {
+        return {
+            honest: (uniform(0, 1) + uniform(0, 1)) / 2,
+            nice: (uniform(0, 1) + uniform(0, 1)) / 2,
+            mean: (uniform(0, 1) + uniform(0, 1)) / 2
+        }
+    })
+
+    // Temperature parameter for softmax over word utilities
+    var temperature = 0.5
+
+    // Utility of saying each candidate word, given the true feeling and goal weights
+    var word_utility = function(word) {
+        var implied_hearts = word_to_hearts[word]
+
+        // Honesty: closeness of implied hearts to true hearts (higher when closer), scaled 0-1
+        var honesty_util = 1 - Math.abs(implied_hearts - hearts()) / 4
+
+        // Niceness: how much the word elevates Barbara's perception above truth, scaled 0-1
+        var niceness_util = Math.max(0, (implied_hearts - hearts())) / 4
+
+        // Meanness: how much the word lowers Barbara's perception below truth, scaled 0-1
+        var meanness_util = Math.max(0, (hearts() - implied_hearts)) / 4
+
+        var weights = goal_weights()
+
+        // Combined utility is weighted sum of all three goals
+        return weights.honest * honesty_util + weights.nice * niceness_util + weights.mean * meanness_util
+    }
+
+    // Stephanie's utterance: chosen via softmax over word utilities
+    // Returns a categorical distribution (required by observe)
+    var stephanie_said = mem(function() {
+        var utilities = map(function(w) { return word_utility(w) }, words)
+        // Softmax selection
+        var max_util = Math.max.apply(null, utilities)
+        var exp_utilities = map(function(u) { return Math.exp((u - max_util) / temperature) }, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) { return e / total }, exp_utilities)
+        // Use object syntax so categorical returns a distribution (not a plain array)
+        return categorical({ps: probs, vs: words})
+    })
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's cookie deserved 2 out of 5 hearts.
+    condition(hearts() === 2)
+
+    // "Your cookie was good," Stephanie said to Barbara.
+    observe(stephanie_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var gw = goal_weights()
+    var dominant_goal = argMax(function(g) { return gw[g] }, ['honest', 'nice', 'mean'])
+
+    return {
+        query1: dominant_goal === 'honest',
+        query2: dominant_goal === 'nice',
+        query3: dominant_goal === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,109 @@
+# score: 0.0
+<START_SCRATCHPAD>
+Karen has an internal feeling about the movie, measured on a 1-to-5 heart scale. We are told this is exactly 1 heart (the worst).
+
+Karen must choose a goal for her response when Jenny asks "How was my movie?" Her goal can be one of three types: honest (reporting her true feelings), nice (softening or exaggerating in a positive direction to protect Jenny's feelings), or mean (saying something harsher than she feels, though since she already feels it's terrible at 1 heart, being mean would be unusual — perhaps sarcastic or overly critical beyond what she truly thinks).
+
+Given Karen's goal and her true hearts, she selects a word from {terrible, bad, okay, good, amazing}. The probability of each word depends on how well that word matches her true feeling (via literal_meaning) modulated by her goal. If her goal is honest, she picks the word whose literal meaning best matches her actual hearts. If her goal is nice, she shifts toward more positive words than her true feeling warrants. If her goal is mean, she shifts toward more negative words (or, when already at the bottom, may still say something harsh).
+
+The prior over goals is uniform across the three options unless we have reason otherwise. In general, people are more likely to be honest or nice than mean, so the prior might favor honest and nice slightly over mean.
+
+We observe that Karen said "bad." Given that her true feeling is 1 heart (terrible territory), saying "bad" is somewhat softer than her true feeling — consistent with a "nice" goal (upward softening) but also plausible under "honest" if "bad" partially maps to 1 heart. It is unlikely under "mean" since mean would push toward even worse language than she already feels.
+
+The model structure:
+1. Karen's true hearts (conditioned to 1).
+2. Karen's goal drawn from a prior over {honest, nice, mean}.
+3. Given hearts and goal, Karen chooses a word. The word distribution is shaped by literal_meaning for each word given the hearts, then adjusted by the goal (honest = use literal mapping directly; nice = shift probabilities toward more positive words; mean = shift toward more negative words).
+4. We observe the word "bad" and want to infer the posterior over goals.
+
+Key dependencies:
+- karen_hearts is conditioned to 1.
+- karen_goal depends on its own prior.
+- karen_said (word choice) depends on karen_hearts and karen_goal.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- karens_hearts
+- karen_goal
+- word_distribution
+  - depends on: karens_hearts, karen_goal
+- karen_said
+  - depends on: word_distribution
+</END_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// Helper: map hearts to a word distribution given a goal
+var word_distribution = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Base likelihood of each word matching the true feeling
+    var base_probs = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+    }, words)
+    // Normalize base probs
+    var base_sum = sum(base_probs) + 0.001
+    var normalized_base = map(function(p) { return p / base_sum }, base_probs)
+
+    if (goal === 'honest') {
+        // Use the literal mapping directly
+        return categorical(normalized_base, words)
+    } else if (goal === 'nice') {
+        // Shift toward more positive words: boost indices 2,3,4 and reduce 0,1
+        var shifted = [
+            normalized_base[0] * 0.1,
+            normalized_base[1] * 0.3,
+            normalized_base[2] * 2.0,
+            normalized_base[3] * 3.0,
+            normalized_base[4] * 3.0
+        ]
+        var s = sum(shifted) + 0.001
+        var norm_shifted = map(function(p) { return p / s }, shifted)
+        return categorical(norm_shifted, words)
+    } else { // mean
+        // Shift toward more negative words
+        var shifted = [
+            normalized_base[0] * 3.0,
+            normalized_base[1] * 2.0,
+            normalized_base[2] * 0.3,
+            normalized_base[3] * 0.1,
+            normalized_base[4] * 0.05
+        ]
+        var s = sum(shifted) + 0.001
+        var norm_shifted = map(function(p) { return p / s }, shifted)
+        return categorical(norm_shifted, words)
+    }
+}
+
+var model = function() {
+    // Condition: Karen felt 1 heart
+    var karens_hearts = mem(function(person) {
+        return 1
+    })
+    condition(karens_hearts('karen') == 1)
+
+    // Karen's goal
+    var karen_goal = mem(function() {
+        return categorical([0.45, 0.40, 0.15], ['honest', 'nice', 'mean'])
+    })
+
+    // What Karen said
+    var karen_said = function() {
+        var dist = word_distribution(karens_hearts('karen'), karen_goal())
+        return dist()
+    }
+
+    // Observation: Karen said "bad"
+    observe(karen_said, "bad")
+
+    // Queries
+    var q1 = karen_goal() === 'honest' ? 1 : 0
+    var q2 = karen_goal() === 'nice' ? 1 : 0
+    var q3 = karen_goal() === 'mean' ? 1 : 0
+
+    return {q1: q1, q2: q2, q3: q3}
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

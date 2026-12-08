@@ -1,0 +1,68 @@
+<START_WEBPPL_MODEL>
+// Helper: maps a word to how well it describes a feeling at a given heart level (0-1 scale)
+// literal_meaning({word: 'good', hearts: 4}) returns how well 'good' describes 4 hearts
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    
+    // Hailey's true feeling about the painting is on a scale from 1 heart (terrible) to 5 hearts (amazing).
+    // We use a prior centered around "okay" (3 hearts) with spread across all five levels.
+    var hailey_hearts = mem(function() {
+        // Prior over heart levels: somewhat centered around 3 but allowing all values
+        var ps = [0.1, 0.2, 0.4, 0.2, 0.1]
+        return categorical({ps: ps, vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Whether Hailey wants to be honest is a binary property.
+    var hailey_honesty = mem(function() {
+        // Prior: most people generally want to be honest
+        return flip(0.8)
+    })
+
+    // The set of possible utterances Hailey could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Hailey's true feeling and honesty, she chooses what word to say.
+    // An honest speaker picks words proportional to how well each word describes their true feeling.
+    // A dishonest speaker might pick words that don't match their feeling as well.
+    var speaker_hailey = cache(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var utterance = uniformDraw(utterances)
+            var hearts = hailey_hearts()
+            var is_honest = hailey_honesty()
+            
+            // How well does this word describe her actual feeling? (0 to 1)
+            var fit = literal_meaning({word: utterance, hearts: hearts})
+            
+            if (is_honest) {
+                // Honest speaker: strongly prefers words that accurately describe her feeling
+                // Use a high alpha to make her very likely to pick the best-matching word
+                factor(10 * fit)
+            } else {
+                // Dishonest speaker: less sensitive to accuracy
+                factor(2 * fit)
+            }
+            
+            return utterance
+        }})
+    })
+
+    // CONDITIONS
+    // Hailey wanted to be honest.
+    condition(hailey_honesty())
+
+    // "Your painting was good," Hailey said to Mika.
+    observe(speaker_hailey(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Hailey actually felt about Mika's painting?
+    return {
+        query1: hailey_hearts()
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

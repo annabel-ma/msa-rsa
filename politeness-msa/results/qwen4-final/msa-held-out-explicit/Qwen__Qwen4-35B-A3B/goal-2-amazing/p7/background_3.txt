@@ -1,0 +1,142 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Barbara heard a cello solo and must now report her opinion to the performer, Stephanie. The model captures how Barbara's true feeling interacts with her communicative goals to produce an utterance.
+
+Barbara's actual feeling about the solo is represented on a hearts scale from 1 (worst) to 5 (best). This is given as evidence: she felt it deserved 2 hearts.
+
+Barbara has three communicative goals that vary in strength: being honest (telling the truth about quality), being nice (making the speaker feel good), and being mean (making the speaker feel bad). Each goal has a weight drawn from some distribution, representing how much that person cares about that goal in this situation. These weights are independent of each other and of the hearts felt.
+
+Given the hearts felt and the goal weights, Barbara chooses among five possible utterances: "terrible," "bad," "okay," "good," or "amazing." Her choice reflects a trade-off between these goals. Being honest means preferring words whose literal meaning matches the hearts felt — using the `literal_meaning` function which maps a word and a hearts value to a score between 0 and 1 indicating how well that word describes that level of feeling. Being nice means preferring positive words regardless of the true feeling. Being mean means preferring negative words regardless of the true feeling. The probability of choosing each word is determined by exponentiating a weighted sum of these goal contributions (a softmax-like selection), where higher combined utility makes a word more likely.
+
+A listener (Stephanie or an outside observer) who hears the utterance but does not know the true hearts would reason backwards: given what Barbara said, what were her likely goals, and what did she likely feel? Since we condition on the hearts being 2, we can ask about the posterior over goals. If Barbara truly felt 2 hearts but said "amazing," this is inconsistent with honesty (since "amazing" doesn't match 2 hearts well), so the posterior should shift toward nice or mean goals.
+
+The key inference is: given the observed utterance and the known hearts, what is the posterior distribution over which goal dominated?
+
+- hearts_felt
+  - conditioned on evidence
+
+- goal_weights_honest
+- goal_weights_nice
+- goal_weights_mean
+
+- word_utility
+  - depends on: hearts_felt, goal_weights_honest, goal_weights_nice, goal_weights_mean
+
+- barbara_said
+  - depends on: word_utility, hearts_felt
+
+- goal
+  - depends on: goal_weights_honest, goal_weights_nice, goal_weights_mean (argmax of weights)
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts_felt
+
+- goal_weights_honest
+
+- goal_weights_nice
+
+- goal_weights_mean
+
+- word_utility
+  - depends on: hearts_felt, goal_weights_honest, goal_weights_nice, goal_weights_mean
+
+- barbara_said
+  - depends on: word_utility, hearts_felt
+
+- goal
+  - depends on: goal_weights_honest, goal_weights_nice, goal_weights_mean
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// Model: Barbara's utterance about Stephanie's solo
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Goal weights: how much Barbara cares about each goal (drawn per person/situation)
+var goalWeightsHonest = function() {
+  return gamma({a: 2, b: 1}) // continuous positive weight for honesty
+}
+
+var goalWeightsNice = function() {
+  return gamma({a: 2, b: 1}) // continuous positive weight for niceness
+}
+
+var goalWeightsMean = function() {
+  return gamma({a: 2, b: 1}) // continuous positive weight for meanness
+}
+
+// Utility of saying each word given hearts felt and goal weights
+// Honest goal: prefer words whose literal meaning matches the hearts
+// Nice goal: prefer positive words (amazing > good > okay > bad > terrible)
+// Mean goal: prefer negative words (terrible > bad > okay > good > amazing)
+var wordUtility = function(word, hearts, wHonest, wNice, wMean) {
+  var honestScore = literal_meaning({word: word, hearts: hearts})
+  // Nice: higher rank = nicer word; normalize to 0-1 range
+  var wordIndex = indexOf(word, words)
+  var niceScore = wordIndex / (words.length - 1)
+  // Mean: lower rank = meaner word; invert
+  var meanScore = 1 - wordIndex / (words.length - 1)
+  // Combined utility (weighted sum)
+  return wHonest * honestScore + wNice * niceScore + wMean * meanScore
+}
+
+// Barbara says a word chosen via softmax over utilities
+var barbaraSaid = function(hearts, wHonest, wNice, wMean, temperature) {
+  var utilities = map(function(w) {
+    return wordUtility(w, hearts, wHonest, wNice, wMean) / temperature
+  }, words)
+  // Softmax: exponentiate and normalize
+  var expUtils = map(function(u) { return Math.exp(u) }, utilities)
+  var total = sum(expUtils)
+  var probs = map(function(e) { return e / total }, expUtils)
+  return categorical(probs, words)
+}
+
+// Determine which goal dominates (has highest weight)
+var dominantGoal = function(wHonest, wNice, wMean) {
+  var goals = ['honest', 'nice', 'mean']
+  var weights = [wHonest, wNice, wMean]
+  return argMax(function(i) { return weights[i] }, [0, 1, 2]) === 0 ? 'honest' :
+         argMax(function(i) { return weights[i] }, [0, 1, 2]) === 1 ? 'nice' : 'mean'
+}
+
+var model = function() {
+  // Barbara's actual feeling (conditioned on evidence)
+  var heartsFelt = mem(function() { return 2 })
+
+  // Goal weights
+  var wHonest = mem(goalWeightsHonest())
+  var wNice = mem(goalWeightsNice())
+  var wMean = mem(goalWeightsMean())
+
+  // Which goal is dominant
+  var goal = mem(dominantGoal(wHonest, wNice, wMean))
+
+  // Barbara's utterance
+  var said = mem(barbaraSaid(heartsFelt, wHonest, wNice, wMean, 0.3))
+
+  // Evidence: Barbara actually felt 2 hearts
+  condition(heartsFelt == 2)
+
+  // Evidence: Barbara said "amazing"
+  observe(said, "amazing")
+
+  return {goal: goal}
+}
+
+// Query 1: How likely is it that Barbara's goal was to be honest?
+var q1 = Infer({method: 'rejection', samples: 5000}, model)
+console.log("Query 1 - P(goal == honest):", q1)
+
+// Query 2: How likely is it that Barbara's goal was to be nice?
+var q2 = Infer({method: 'rejection', samples: 5000}, model)
+console.log("Query 2 - P(goal == nice):", q2)
+
+// Query 3: How likely is it that Barbara's goal was to be mean?
+var q3 = Infer({method: 'rejection', samples: 5000}, model)
+console.log("Query 3 - P(goal == mean):", q3)
+```
+<END_SCRATCHPAD>

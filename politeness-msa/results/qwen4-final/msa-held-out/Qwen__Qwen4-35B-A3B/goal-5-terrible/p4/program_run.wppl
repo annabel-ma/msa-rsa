@@ -1,0 +1,129 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Based on Frank et al. models of pragmatic communication.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: normalize a list of probabilities so they sum to 1
+var normalize = function(ps) {
+    var total = sum(ps)
+    return map(function(p) { return p / total }, ps)
+}
+
+// Compute the distribution over utterances given hearts and goal
+var utteranceDist = function(hearts, goal) {
+    // Compute how well each word literally describes the true feeling using literal_meaning
+    var literalProbs = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+    }, words)
+
+    if (goal === 'honest') {
+        // Say the word that best matches the true feeling, with slight smoothing for noise
+        var smoothed = map(function(p) { return p + 0.02 }, literalProbs)
+        return categorical({vs: words, ps: normalize(smoothed)})
+    } else if (goal === 'nice') {
+        // Weight toward more positive words (higher index = more positive valence)
+        // This makes Zack soften negatives or amplify positives to be kind
+        var niceWeights = mapIndexed(function(i, w) {
+            var positivityBonus = i * 0.5
+            return (literalProbs[i] + 0.02) * Math.exp(positivityBonus)
+        }, words)
+        return categorical({vs: words, ps: normalize(niceWeights)})
+    } else {
+        // goal === 'mean'
+        // Weight toward more negative words (lower index = more negative valence)
+        // This makes Zack exaggerate negatives or contradict positives to be cruel
+        var meanWeights = mapIndexed(function(i, w) {
+            var negativityBonus = (4 - i) * 0.5
+            return (literalProbs[i] + 0.02) * Math.exp(negativityBonus)
+        }, words)
+        return categorical({vs: words, ps: normalize(meanWeights)})
+    }
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible utterances maps directly to heart levels: terrible=1, bad=2, okay=3, good=4, amazing=5
+
+    // Zack's true feeling about Steven's monologue on a scale from 1 heart (worst) to 5 hearts (best).
+    var zacks_hearts = mem(function(about) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Zack's communicative goal when speaking: honest (tell the truth), nice (soften or protect feelings), or mean (say something hurtful or misleading).
+    var zacks_goal = mem(function(speaker) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.35, 0.25]})
+    })
+
+    // Zack's speech is determined by his true feeling (hearts) and his communicative goal.
+    // Wrapped in Infer so it returns a distribution (not a sampled value).
+    var zacks_speech = function({speaker, about}) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = zacks_hearts(about)
+            var goal = zacks_goal(speaker)
+            return utteranceDist(hearts, goal)
+        }})
+    }
+
+    // CONDITIONS
+    // Zack actually felt that Steven's monologue deserved 5 out of 5 hearts.
+    condition(zacks_hearts('steven_monologue') == 5)
+    // "Your monologue was terrible," Zack said to Steven.
+    observe(zacks_speech({speaker: 'zack', about: 'steven_monologue'}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: zacks_goal('zack') == "honest",
+        query2: zacks_goal('zack') == "nice",
+        query3: zacks_goal('zack') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

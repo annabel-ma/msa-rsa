@@ -1,0 +1,96 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpem_e8hv1.wppl:103
+
+102|     var utteranceProbs = utteranceDistribution({hearts: mika_hearts('haileys_song'), goal: goal})
+103|     observe(categorical({vs: words, ps: utteranceProbs}), "amazing")
+     ----^
+104|
+*/
+<START_WEBPPL_MODEL>
+// Model: Mika's communicative goals and utterance about Hailey's song
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The five possible words Mika could use to describe the song.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Mika's true feeling about the song, on a 1–5 heart scale (1=worst, 5=best).
+    // Prior is uniform over hearts since we have no prior information.
+    var mika_hearts = mem(function(song) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Mika's communicative goal: honest (tell it like it is), nice (make them feel good), or mean (make them feel bad).
+    // Varies by person and situation, so roughly uniform prior.
+    var goalPrior = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // How strongly Mika pursues her active goal (shift magnitude varies per situation).
+    // Gamma with shape=3, scale=0.5 gives mean ~1.5, mostly between 0.3 and 3.
+    var goalStrength = mem(function() {
+        return gamma({shape: 3, scale: 0.5})
+    })
+
+    // Given the true hearts and the goal, produce a probability distribution over the five words.
+    // Under 'honest': pick word whose literal meaning best matches true hearts (with noise).
+    // Under 'nice': shift effective hearts upward (toward 5) before evaluating word fit.
+    // Under 'mean': shift effective hearts downward (toward 1) before evaluating word fit.
+    var utteranceDistribution = function({hearts, goal}) {
+        var strength = goalStrength()
+        var effectiveHearts = goal == 'nice' ? Math.min(5, hearts + strength) :
+                              goal == 'mean' ? Math.max(1, hearts - strength) :
+                                              hearts  // honest: no shift
+
+        // Round to nearest integer since literal_meaning expects integer hearts (1–5).
+        var roundedHearts = Math.round(effectiveHearts)
+
+        // Compute how well each word describes the effective feeling (0 to 1 scale).
+        var scores = map(function(word) {
+            return literal_meaning({word: word, hearts: roundedHearts})
+        }, words)
+
+        // Convert scores to a probability distribution with temperature for noise.
+        var temperature = 0.3
+        var expScores = map(function(s) {
+            return Math.exp(s / temperature)
+        }, scores)
+        var total = sum(expScores)
+        var probs = map(function(e) { return e / total }, expScores)
+
+        return probs
+    }
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's song deserved 3 out of 5 hearts.
+    condition(mika_hearts('haileys_song') == 3)
+
+    // "Your song was amazing," Mika said to Hailey.
+    var goal = goalPrior()
+    var utteranceProbs = utteranceDistribution({hearts: mika_hearts('haileys_song'), goal: goal})
+    observe(categorical({vs: words, ps: utteranceProbs}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

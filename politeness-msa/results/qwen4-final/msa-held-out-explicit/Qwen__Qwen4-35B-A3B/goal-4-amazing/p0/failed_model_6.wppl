@@ -1,0 +1,77 @@
+/* ERROR:
+dist { params: { mu: 0.5, sigma: 0.2 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // Molly actually felt that Kara's recital performance deserved 4 out of 5 hearts.
+  var molly_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal strengths vary from person to person and situation to situation.
+  // Each goal weight is drawn independently, modeled as a Gaussian centered at 0.5 on [0,1].
+  var honesty_goal = mem(function() {
+    return Math.max(0, Math.min(1, gaussian(0.5, 0.2)))
+  })
+  var niceness_goal = mem(function() {
+    return Math.max(0, Math.min(1, gaussian(0.5, 0.2)))
+  })
+  var meanness_goal = mem(function() {
+    return Math.max(0, Math.min(1, gaussian(0.5, 0.2)))
+  })
+
+  // Speaker model: chooses an utterance based on hearts and goals.
+  // Returns a distribution over utterances by wrapping in Infer.
+  var speaker_utterance = function({hearts}) {
+    return Infer({method: 'enumerate', model: function() {
+      var utts = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var hearts_levels = [1, 2, 3, 4, 5]
+
+      // Calculate scores for each utterance
+      var scores = mapIndexed(function(i, utt) {
+        var utt_h = hearts_levels[i]
+
+        // 1. Honesty component: literal meaning match between utterance and true hearts
+        var honesty_score = literal_meaning({word: utt, hearts: hearts})
+
+        // 2. Niceness component: prefer utterances that are more positive than the truth
+        var niceness_score = Math.max(0, (utt_h - hearts) / 4)
+
+        // 3. Meanness component: prefer utterances that are more negative than the truth
+        var meanness_score = Math.max(0, (hearts - utt_h) / 4)
+
+        // Combined score: weighted sum of components plus a small base rate
+        var combined = honesty_goal() * honesty_score +
+               niceness_goal() * niceness_score +
+               meanness_goal() * meanness_score +
+               0.01  // small uniform baseline so no utterance has zero probability
+
+        factor(combined)
+        return utt
+      }, utts)
+    }})
+  }
+
+  // CONDITIONS
+  // Molly actually felt that Kara's recital performance deserved 4 out of 5 hearts.
+  condition(molly_hearts() == 4)
+
+  // "Your recital performance was amazing," Molly said to Kara.
+  observe(speaker_utterance({hearts: molly_hearts()}), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: honesty_goal(),
+    query2: niceness_goal(),
+    query3: meanness_goal()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

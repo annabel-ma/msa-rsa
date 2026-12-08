@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpl0x_oq66.wppl:101
+
+100|     // "Your dance was terrible," Ann said to Diana.
+101|     observe(ann_speech(), "terrible")
+     ----^
+102|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Ann's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var ann_hearts = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Ann's communicative goal: honest (report truth), nice (be kind), or mean (be harsh).
+    var ann_goal = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+    })
+
+    // The set of possible utterances Ann could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Ann's true hearts and her goal, compute a distribution over what she would say.
+    // An honest speaker picks the word whose literal meaning best matches their true hearts.
+    // A nice speaker shifts toward kinder words (upgrades by ~1-2 hearts).
+    // A mean speaker shifts toward harsher words (downgrades by ~1-2 hearts).
+    var ann_speech_distribution = function(hearts, goal) {
+      // Compute how well each word matches a given "perceived" heart level.
+      // For honest: perceived = actual hearts.
+      // For nice: perceived = hearts + shift (say something kinder than felt).
+      // For mean: perceived = hearts - shift (say something harsher than felt).
+      var perceived_hearts = goal == 'honest' ? hearts :
+                             goal == 'nice' ? Math.min(hearts + 2, 5) :
+                                             Math.max(hearts - 2, 1)
+
+      // Some randomness in how much they shift
+      var noise = goal == 'honest' ? 0 :
+                  goal == 'nice' ? uniformDraw([-1, 0, 1]) :
+                                   uniformDraw([-1, 0, 1])
+
+      var effective_hearts = Math.max(1, Math.min(5, perceived_hearts + noise))
+
+      // Use literal_meaning to get how well each word describes the effective feeling.
+      // Convert these into a probability distribution via softmax-like weighting.
+      var scores = map(function(word) {
+        return literal_meaning({word: word, hearts: effective_hearts})
+      }, utterances)
+
+      // Normalize scores to probabilities (add small epsilon to avoid zeros)
+      var total = sum(scores) + 0.001 * utterances.length
+      var probs = map(function(s) { return (s + 0.001) / total }, scores)
+
+      return categorical({vs: utterances, ps: probs})
+    }
+
+    // Ann's actual speech, determined by her hearts and goal.
+    var ann_speech = mem(function() {
+      var hearts = ann_hearts()
+      var goal = ann_goal()
+      return ann_speech_distribution(hearts, goal)
+    })
+
+    // CONDITIONS
+    // Ann actually felt that Diana's dance deserved 1 out of 5 hearts.
+    condition(ann_hearts() == 1)
+    // "Your dance was terrible," Ann said to Diana.
+    observe(ann_speech(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: ann_goal() == "honest",
+      query2: ann_goal() == "nice",
+      query3: ann_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

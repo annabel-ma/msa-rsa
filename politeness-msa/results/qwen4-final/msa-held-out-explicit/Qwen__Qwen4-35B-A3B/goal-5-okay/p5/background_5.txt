@@ -1,0 +1,132 @@
+# score: None
+## Natural Language Description
+
+In this scenario, Colin baked a cake and asked Greg for his opinion. Greg had already tasted the cake and formed a genuine feeling about it, which can be described on a scale from 1 heart (terrible) to 5 hearts (amazing). Greg's true feeling is independent of any social considerations—it reflects his actual taste experience.
+
+When Greg speaks to Colin, he must choose a word from the set {terrible, bad, okay, good, amazing}. His choice depends on two factors: (1) how he actually felt about the cake, and (2) what goals matter to him in this situation. The goals are: being **honest** (choosing a word that accurately reflects his true feeling), being **nice** (choosing a word that makes Colin feel good, i.e., more positive than the truth), and being **mean** (choosing a word that makes Colin feel bad, i.e., less positive than the truth). Each person has different weights on these goals, drawn from some distribution over goal importance.
+
+Greg's utterance is determined by a pragmatic process: given his true feeling (hearts) and his goal weights, he selects the word that best balances his competing goals. A highly honest person would say "amazing" when they truly felt 5 hearts; a highly nice person might upgrade to "good" or "amazing" even if the truth was lower; a highly mean person might downgrade.
+
+Since we observe that Greg said "okay" but condition that his true feeling was 5 hearts, we can reason backwards about which goals were most likely driving his speech. Saying "okay" about something that deserved 5 hearts is neither honest nor nice—it could suggest meanness, or it could reflect low honesty weight combined with moderate other goals.
+
+<START_CONCEPT_TRACE>
+- greg_hearts
+- greg_goal_weights
+- literal_meaning_of_word
+- greg_says
+  - depends on: greg_hearts, greg_goal_weights, literal_meaning_of_word
+- greg_goal
+  - depends on: greg_goal_weights
+</START_CONCEPT_TRACE>
+
+<END_SCRATCHPAD>
+
+```webppl
+// Helper: map hearts to the corresponding word label
+var heartsToWord = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    return words[hearts - 1]
+}
+
+// Helper: compute how well a candidate word matches a given heart level (0 to 1)
+var wordFitForHearts = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+}
+
+// Helper: compute niceness score of a word relative to hearts (how much more positive than truth)
+var wordNicenessScore = function(word, hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var wordIndex = indexOf(word, words)
+    // Niceness is how much the word upgrades beyond the truth
+    return Math.max(0, (wordIndex + 1 - hearts)) / 4
+}
+
+// Helper: compute meanness score of a word relative to hearts (how much more negative than truth)
+var wordMeannessScore = function(word, hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var wordIndex = indexOf(word, words)
+    // Meanness is how much the word downgrades below the truth
+    return Math.max(0, (hearts - (wordIndex + 1))) / 4
+}
+
+// Greg's true feeling about the cake (1-5 hearts)
+var greg_hearts = function() {
+    return mem(function() {
+        return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5])
+    })()
+}
+
+// Greg's goal weights: how much each goal matters (drawn per person/situation)
+var greg_goal_weights = function() {
+    return mem(function() {
+        var w_honest = Beta(2, 2).sample()
+        var w_nice = Beta(2, 2).sample()
+        var w_mean = Beta(1, 3).sample()
+        return {honest: w_honest, nice: w_nice, mean: w_mean}
+    })()
+}
+
+// Greg's dominant goal (the one with highest weight)
+var greg_goal = function() {
+    var weights = greg_goal_weights()
+    return argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+}
+
+// Greg's utterance: chooses word based on hearts and goal weights
+var greg_says = function() {
+    var hearts = greg_hearts()
+    var weights = greg_goal_weights()
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var scores = map(function(word) {
+        var honesty_score = wordFitForHearts(word, hearts)
+        var niceness_score = wordNicenessScore(word, hearts)
+        var meanness_score = wordMeannessScore(word, hearts)
+        return weights.honest * honesty_score + 
+               weights.nice * niceness_score + 
+               weights.mean * meanness_score
+    }, words)
+    return categorical(scores, words)
+}
+
+var model = function() {
+    var hearts = greg_hearts()
+    var weights = greg_goal_weights()
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    
+    // Compute utility of each word given hearts and weights
+    var scores = map(function(word) {
+        var honesty_score = wordFitForHearts(word, hearts)
+        var niceness_score = wordNicenessScore(word, hearts)
+        var meanness_score = wordMeannessScore(word, hearts)
+        return weights.honest * honesty_score + 
+               weights.nice * niceness_score + 
+               weights.mean * meanness_score
+    }, words)
+    
+    var utterance = categorical(scores, words)
+    
+    // CONDITIONS
+    // Greg actually felt that Colin's cake deserved 5 out of 5 hearts.
+    condition(hearts == 5)
+    // "Your cake was okay," Greg said to Colin.
+    observe(categorical(scores, words), "okay")
+    
+    // QUERIES
+    var goal = argMax(function(g) { return weights[g] }, ['honest', 'nice', 'mean'])
+    
+    return {
+        goal_is_honest: goal == 'honest',
+        goal_is_nice: goal == 'nice',
+        goal_is_mean: goal == 'mean'
+    }
+}
+
+// Query 1: How likely is it that Greg's goal was to be honest?
+Infer({method: 'importance', samples: 5000}, model).goal_is_honest.mean()
+
+// Query 2: How likely is it that Greg's goal was to be nice?
+Infer({method: 'importance', samples: 5000}, model).goal_is_nice.mean()
+
+// Query 3: How likely is it that Greg's goal was to be mean?
+Infer({method: 'importance', samples: 5000}, model).goal_is_mean.mean()
+```

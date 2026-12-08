@@ -1,0 +1,113 @@
+# score: 5.0
+<START_SCRATCHPAD>
+In this scenario, Steven wrote a book review and is seeking feedback from Zack, who has read it. The key dynamics involve Zack's true feelings about the review, Zack's goal in responding, and how those factors interact to produce Zack's utterance to Steven.
+
+Zack has an internal feeling about the review, modeled as a number of hearts from 1 (worst) to 5 (best). This represents how well Zack thinks the review deserved. Since Steven asked for feedback, Zack forms a goal about what kind of response to give. Zack's goal can be "honest" (say what he truly thinks), "nice" (soften or sugarcoat his opinion to protect Steven's feelings), or "mean" (exaggerate negativity or be unnecessarily harsh). Each goal type has a prior probability reflecting general dispositions—most people default toward being honest or nice when asked directly, with "mean" being less common as a default goal.
+
+Zack then produces an utterance based on both his true hearts rating and his goal. If his goal is honest, his utterance reflects his true hearts level closely—he picks a word whose literal meaning matches his actual rating. If his goal is nice, he shifts upward: he says something more positive than he truly feels, especially when the true rating is low (e.g., rating 1 heart but saying "okay" instead of "terrible"). If his goal is mean, he may shift downward or emphasize negativity. The mapping from hearts to words uses five categories: terrible (1 heart), bad (2 hearts), okay (3 hearts), good (4 hearts), amazing (5 hearts). The speaker's choice of word depends on the effective hearts value after adjusting for their goal, with some noise allowed.
+
+We observe two pieces of evidence: Zack actually felt 1 out of 5 hearts (his true rating was the worst), and Zack said "Your review was terrible." Given that Zack truly hated the review AND still called it terrible, we can reason backward about which goal is most consistent. Being honest would naturally produce "terrible" given 1 heart. Being nice would typically lead Zack to soften his language, making "terrible" somewhat surprising under a nice goal. Being mean might also produce "terrible," though mean implies exaggeration beyond what one truly feels—and since Zack already feels the worst, there is no room to exaggerate further, so "mean" is also somewhat unlikely. Thus, observing "terrible" alongside a true rating of 1 heart should strongly favor the honest goal interpretation.
+
+The model structure involves:
+- Zack's true hearts (conditioned to 1)
+- Zack's goal (categorical over honest, nice, mean with priors)
+- The effective hearts Zack communicates (depends on true hearts and goal, with goal-specific adjustments)
+- Zack's utterance (depends on effective hearts, mapped through noisy word selection)
+
+A listener reasons by conditioning on the observed utterance ("terrible") and the known true hearts (1), updating beliefs about which goal Zack had.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- zacks_hearts
+  - depends on: nothing (base parameter, conditioned to 1)
+
+- zacks_goal_prior
+  - depends on: nothing (prior distribution over goals)
+
+- effective_hearts
+  - depends on: zacks_hearts, zacks_goal
+
+- zacks_speech
+  - depends on: effective_hearts
+
+- zacks_goal
+  - depends on: zacks_goal_prior, effective_hearts, zacks_speech
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper: map a continuous hearts value to a word category
+var heartsToWord = function(hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Use literal_meaning to get probabilities for each word given the hearts value
+  var probs = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+  var total = sum(probs)
+  var normalizedProbs = map(function(p) { return p / total }, probs)
+  return categorical(normalizedProbs, words)
+}
+
+// Helper: compute effective hearts given true hearts and goal
+var computeEffectiveHearts = function(trueHearts, goal) {
+  if (goal == 'honest') {
+    // Honest: communicate true feeling, maybe slight noise
+    var noise = sample(Gaussian(0, 0.3))
+    return clamp(trueHearts + noise, 1, 5)
+  } else if (goal == 'nice') {
+    // Nice: shift upward, especially when true hearts are low
+    var shift = 1.5 + Math.abs(trueHearts - 3) * 0.3
+    return clamp(trueHearts + shift, 1, 5)
+  } else if (goal == 'mean') {
+    // Mean: shift downward or stay low; if already at minimum, can't go lower
+    var shift = -1.0
+    return clamp(trueHearts + shift, 1, 5)
+  }
+}
+
+var model = function() {
+  // Zack's true feeling about the review (1 to 5 hearts)
+  var zacks_hearts_fn = function(name) {
+    return mem('zacks_hearts_' + name)
+  }
+  var zack_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+  condition(zack_hearts === 1)
+
+  // Zack's goal: honest, nice, or mean
+  var zacks_goal_fn = function(name) {
+    return mem('zacks_goal_' + name)
+  }
+  var goal = mem(function() {
+    return categorical([0.5, 0.35, 0.15], ['honest', 'nice', 'mean'])
+  })
+
+  // Effective hearts communicated (depends on true hearts and goal)
+  var effHearts = computeEffectiveHearts(zack_hearts, goal)
+
+  // Zack's speech: choose a word based on effective hearts
+  var zacks_speech_fn = function(params) {
+    var h = params.hearts
+    var wordDist = heartsToWord(h)
+    return wordDist
+  }
+
+  // Observe that Zack said "terrible"
+  observe(zacks_speech_fn({speaker: 'zack', hearts: effHearts}), 'terrible')
+
+  // Return query variables
+  return {
+    goal_honest: goal === 'honest',
+    goal_nice: goal === 'nice',
+    goal_mean: goal === 'mean'
+  }
+}
+
+// Query 1: How likely is it that Zack's goal was to be honest?
+Infer({method: 'rejection', samples: 5000}, model).goal_honest
+
+// Query 2: How likely is it that Zack's goal was to be nice?
+Infer({method: 'rejection', samples: 5000}, model).goal_nice
+
+// Query 3: How likely is it that Zack's goal was to be mean?
+Infer({method: 'rejection', samples: 5000}, model).goal_mean
+```
+<END_SCRATCHPAD>

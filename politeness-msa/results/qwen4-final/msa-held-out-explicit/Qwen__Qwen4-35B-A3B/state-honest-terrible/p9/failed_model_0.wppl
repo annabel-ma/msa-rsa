@@ -1,0 +1,112 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpuw2_enls.wppl:124
+
+123|     // "Your cake was terrible," Victoria said to Jasmine.
+124|     observe(speaker(hearts('victoria'), honesty_goal('victoria'), niceness_goal('victoria'), meanness_goal('victoria')), "terrible")
+     ----^
+125|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Cake quality: the intrinsic objective goodness of the cake, on a continuous scale from 0 (worst possible) to 1 (best possible).
+    var cake_quality = mem(function() {
+        return uniform(0, 1)
+    })
+
+    // Victoria's felt evaluation: how many hearts she actually felt about the cake.
+    // Scale from 1 heart (terrible) to 5 hearts (amazing).
+    // Depends on cake quality plus personal taste noise.
+    var hearts = mem(function(person) {
+        var expected_hearts = 1 + 4 * cake_quality()
+        var taste_noise = gaussian(0, 0.8)
+        var raw = expected_hearts + taste_noise
+        // Clamp to [1, 5] and round to nearest integer
+        return Math.min(Math.max(Math.round(raw), 1), 5)
+    })
+
+    // Communicative goals: each is a continuous variable in [0, 1], drawn independently.
+    // Honesty goal: how much Victoria wants to accurately convey her true feelings.
+    var honesty_goal = mem(function(person) {
+        return beta(2, 2)
+    })
+
+    // Niceness goal: how much Victoria wants to make Jasmine feel good.
+    var niceness_goal = mem(function(person) {
+        return beta(2, 2)
+    })
+
+    // Meanness goal: how much Victoria wants to make Jasmine feel bad.
+    var meanness_goal = mem(function(person) {
+        return beta(2, 2)
+    })
+
+    // The set of possible utterances and their corresponding heart levels.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+    var utterance_hearts = [1, 2, 3, 4, 5]
+
+    // Speaker model: given Victoria's actual feeling (hearts) and her three goals,
+    // she chooses an utterance by balancing honesty, niceness, and meanness.
+    // For each candidate utterance, we compute a utility as a weighted combination of:
+    //   - How honestly it reflects her true feeling (honesty alignment)
+    //   - How nice it would be for Jasmine (niceness: saying something better than warranted)
+    //   - How mean it would be (meanness: saying something worse than warranted)
+    var speaker = function(actual_hearts, honesty, niceness, meanness) {
+        var total_goal_weight = honesty + niceness + meanness
+        if (total_goal_weight < 0.001) {
+            // If all goals are near zero, pick uniformly at random
+            return uniformDraw(utterances)
+        }
+        var normalized_honesty = honesty / total_goal_weight
+        var normalized_niceness = niceness / total_goal_weight
+        var normalized_meanness = meanness / total_goal_weight
+
+        // Compute utility for each utterance
+        var utilities = mapIndexed(function(i, utt) {
+            var implied_hearts = utterance_hearts[i]
+            // Honesty value: how well this word describes her actual feeling (0 to 1)
+            var honest_value = literal_meaning({word: utt, hearts: actual_hearts})
+            // Niceness value: saying something better than warranted is nice
+            // Difference between implied and actual, clamped to positive side
+            var niceness_value = Math.max(0, (implied_hearts - actual_hearts)) / 4
+            // Meanness value: saying something worse than warranted is mean
+            var meanness_value = Math.max(0, (actual_hearts - implied_hearts)) / 4
+            // Combined utility
+            return normalized_honesty * honest_value + normalized_niceness * niceness_value + normalized_meanness * meanness_value
+        }, utterances)
+
+        // Softmax-style choice over utterances
+        var max_utility = max(function(x) { return x }, utilities)
+        var log_utilities = map(function(u) { return u - max_utility }, utilities)
+        var exp_utilities = map(function(lu) { return Math.exp(lu * 5) }, log_utilities)
+        var sum_exp = sum(exp_utilities)
+        var probs = map(function(eu) { return eu / sum_exp }, exp_utilities)
+
+        return categorical({ps: probs, vs: utterances})
+    }
+
+    // CONDITIONS
+    // Victoria wanted to be honest.
+    condition(honesty_goal('victoria') > 0.5)
+    // "Your cake was terrible," Victoria said to Jasmine.
+    observe(speaker(hearts('victoria'), honesty_goal('victoria'), niceness_goal('victoria'), meanness_goal('victoria')), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's cake?
+    return {
+        query1: hearts('victoria')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+<END_WEBPPL_MODEL>

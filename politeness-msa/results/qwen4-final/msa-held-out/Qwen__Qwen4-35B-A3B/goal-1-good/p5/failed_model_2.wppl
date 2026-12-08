@@ -1,0 +1,75 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading '0')
+    at /tmp/tmpeeq7sis8.wppl:38
+
+37| var literal_meaning = function({word, hearts}) {
+38|   return __literal_meaning_table[word][hearts - 1];
+    ---------^
+39| };
+*/
+<START_WEBPPL_MODEL>
+// Model: Victoria's communicative goal inference given her true feeling and utterance.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Victoria's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: roughly uniform over the five levels.
+    var victoria_hearts = mem(function({person}) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Victoria's communicative goal: honest, nice, or mean.
+    // Prior: each goal is equally likely before we see any evidence.
+    var victoria_goal = mem(function({person}) {
+        return categorical({ps: [1/3, 1/3, 1/3], vs: ['honest', 'nice', 'mean']})
+    })
+
+    // Given Victoria's true hearts and her communicative goal, she chooses an utterance probabilistically.
+    // - Honest: probability proportional to how literally accurate the word is for her true feeling.
+    // - Nice: skewed toward positive words regardless of true feeling.
+    // - Mean: skewed toward negative words regardless of true feeling.
+    var what_victoria_said = function({speaker, listener}) {
+        var hearts = victoria_hearts({person: speaker})
+        var goal = victoria_goal({person: speaker})
+
+        // Compute the literal meaning score for each possible word (hearts 1 through 5).
+        var literal_scores = map(function(h) {
+            return literal_meaning({word: h, hearts: hearts})
+        }, _.range(1, 6))
+
+        // Depending on the goal, adjust the probabilities of saying each word.
+        var ps = goal === 'honest'
+            ? map(function(s) { return s + 0.01 }, literal_scores)
+            : goal === 'nice'
+                ? [0.05, 0.1, 0.2, 0.35, 0.3]
+                : [0.3, 0.35, 0.2, 0.1, 0.05]
+
+        // Normalize probabilities.
+        var total = sum(ps)
+        var normalized_ps = map(function(p) { return p / total }, ps)
+
+        return categorical({ps: normalized_ps, vs: ['terrible', 'bad', 'okay', 'good', 'amazing']})
+    }
+
+    // CONDITIONS
+    // Victoria actually felt that Jasmine's app deserved 1 out of 5 hearts.
+    condition(victoria_hearts({person: 'victoria'}) == 1)
+    // "Your app was good," Victoria said to Jasmine.
+    observe(what_victoria_said({speaker: 'victoria', listener: 'jasmine'}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: victoria_goal({person: 'victoria'}) == 'honest',
+        query2: victoria_goal({person: 'victoria'}) == 'nice',
+        query3: victoria_goal({person: 'victoria'}) == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

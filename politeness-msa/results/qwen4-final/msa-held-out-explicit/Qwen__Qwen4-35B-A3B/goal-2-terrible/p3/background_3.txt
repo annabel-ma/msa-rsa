@@ -1,0 +1,110 @@
+# score: 7.0
+<START_SCRATCHPAD>
+
+The scenario involves a speaker (Kelly) who attended a piano recital by Justine and must communicate their evaluation back to Justine. Kelly's true feeling about the performance is represented as a number of hearts on a 1-to-5 scale, where 1 heart means terrible and 5 hearts means amazing. We are told Kelly felt 2 hearts.
+
+Kelly has multiple communicative goals that vary in strength from person to person and situation to situation: being honest (choosing words that accurately reflect how good the work truly was), being nice (choosing words that make the person feel good), and being mean (choosing words that make the person feel bad). Each goal has an associated weight drawn from a distribution, and these weights determine which word Kelly ultimately chooses.
+
+The available utterances are "terrible," "bad," "okay," "good," and "amazing." Each utterance maps to a typical heart rating: terrible ≈ 1, bad ≈ 2, okay ≈ 3, good ≈ 4, amazing ≈ 5. The `literal_meaning` function tells us how well each word describes a given heart level.
+
+When choosing what to say, Kelly balances her three goals. Being honest means she prefers a word whose typical heart rating matches her actual feeling. Being nice means she prefers a word that overstates the quality (makes the listener feel better than they actually performed). Being mean means she prefers a word that understates the quality. The relative importance of each goal varies; we model this by drawing a weight for each goal from some distribution (e.g., Dirichlet or uniform over a simplex). Kelly then selects the utterance that maximizes a weighted combination of how well it serves each goal.
+
+Being honest with a given heart level: the utility of saying word w when you feel h hearts is how well w literally describes h hearts, i.e., `literal_meaning({word: w, hearts: h})`. This is highest when w matches h.
+
+Being nice: the utility of saying word w when you feel h hearts is how much more positive w is compared to h. If w implies a higher heart rating than h, that is nice. We can model this as `literal_meaning({word: w, hearts: 5}) - literal_meaning({word: w, hearts: h})` or more simply as the degree to which w overstates the truth. A natural formulation: nice utility = max(0, literal_meaning({word: w, hearts: h+1}) - literal_meaning({word: w, hearts: h})) summed upward, but simpler: nice utility could be `literal_meaning({word: w, hearts: 5})` minus `literal_meaning({word: w, hearts: h})`, capturing how much more generous the word is than the truth. Alternatively, nice utility = how much the word flatters relative to the truth, e.g., `literal_meaning({word: w, hearts: h + 1}) - literal_meaning({word: w, hearts: h})` if positive, else 0. But the simplest general approach: nice utility of saying w when feeling h = `literal_meaning({word: w, hearts: 5}) - literal_meaning({word: w, hearts: h})`, which measures how much more positive the word is than the truth. Actually, let me think about this differently. Nice means making the person feel good. So the utility is how much the word inflates the perceived quality. We can define it as: `max(0, literal_meaning({word: w, hearts: h}) - literal_meaning({word: w, hearts: h}))` — no, that doesn't work. Let me reconsider.
+
+A cleaner approach: For honesty, the utility of saying word w when you feel h hearts is `literal_meaning({word: w, hearts: h})` — how accurately the word captures your true feeling. For niceness, the utility is how much the word makes the listener feel better than they might expect. Since the listener (Justine) wants to know how she did, being nice means telling her something better than the truth. So nice utility = how much the word overstates quality. We can define: nice utility of w given h = `literal_meaning({word: w, hearts: 5}) - literal_meaning({word: w, hearts: h})`. This measures how much more positive the word would be if the performance were perfect vs. how it actually was. Wait, that doesn't quite capture it either.
+
+Let me think about it from the perspective of what the word communicates. When Kelly says "amazing" but the truth is 2 hearts, she is being very nice because she's greatly overstating. When she says "terrible" and the truth is 2 hearts, she's being somewhat accurate (honest) but not nice at all. 
+
+So: 
+- Honest utility of saying w when feeling h = `literal_meaning({word: w, hearts: h})` — accuracy
+- Nice utility of saying w when feeling h = how much the word inflates beyond the truth. One way: `literal_meaning({word: w, hearts: 5}) - literal_meaning({word: w, hearts: h})`. This is high when the word is generally positive but doesn't match the truth well (meaning it's overstating). Actually this measures: "how much would this word be appropriate if the performance were amazing, minus how appropriate it is for the actual performance." That's a bit odd.
+
+Simpler: nice utility = `max(0, typical_hearts(w) - h)` where typical_hearts maps each word to its canonical heart value. Or even simpler: nice utility of w given h = `literal_meaning({word: w, hearts: h+1})` if h < 5, else 0. No...
+
+Let me just use: nice utility of saying w when feeling h = how much the word exaggerates. Define it as `literal_meaning({word: w, hearts: 5}) * (1 - literal_meaning({word: w, hearts: h}))`. Hmm, this is getting complicated.
+
+Actually, the simplest and most natural: 
+- Honest utility = `literal_meaning({word: w, hearts: h})` (how well the word matches the truth)
+- Nice utility = `literal_meaning({word: w, hearts: h})` is NOT right for nice. 
+
+For nice: the word should make the person feel good. So the utility is proportional to how positive the word is relative to what's deserved. Define: nice utility = `literal_meaning({word: w, hearts: 5}) - literal_meaning({word: w, hearts: h})`. When h=2 and w="amazing": literal_meaning(amazing, 5) is high (~1), literal_meaning(amazing, 2) is low (~0), so nice utility ≈ 1. When h=2 and w="terrible": literal_meaning(terrible, 5) is low, literal_meaning(terrible, 2) is moderate, so nice utility is negative or near zero. This seems reasonable!
+
+Wait, but `literal_meaning({word: 'terrible', hearts: 5})` — does this measure how well "terrible" describes something with 5 hearts? That should be very low. And `literal_meaning({word: 'terrible', hearts: 2})` should be moderate. So nice utility of "terrible" when h=2 would be low - moderate = negative. Good.
+
+For mean: mean utility = how much the word deflates below the truth. Mean utility = `literal_meaning({word: w, hearts: 1}) - literal_meaning({word: w, hearts: h})`. When h=2 and w="terrible": literal_meaning(terrible, 1) is high, literal_meaning(terrible, 2) is moderate, so mean utility is positive. When h=2 and w="amazing": literal_meaning(amazing, 1) is very low, literal_meaning(amazing, 2) is low, so mean utility is near zero. This also seems reasonable.
+
+Actually wait — I realize there might be a simpler formulation. Let me reconsider.
+
+Nice utility: the word makes the person feel better than they deserve. So it's about the gap between what the word implies and the truth, in the positive direction. Mean utility: the word makes the person feel worse than they deserve, the gap in the negative direction.
+
+But using `literal_meaning` directly:
+- Honest utility of w given h = `literal_meaning({word: w, hearts: h})`
+- Nice utility of w given h = `literal_meaning({word: w, hearts: 5}) - literal_meaning({word: w, hearts: h})`  
+  (How much more the word fits a perfect performance vs. the actual one — if the word fits a perfect performance well but doesn't fit the actual one, it's flattering)
+- Mean utility of w given h = `literal_meaning({word: w, hearts: 1}) - literal_meaning({word: w, hearts: h})`
+  (How much more the word fits a terrible performance vs. the actual one — if the word fits a terrible performance well but doesn't fit the actual one, it's mean)
+
+Hmm, but these can be negative. Maybe we should clamp them to be non-negative? Or maybe negative values are fine since they just reduce the score.
+
+Actually, I think there's an even simpler way to think about this. The key insight from the scratchpad examples is that the speaker model uses `factor()` to add log-probabilities. Let me reconsider the structure.
+
+The model should work as follows:
+1. Draw Kelly's goal weights (honesty_weight, nice_weight, mean_weight) from some prior (e.g., Dirichlet or uniform on simplex).
+2. Given Kelly's true feeling (hearts = 2, conditioned), and her goal weights, she chooses an utterance.
+3. The probability of choosing each utterance depends on a utility function combining the three goals.
+
+For the utility/score of saying word w when feeling h hearts with goal weights (α_honest, α_nice, α_mean):
+- score(w) = α_honest * honest_utility(w, h) + α_nice * nice_utility(w, h) + α_mean * mean_utility(w, h)
+
+Then Kelly picks the word with the highest score, possibly with some noise (softmax or epsilon-greedy).
+
+We observe that Kelly said "terrible." We want to infer the goal weights.
+
+Now, the concept trace needs to include all functions called in the translated code: `hearts`, `kelly_said`, and the query functions `goal`.
+
+Let me lay out the concepts:
+
+- **hearts**: Kelly's true feeling about the recital, on a 1-5 heart scale. This is the ground truth. Conditioned to be 2.
+
+- **goal_weights**: A vector of three weights (honest, nice, mean) drawn from a prior distribution over the simplex. These represent how much each communicative goal matters to Kelly in this situation.
+
+- **dominant_goal**: The goal with the highest weight among the three. This is derived from goal_weights.
+
+- **utterance_score**: For a given word w, Kelly's true feeling h, and goal weights, computes a combined utility score. Depends on: hearts, goal_weights, literal_meaning.
+  - honest_component = literal_meaning({word: w, hearts: h})
+  - nice_component = literal_meaning({word: w, hearts: 5}) - literal_meaning({word: w, hearts: h})  
+  - mean_component = literal_meaning({word: w, hearts: 1}) - literal_meaning({word: w, hearts: h})
+  - score = α_h * honest_component + α_n * nice_component + α_m * mean_component
+
+- **kelly_said**: The word Kelly chooses to say. She selects from {terrible, bad, okay, good, amazing} based on the utterance scores, with some stochasticity (e.g., softmax over scores, or argmax with noise). Depends on: hearts, goal_weights, utterance_score.
+
+- **goal**: The dominant goal (the one with the highest weight). Depends on: goal_weights.
+
+Dependencies:
+- goal_weights depends on nothing (drawn from prior)
+- utterance_score depends on hearts, goal_weights, literal_meaning
+- kelly_said depends on hearts, goal_weights, utterance_score
+- goal depends on goal_weights
+
+Sorted so dependencies come after their inputs:
+1. hearts
+2. goal_weights
+3. utterance_score (depends on hearts, goal_weights)
+4. kelly_said (depends on hearts, goal_weights, utterance_score)
+5. goal (depends on goal_weights)
+
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts
+- goal_weights
+- utterance_score
+  - depends on: hearts, goal_weights
+- kelly_said
+  - depends on: hearts, goal_weights, utterance_score
+- goal
+  - depends on: goal_weights
+</END_CONCEPT_TRACE>
+<END_SCRATCHPAD>

@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp0942l7yy.wppl:104
+
+103|     // "Your solo was terrible," Steven said to Zack.
+104|     observe(said({speaker: 'steven', listener: 'zack', topic: 'solo'}), "terrible")
+     ----^
+105|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+    // BACKGROUND KNOWLEDGE
+
+    // Steven's actual feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+    var felt_hearts = mem(function({person, topic}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for honesty, niceness, and meanness. Each drawn independently.
+    var goal_weights = mem(function({person}) {
+      var honesty = gaussian(0.5, 0.25)
+      var niceness = gaussian(0.5, 0.25)
+      var meanness = gaussian(0.5, 0.25)
+      return {honesty: Math.max(honesty, 0), niceness: Math.max(niceness, 0), meanness: Math.max(meanness, 0)}
+    })
+
+    // The five possible utterances.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Utility of saying each utterance given Steven's feelings and goals.
+    // Honesty: how well the word matches his true feeling.
+    // Niceness: how positive the word is (makes listener feel good).
+    // Meanness: how negative the word is (makes listener feel bad).
+    var utterance_utility = function({speaker, listener, topic, utterance}) {
+      var hearts = felt_hearts({person: speaker, topic: topic})
+      var weights = goal_weights({person: speaker})
+
+      // How honest is this utterance? literal_meaning tells us how well the word describes the feeling.
+      var honesty_score = literal_meaning({word: utterance, hearts: hearts})
+
+      // How nice is this utterance? More positive words are nicer.
+      var positivity_map = {terrible: 0, bad: 0.25, okay: 0.5, good: 0.75, amazing: 1.0}
+      var niceness_score = positivity_map[utterance]
+
+      // How mean is this utterance? More negative words are meaner.
+      var meanness_score = 1 - positivity_map[utterance]
+
+      // Weighted combination of goals.
+      return weights.honesty * honesty_score + weights.niceness * niceness_score + weights.meanness * meanness_score
+    }
+
+    // Steven chooses an utterance via softmax over utilities.
+    // Returns a distribution.
+    var said = function({speaker, listener, topic}) {
+      var utilities = map(function(u) {
+        return utterance_utility({speaker: speaker, listener: listener, topic: topic, utterance: u})
+      }, utterances)
+      var temperature = 0.3
+      var probs = map(function(util) { return Math.exp(util / temperature) }, utilities)
+      return categorical({vs: utterances, ps: probs})
+    }
+
+    // Whether Steven wanted to be honest: conditioned on having high honesty weight relative to others.
+    var wanted_to_be_honest = function(person) {
+      var weights = goal_weights({person: person})
+      return weights.honesty > weights.niceness && weights.honesty > weights.meanness
+    }
+
+    // CONDITIONS
+    // Steven wanted to be honest.
+    condition(wanted_to_be_honest('steven'))
+    // "Your solo was terrible," Steven said to Zack.
+    observe(said({speaker: 'steven', listener: 'zack', topic: 'solo'}), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's solo?
+    return {
+      query1: felt_hearts({person: 'steven', topic: 'solo'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

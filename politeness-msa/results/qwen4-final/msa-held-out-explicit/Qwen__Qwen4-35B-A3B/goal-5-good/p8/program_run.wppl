@@ -1,0 +1,150 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: which goal is dominant given the goal weights
+var argMaxGoal = function(weights) {
+  var goals = ['honest', 'nice', 'mean']
+  return goals[argMax(function(g) { return weights[g] }, goals)]
+}
+
+// Utility of an utterance for the honesty goal: how well the word describes the true feeling (0 to 1)
+var utility_honest = function({hearts, word}) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Utility of an utterance for the niceness goal: prefer words that make Kelly feel better than deserved.
+var utility_nice = function({hearts, word}) {
+  var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  var word_val = word_hearts[word]
+  // Niceness utility: how much above the true feeling this word lifts Kelly's perception, normalized.
+  var lift = Math.max(0, word_val - hearts) / 4  // normalize to 0-1 range
+  // Also factor in that a positive-sounding word is generally nice
+  var positivity = (word_val - 1) / 4  // 0 for terrible, 1 for amazing
+  return 0.6 * lift + 0.4 * positivity
+}
+
+// Utility of an utterance for the meanness goal: prefer words that make Kelly feel worse than deserved.
+var utility_mean = function({hearts, word}) {
+  var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  var word_val = word_hearts[word]
+  // Meanness utility: how much below the true feeling this word drags Kelly's perception down.
+  var drop = Math.max(0, hearts - word_val) / 4  // normalize to 0-1 range
+  // Also factor in that a negative-sounding word is generally mean
+  var negativity = (5 - word_val) / 4  // 1 for terrible, 0 for amazing
+  return 0.6 * drop + 0.4 * negativity
+}
+
+// Build all weight combinations on the simplex using recursion instead of side effects
+var buildAllWeightsHelper = function(steps, i, j, acc) {
+  if (i >= steps.length) return acc
+  if (j >= steps.length) return buildAllWeightsHelper(steps, i + 1, 0, acc)
+  var p_h = steps[i]
+  var p_n = steps[j]
+  var p_m = 1.0 - p_h - p_n
+  var new_acc = p_m >= 0 ? acc.concat([{honest: p_h, nice: p_n, mean: p_m}]) : acc
+  return buildAllWeightsHelper(steps, i, j + 1, new_acc)
+}
+
+var buildAllWeights = function() {
+  var steps = [0, 0.25, 0.5, 0.75, 1.0]
+  return buildAllWeightsHelper(steps, 0, 0, [])
+}
+
+var all_weights = buildAllWeights()
+
+// Pragmatic speaker model: Justine chooses an utterance based on her true feeling and goal weights.
+// Returns a distribution over utterances, marginalizing over goal weights.
+var speaker_utterance = mem(function({hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var weights = uniformDraw(all_weights)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Compute utilities for each word under these weights
+    var combined_utilities = map(function(w) {
+      var u_h = utility_honest({hearts: hearts, word: w})
+      var u_n = utility_nice({hearts: hearts, word: w})
+      var u_m = utility_mean({hearts: hearts, word: w})
+      return weights.honest * u_h + weights.nice * u_n + weights.mean * u_m
+    }, words)
+    // Softmax-like selection of word
+    var max_u = max(function(w) { return w }, combined_utilities)
+    var exp_utils = map(function(u) { return Math.exp((u - max_u) * 5) }, combined_utilities)
+    var total = sum(exp_utils)
+    var probs = map(function(e) { return e / total }, exp_utils)
+    return categorical({vs: words, ps: probs})
+  }})
+})
+
+var model = function() {
+  // Justine's true feeling about the review (1-5 hearts)
+  var hearts_justine_felt = mem(function({person}) {
+    // Prior: uniform over 1-5 hearts
+    uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Justine's communicative goal weights (drawn from the simplex)
+  var justine_goal_weights = mem(function({person}) {
+    uniformDraw(all_weights)
+  })
+
+  // CONDITIONS
+  // Justine actually felt that Kelly's review deserved 5 out of 5 hearts.
+  condition(hearts_justine_felt('justine') == 5)
+
+  // "Your review was good," Justine said to Kelly.
+  observe(speaker_utterance({hearts: 5}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: argMaxGoal(justine_goal_weights('justine')) == 'honest',
+    query2: argMaxGoal(justine_goal_weights('justine')) == 'nice',
+    query3: argMaxGoal(justine_goal_weights('justine')) == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,120 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper functions for word positivity/negativity scores
+var word_positivity = function(word) {
+  return word == 'amazing' ? 1.0 :
+         word == 'good'    ? 0.75 :
+         word == 'okay'    ? 0.5 :
+         word == 'bad'     ? 0.25 :
+         word == 'terrible'? 0.0 : 0.5
+}
+
+var word_negativity = function(word) {
+  return 1 - word_positivity(word)
+}
+
+var model = function() {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Actual feeling: Karen's genuine opinion of Jenny's presentation, on a scale from 1 heart (worst) to 5 hearts (best). Uniform prior absent other information.
+  var actual_feeling = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal weights: how much each communicative goal matters to this person in this situation. Drawn independently from Beta distributions reflecting typical variation.
+  var goal_weights = mem(function({person}) {
+    return {
+      honesty: beta(3, 2),   // Most people lean honest; mean ~0.6
+      niceness: beta(2, 3),  // Many are somewhat nice; mean ~0.4
+      meanness: beta(1, 5)   // Few want to be mean; mean ~0.17
+    }
+  })
+
+  // Whether this person wanted to be nice: their niceness weight exceeds both their honesty and meanness weights.
+  var wanted_to_be_nice = function(person) {
+    var w = goal_weights({person: person})
+    return w.niceness > w.honesty && w.niceness > w.meanness
+  }
+
+  // Utility of choosing a given word, combining all three communicative goals:
+  //   Honesty: prefer words whose literal meaning matches the true feeling.
+  //   Niceness: prefer positive-sounding words regardless of true feeling.
+  //   Meanness: prefer negative-sounding words regardless of true feeling.
+  var utterance_utility = function({person, word}) {
+    var feeling = actual_feeling({person: person})
+    var w = goal_weights({person: person})
+    return w.honesty * literal_meaning({word: word, hearts: feeling})
+         + w.niceness * word_positivity(word)
+         + w.meanness * word_negativity(word)
+  }
+
+  // Distribution over what Karen could have said, given her feeling and goals. Noisy-rational (softmax) choice with temperature tau controlling rationality.
+  var karen_said = function(person, listener) {
+    return Infer({method: 'enumerate', model: function() {
+      var word = uniformDraw(words)
+      factor(tau * utterance_utility({person: person, word: word}))
+      return word
+    }})
+  }
+
+  // Speaker optimality / rationality parameter
+  var tau = 5
+
+  // CONDITIONS
+  // Karen wanted to be nice.
+  condition(wanted_to_be_nice('karen'))
+  // "Your presentation was terrible," Karen said to Jenny.
+  observe(karen_said('karen', 'jenny'), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Karen actually felt about Jenny's presentation?
+  return {
+    query1: actual_feeling({person: 'karen'})
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

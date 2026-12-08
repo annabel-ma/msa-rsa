@@ -1,0 +1,112 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp305uwc8_.wppl:85
+
+84|     var norm_shifted_m = map(function(x) { return x / total_m }, shifted_m)
+85|     return categorical({vs: utterance_options, ps: norm_shifted_m})
+    -----------^
+86|   }
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, Chapter 2, https://www.problang.org/chapters/02-pragmatics.html
+
+// The set of possible heart ratings (1 = worst, 5 = best)
+var heart_scale = [1, 2, 3, 4, 5]
+
+// The set of possible utterances Robert could use
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over communicative goals
+var goalPrior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+}
+
+// Given hearts and a goal, produce an utterance distribution.
+// An honest speaker picks the word whose literal meaning best matches their true feeling.
+// A nice speaker shifts toward more positive words than the truth warrants.
+// A mean speaker shifts toward more negative words than the truth warrants.
+var utterance = cache(function(hearts_val, goal_val) {
+  // Compute how well each word describes the true feeling (0 to 1 scale)
+  var lm = map(function(word) { return literal_meaning({word: word, hearts: hearts_val}) }, utterance_options)
+
+  if (goal_val === 'honest') {
+    // Honest: choose word proportional to its literal meaning match
+    var probs = map(function(x) { return Math.pow(x + 0.01, 3) }, lm)
+    var total = sum(probs)
+    var norm_probs = map(function(x) { return x / total }, probs)
+    return categorical({vs: utterance_options, ps: norm_probs})
+  } else if (goal_val === 'nice') {
+    // Nice: shift weights toward more positive words (indices 3 and 4 = "good", "amazing")
+    var shifted = mapIndexed(function(i, x) {
+      var positivity_bonus = i >= 3 ? 2.0 : (i === 2 ? 0.5 : -0.5)
+      return Math.pow(x + 0.01, 1.5) * Math.exp(positivity_bonus)
+    }, lm)
+    var total_s = sum(shifted)
+    var norm_shifted = map(function(x) { return x / total_s }, shifted)
+    return categorical({vs: utterance_options, ps: norm_shifted})
+  } else {
+    // Mean: shift weights toward more negative words (indices 0 and 1 = "terrible", "bad")
+    var shifted_m = mapIndexed(function(i, x) {
+      var negativity_bonus = i <= 1 ? 2.0 : (i === 2 ? 0.5 : -0.5)
+      return Math.pow(x + 0.01, 1.5) * Math.exp(negativity_bonus)
+    }, lm)
+    var total_m = sum(shifted_m)
+    var norm_shifted_m = map(function(x) { return x / total_m }, shifted_m)
+    return categorical({vs: utterance_options, ps: norm_shifted_m})
+  }
+})
+
+// Pragmatic speaker: draws a goal and then produces an utterance given that goal and the true hearts
+var speaker = function(person_hearts) {
+  Infer({method: 'enumerate', model: function() {
+    var goal_val = goalPrior()
+    var utt = utterance(person_hearts, goal_val)
+    return utt
+  }})
+}
+
+var model = function() {
+  // Robert's true feeling about the dance (1-5 hearts scale)
+  var robert_hearts = mem(function(person) {
+    return uniformDraw(heart_scale)
+  })
+
+  // Robert's communicative goal
+  var goal = mem(function() {
+    return goalPrior()
+  })
+
+  // CONDITIONS
+  // Robert actually felt that Oliver's dance deserved 4 out of 5 hearts.
+  condition(hearts('robert') == 4)
+  // "Your dance was good," Robert said to Oliver.
+  observe(speaker({person: 'robert', hearts: hearts('robert')}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Robert said, how likely do you think it is that Robert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Robert said, how likely do you think it is that Robert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Robert said, how likely do you think it is that Robert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal() == "honest",
+    query2: goal() == "nice",
+    query3: goal() == "mean"
+  }
+}
+
+// Helper functions for the model
+var hearts = function(person) {
+  return 4
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

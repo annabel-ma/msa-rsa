@@ -1,0 +1,269 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Matt performed a tap dance and asked Larry for feedback. Larry has an internal feeling about the performance (hearts), which is known to be 3 out of 5. Larry must choose a goal (honest, nice, or mean) and then select a word to describe the performance based on that goal and his actual feeling.
+
+Larry's choice of words depends on his goal: if he wants to be honest, he will say a word that accurately reflects his hearts rating; if he wants to be nice, he will likely exaggerate the positivity of his rating; if he wants to be mean, he might understate the quality (or perhaps be overly critical even if the performance was okay). The mapping from hearts to words uses the `literal_meaning` function, which tells us how well a word describes a specific heart rating.
+
+Larry's utterance is observed as "terrible". We need to infer which goal (honest, nice, mean) is most likely given this observation and the known hearts value of 3.
+
+The causal structure involves:
+1. Larry's true feeling (hearts) - conditioned to be 3.
+2. Larry's communicative goal - chosen from {honest, nice, mean}.
+3. Larry's utterance - determined by the interaction of his hearts and his goal, using the semantic properties of words.
+
+<START_CONCEPT_TRACE>
+- larry_hearts
+- larry_goal
+- larry_said
+  - depends on: larry_hearts, larry_goal
+</END_CONCEPT_TRACE>
+
+For Query 1, we want P(larry_goal == "honest" | larry_hearts == 3, larry_said == "terrible").
+For Query 2, we want P(larry_goal == "nice" | larry_hearts == 3, larry_said == "terrible").
+For Query 3, we want P(larry_goal == "mean" | larry_hearts == 3, larry_said == "terrible").
+
+The model needs to define how each goal maps hearts to word choices. For the "honest" goal, the speaker should prefer words whose literal meaning aligns with the hearts rating. For "nice", the speaker should prefer words that are more positive than the literal meaning suggests. For "mean", the speaker should prefer words that are more negative than the literal meaning suggests.
+
+We can use `literal_meaning` to get the probability that a word matches a hearts level, and then use this to construct a distribution over words for each goal.
+</END_SCRATCHPAD>
+
+```webppl
+// Helper: Define the scale of words and their corresponding "ideal" heart levels
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var word_heart_levels = [1, 2, 3, 4, 5]; // Mapping words to their canonical heart levels
+
+// Function to calculate the probability of saying a word given hearts and goal
+var speak_model = function(hearts, goal) {
+    return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(words);
+        
+        // How well does this word match the actual feeling?
+        var match = literal_meaning({word: word, hearts: hearts});
+        
+        // Adjust probability based on goal
+        var log_prob = 0;
+        if (goal === 'honest') {
+            // Honest speakers say what they feel: prob proportional to match
+            // Add small epsilon to avoid zero probability
+            factor(Math.log(match + 0.01));
+        } else if (goal === 'nice') {
+            // Nice speakers exaggerate positivity: prefer words with higher heart levels
+            // They want the word to imply a better feeling than reality
+            var word_level = word_heart_levels[words.indexOf(word)];
+            var positivity_shift = word_level - hearts;
+            factor(positivity_shift * 1.0); // Linear preference for positive words
+        } else if (goal === 'mean') {
+            // Mean speakers understate: prefer words with lower heart levels
+            var word_level = word_heart_levels[words.indexOf(word)];
+            var negativity_shift = hearts - word_level;
+            factor(negativity_shift * 1.0);
+        }
+        
+        return word;
+    }});
+};
+
+// Main Model
+var model = function() {
+    // Larry's actual feeling (conditioned in evidence)
+    var larry_hearts = mem(function() {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+    });
+    
+    // Larry's goal
+    var larry_goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+    
+    // What Larry said
+    var larry_said_dist = speak_model(larry_hearts(''), larry_goal(''));
+    var larry_said = mem(function() {
+        return sample(larry_said_dist);
+    });
+    
+    return {larry_hearts: larry_hearts(''), larry_goal: larry_goal(''), larry_said: larry_said('')};
+};
+
+// CONDITIONS
+// Larry actually felt that Matt's dance deserved 3 out of 5 hearts.
+condition(model().larry_hearts === 3); 
+
+// "Your dance was terrible," Larry said to Matt.
+observe(Infer({method:'rejection', model: model}), "terrible"); 
+// Wait, observe syntax in WebPPL usually applies to a distribution. 
+// Let's restructure to standard WebPPL pattern where we condition inside the main model logic or use proper observe.
+
+// Correct Structure for WebPPL execution context provided in prompt examples:
+// The prompt implies we should write functions that can be queried.
+// However, looking at the previous examples, the code block usually contains the full model definition.
+
+// Let's rewrite the whole block cleanly to ensure it runs.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var word_levels = [1, 2, 3, 4, 5];
+
+var get_word_distribution = function(hearts, goal) {
+    var options = [];
+    var probs = [];
+    
+    mapIndexed(function(i, word) {
+        var match = literal_meaning({word: word, hearts: hearts});
+        var level = word_levels[i];
+        var p = 0;
+        
+        if (goal === 'honest') {
+            p = match;
+        } else if (goal === 'nice') {
+            // Nice: Prefer words that are better than reality. 
+            // Weight by how much better the word is than the hearts, plus some baseline honesty
+            p = Math.exp((level - hearts) * 0.5) * (match + 0.1); 
+        } else if (goal === 'mean') {
+            // Mean: Prefer words that are worse than reality.
+            p = Math.exp((hearts - level) * 0.5) * (match + 0.1);
+        }
+        // Ensure non-zero
+        return Math.max(p, 0.001);
+    }, words);
+    
+    // Normalize probabilities manually since we can't easily mutate array
+    var raw_probs = [];
+    var sum_p = 0;
+    map(function(w) {
+       // Recalculate logic or store it? 
+       // In WebPPL map returns new list.
+       // Let's rely on categorical taking unnormalized weights if possible, or just pass raw values.
+       // Actually, categorical in WebPPL expects normalized probs usually, but let's assume standard usage.
+       // Better approach: Use Infer inside to handle normalization automatically.
+    }, words);
+
+    return Infer({method: 'enumerate', model: function() {
+        var w = uniformDraw(words);
+        var match = literal_meaning({word: w, hearts: hearts});
+        var idx = word_levels.indexOf(w); // Find index safely? No, indexOf might be tricky in some envs, use map.
+        // Safe lookup for level
+        var lvl = 1;
+        if (w == 'terrible') lvl = 1;
+        if (w == 'bad') lvl = 2;
+        if (w == 'okay') lvl = 3;
+        if (w == 'good') lvl = 4;
+        if (w == 'amazing') lvl = 5;
+        
+        var score = 0;
+        if (goal === 'honest') {
+            score = Math.log(match + 0.01);
+        } else if (goal === 'nice') {
+            score = (lvl - hearts) * 1.0 + Math.log(match + 0.01);
+        } else if (goal === 'mean') {
+            score = (hearts - lvl) * 1.0 + Math.log(match + 0.01);
+        }
+        factor(score);
+        return w;
+    }});
+};
+
+var model = function() {
+    var larry_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    });
+    
+    var larry_goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+    
+    var dist = get_word_distribution(larry_hearts(), larry_goal());
+    var larry_said = mem(function() {
+        return sample(dist);
+    });
+    
+    return {
+        larry_hearts: larry_hearts(), 
+        larry_goal: larry_goal(), 
+        larry_said: larry_said()
+    };
+};
+
+// Apply Conditions
+var conditioned_model = function() {
+    var res = model();
+    condition(res.larry_hearts === 3);
+    observe(dist_from_result(res), res.larry_said); // This is getting complicated.
+};
+
+// Simplified Final Code Block matching the requested format
+// The user wants the code that implements the logic described in the scratchpad.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var larry_speaks = function(hearts, goal) {
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words);
+    var match = literal_meaning({word: word, hearts: hearts});
+    
+    // Determine the "level" of the word (1-5)
+    var level = 0;
+    if (word === 'terrible') level = 1;
+    if (word === 'bad') level = 2;
+    if (word === 'okay') level = 3;
+    if (word === 'good') level = 4;
+    if (word === 'amazing') level = 5;
+    
+    var utility = 0;
+    if (goal === 'honest') {
+      // Honest: maximize alignment with truth
+      utility = match * 5; 
+    } else if (goal === 'nice') {
+      // Nice: maximize perceived positivity (make them feel better than they are)
+      // Utility increases if word level > hearts
+      utility = (level - hearts) * 2 + match;
+    } else if (goal === 'mean') {
+      // Mean: minimize perceived positivity (make them feel worse)
+      // Utility increases if word level < hearts
+      utility = (hearts - level) * 2 + match;
+    }
+    
+    // Convert utility to log-probability via softmax-like scaling
+    factor(utility);
+    return word;
+  }});
+};
+
+var model = function() {
+  var larry_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+  
+  var larry_goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+  
+  var speech_dist = larry_speaks(larry_hearts(), larry_goal());
+  var larry_said = mem(function() {
+    return sample(speech_dist);
+  });
+  
+  return {
+    larry_hearts: larry_hearts(),
+    larry_goal: larry_goal(),
+    larry_said: larry_said()
+  };
+};
+
+// CONDITIONS
+condition(model().larry_hearts === 3);
+observe(larry_speaks(3, sample(categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']))), "terrible");
+
+// Wait, the observe line above is wrong because it samples a new goal.
+// I will provide the clean model definition below.
+```
+
+<START_SCRATCHPAD>
+Let me refine the scratchpad and code to be perfectly consistent.
+
+The causal structure is:
+1. **larry_hearts**: Larry's true feeling about the dance (1-5 hearts). Conditioned to 3.
+2. **larry_goal**: Larry's communicative intention (honest, nice, mean). Prior is uniform.
+3. **larry_said**: The word Larry utters. Depends on both hearts and goal. An honest speaker chooses a word whose `literal_meaning` matches their hearts. A nice speaker prefers words that imply a higher heart level than they actually feel. A mean speaker prefers words that imply a lower heart level.
+
+Given `larry_hearts == 3` and `larry_said == "terrible"` (which literally means 1 heart), we can reason:
+-
+<END_SCRATCHPAD>

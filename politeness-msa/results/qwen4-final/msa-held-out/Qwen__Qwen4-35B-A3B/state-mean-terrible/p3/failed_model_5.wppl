@@ -1,0 +1,79 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp17zs9u62.wppl:81
+
+80| 
+81|     return categorical({vs: words, ps: normalized_probs})
+    -----------^
+82|   }})
+*/
+<START_WEBPPL_MODEL>
+// Prior over how Emma truly felt about the dance (1-5 hearts)
+var emma_felt_hearts_prior = function() {
+  // Uniform prior over 5 heart levels before any observation
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Emma wanted to be mean (dispositional state)
+var wanted_to_be_mean = function(emma) {
+  return true
+}
+
+var model = function() {
+  // Draw Emma's true feeling about the dance (1-5 hearts)
+  var emma_felt_hearts = mem(emma_felt_hearts_prior)
+
+  // What word Emma would say given her true feeling and meanness disposition.
+  // Returns a distribution over possible utterances.
+  var what_emma_said = Infer({method: 'enumerate', model: function() {
+    var hearts = emma_felt_hearts
+    var is_mean = wanted_to_be_mean('emma')
+
+    // The words available, ordered from most negative to most positive
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // If Emma is mean, she shifts her evaluation downward by some offset,
+    // making her say something harsher than she truly feels.
+    // We model this as evaluating words against a shifted-down hearts value.
+    var effective_hearts = is_mean ? Math.max(hearts - 2, 1) : hearts
+
+    // Use literal_meaning to determine how well each word matches the (possibly shifted) feeling
+    var word_scores = map(function(word) {
+      return literal_meaning({word: word, hearts: effective_hearts})
+    }, words)
+
+    // Add a small epsilon so no probability is exactly zero, then normalize
+    var eps = 0.01
+    var word_probs_with_eps = map(function(s) { return s + eps }, word_scores)
+    var total = sum(word_probs_with_eps)
+    var normalized_probs = map(function(p) { return p / total }, word_probs_with_eps)
+
+    return categorical({vs: words, ps: normalized_probs})
+  }})
+
+  // CONDITIONS
+  // Emma wanted to be mean.
+  condition(wanted_to_be_mean('emma'))
+
+  // "Your dance was terrible," Emma said to Wendy.
+  observe(what_emma_said, "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Emma actually felt about Wendy's dance?
+  return {
+    query1: emma_felt_hearts
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

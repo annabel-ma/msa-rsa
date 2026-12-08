@@ -1,0 +1,85 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp7bxag40t.wppl:89
+
+88|   // "Your presentation was good," Heather said to Grace.
+89|   observe(speaker_said({speaker: 'heather', hearts: 5}), "good")
+    --^
+90|
+*/
+<START_WEBPPL_MODEL>
+
+// Heather's true feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+var heathers_hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Heather's communicative goal: honest, nice, or mean. Drawn independently of her true feelings.
+var heathers_goal = mem(function(who) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+})
+
+// Given Heather's true hearts and her goal, she picks a word to describe the presentation.
+// The available words are "terrible", "bad", "okay", "good", "amazing".
+// literal_meaning maps each word to how well it describes a given heart level.
+var speaker_said = function({speaker, hearts}) {
+  var goal = heathers_goal(speaker)
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Compute the effective hearts for each word choice based on the goal.
+  // For honest: use actual hearts directly.
+  // For nice: inflate by ~1 level (say something more positive than truth warrants).
+  // For mean: deflate by ~1 level (say something more negative than truth warrants).
+  var effective_hearts_for_word = function(word) {
+    var lm = literal_meaning({word: word, hearts: hearts})
+    if (goal === 'honest') {
+      // Honest speaker picks the word that best matches their true feeling.
+      // Add small noise so they don't always pick perfectly.
+      return lm + gaussian(0, 0.05)
+    } else if (goal === 'nice') {
+      // Nice speaker inflates: evaluates as if hearts were one higher.
+      var inflated_hearts = Math.min(hearts + 1, 5)
+      return literal_meaning({word: word, hearts: inflated_hearts}) + gaussian(0, 0.05)
+    } else {
+      // Mean speaker deflates: evaluates as if hearts were one lower.
+      var deflated_hearts = Math.max(hearts - 1, 1)
+      return literal_meaning({word: word, hearts: deflated_hearts}) + gaussian(0, 0.05)
+    }
+  }
+
+  // Choose the word with the highest effective score.
+  var scores = map(effective_hearts_for_word, words)
+  return argMax(function(w) { return w }, words)
+}
+
+var model = function() {
+  // CONDITIONS
+  // Heather actually felt that Grace's presentation deserved 5 out of 5 hearts.
+  condition(heathers_hearts('heather') == 5)
+  // "Your presentation was good," Heather said to Grace.
+  observe(speaker_said({speaker: 'heather', hearts: 5}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: heathers_goal('heather') == "honest",
+    query2: heathers_goal('heather') == "nice",
+    query3: heathers_goal('heather') == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,108 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // The five available utterances and their corresponding heart levels (1=worst to 5=best).
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var hearts_for_utterance = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // Frank's actual feeling about the recital performance, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Absent other information, each level is equally likely a priori.
+  var frank_actual_feeling = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether a person wanted to be mean in this interaction.
+  // Modeled as a binary disposition that influences how they choose their words.
+  var wanted_to_be_mean = function(person) {
+    return flip(0.5)
+  }
+
+  // Pragmatic speaker model: given a person's true feeling and whether they want to be mean,
+  // what utterance do they produce?
+  // A non-mean speaker prefers honest utterances whose literal meaning matches their feeling.
+  // A mean speaker prefers insincere utterances—those far from their true feeling—to hurt or mock the listener.
+  var speaker_said = mem(function(speaker_name, listener_name) {
+    return Infer({method: 'enumerate', model: function() {
+      var feeling = frank_actual_feeling(speaker_name)
+      var mean_disposition = wanted_to_be_mean(speaker_name)
+
+      var utterance = categorical({vs: utterances})
+
+      // How well the candidate utterance literally describes the true feeling (0 to 1).
+      var honesty_utility = literal_meaning({word: utterance, hearts: feeling})
+
+      // Meanness utility: when wanting to be mean, reward saying something that contradicts
+      // the true feeling (i.e., low honesty_utility means the word is very different from the truth).
+      var meanness_utility = mean_disposition ? (1 - honesty_utility) : 0
+
+      // Combined utility: base weight on honesty plus additional weight on meanness if disposed.
+      var alpha = 1   // weight on honesty
+      var beta = 2    // extra weight on meanness when applicable
+
+      factor(alpha * honesty_utility + beta * meanness_utility)
+
+      return utterance
+    }})
+  })
+
+  // CONDITIONS
+  // Frank wanted to be mean.
+  condition(wanted_to_be_mean('frank'))
+  // "Your recital performance was amazing," Frank said to Albert.
+  observe(speaker_said('frank', 'albert'), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Frank actually felt about Albert's recital performance?
+  return {
+    query1: frank_actual_feeling('frank')
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

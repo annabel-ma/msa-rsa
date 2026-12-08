@@ -1,0 +1,121 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpc511ypfs.wppl:131
+
+130|     // "Your painting was terrible," John said to Bob.
+131|     observe(john_said({person: 'john', about: 'painting'}), "terrible")
+     ----^
+132|
+*/
+<START_WEBPPL_MODEL>
+// Model: Pragmatic communication with honesty, niceness, and meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Actual feeling about the painting on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over the five levels since Bob had no idea what people thought.
+    var actual_feeling = mem(function({person}) {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+    })
+
+    // Goal weights for each person/situation: how much they care about being honest, nice, or mean.
+    // Drawn from a Dirichlet distribution over three components.
+    var goal_weights = mem(function({person}) {
+        var raw = mapN(function(x) { return gamma(1, 1) }, 3)
+        var total = sum(raw)
+        return {
+            honesty: raw[0] / total,
+            niceness: raw[1] / total,
+            meanness: raw[2] / total
+        }
+    })
+
+    // The set of words John could use to describe the painting.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How well each word describes a given feeling level (between 0 and 1).
+    // Uses the provided literal_meaning helper which maps word + hearts to a score.
+    var word_fit = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // For a given feeling and goal weights, compute the utility of saying each word.
+    // Utility combines:
+    //   - Honesty: how literally true the word is of the actual feeling.
+    //   - Niceness: how much saying this word would make Bob feel good
+    //     (words that are positive or neutral relative to the feeling boost niceness;
+    //      saying something worse than the feeling hurts niceness).
+    //   - Meanness: how much saying this word would make Bob feel bad
+    //     (saying something worse than the feeling boosts meanness).
+    var word_utility = function({hearts, weights, word}) {
+        // How well the word matches the true feeling (honesty component).
+        var honesty_score = word_fit(word, hearts)
+
+        // For niceness: we consider how the word makes Bob feel relative to the truth.
+        // If the word implies a higher rating than the truth, Bob feels better (nice).
+        // If the word implies a lower rating, Bob feels worse (not nice).
+        // We model "implied hearts" of each word as its index in the list (1-5).
+        var word_hearts_map = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+        var implied_hearts = word_hearts_map[word]
+        var delta = implied_hearts - hearts  // positive means word is more positive than truth
+
+        // Niceness score: higher when the word is more positive than the truth (makes Bob feel good).
+        var niceness_score = Math.max(0, delta + 2) / 7  // normalized to roughly 0-1 range
+
+        // Meanness score: higher when the word is more negative than the truth (makes Bob feel bad).
+        var meanness_score = Math.max(0, -delta + 2) / 7
+
+        // Combined utility weighted by goal strengths.
+        return weights.honesty * honesty_score +
+               weights.niceness * niceness_score +
+               weights.meanness * meanness_score
+    }
+
+    // Pragmatic speaker model: John chooses a word based on his actual feeling and goal weights.
+    // Higher utility words are more likely to be chosen.
+    var john_said = mem(function({person, about}) {
+        var hearts = actual_feeling({person: person})
+        var weights = goal_weights({person: person})
+        var utilities = map(function(w) {
+            return word_utility({hearts: hearts, weights: weights, word: w})
+        }, words)
+        // Use softmax-style selection: exponentiate utilities to get probabilities.
+        var max_util = max(function(x) { return x }, utilities)
+        var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+        var total_exp = sum(exp_utilities)
+        var probs = map(function(eu) { return eu / total_exp }, exp_utilities)
+        return categorical(probs, words)
+    })
+
+    // Whether a person wanted to be nice: their niceness weight is high relative to other goals.
+    var wanted_to_be_nice = function(person) {
+        var weights = goal_weights({person: person})
+        return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+    }
+
+    // CONDITIONS
+    // John wanted to be nice.
+    condition(wanted_to_be_nice('john'))
+    // "Your painting was terrible," John said to Bob.
+    observe(john_said({person: 'john', about: 'painting'}), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's painting?
+    return {
+        query1: actual_feeling({person: 'john'})
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

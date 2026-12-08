@@ -1,0 +1,89 @@
+/* ERROR:
+dist { params: { a: 2, b: 2 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Prior over how many hearts someone might feel about a cookie (1=worst to 5=best)
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // James's actual feeling about the cookie (hearts, 1-5), memoized so it is consistent
+    var james_hearts = mem(heartsPrior)
+
+    // Prior over goal weights for honesty, niceness, and meanness.
+    // Each weight is drawn independently from a Beta-like distribution on [0, 1].
+    var goalWeightsPrior = mem(function() {
+        return {
+            honest: beta(2, 2),
+            nice: beta(2, 2),
+            mean: beta(2, 2)
+        }
+    })
+
+    // James's goal weight for a named goal
+    var james_goal = function(goal_name) {
+        return goalWeightsPrior()[goal_name]
+    }
+
+    // The five possible utterances and the heart level each conveys (1 through 5).
+    var utteranceOptions = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utteranceToHearts = {
+        terrible: 1,
+        bad: 2,
+        okay: 3,
+        good: 4,
+        amazing: 5
+    }
+
+    // Given James's actual feeling (hearts) and his goal weights, James selects an utterance.
+    // Utility of each utterance is a weighted combination of:
+    //   - Honesty: how well the word matches his true feeling (via literal_meaning)
+    //   - Niceness: how positive the word is (makes Kyle feel good)
+    //   - Meanness: how negative the word is (makes Kyle feel bad)
+    var speaker_said = function(james_hearts_val) {
+        return Infer({method: 'enumerate', model: function() {
+            var goals = goalWeightsPrior()
+            var utt = uniformDraw(utteranceOptions)
+            var utt_heart = utteranceToHearts[utt]
+            // Honesty: how accurately this word conveys James's true feeling
+            var honesty_score = literal_meaning({word: utt, hearts: james_hearts_val})
+            // Niceness: how positive the word is (higher heart = nicer)
+            var niceness_score = (utt_heart - 1) / 4
+            // Meanness: how negative the word is (lower heart = meaner)
+            var meanness_score = (5 - utt_heart) / 4
+            // Weighted utility combining all three goals
+            var utility = goals.honest * honesty_score +
+                          goals.nice * niceness_score +
+                          goals.mean * meanness_score
+            // Softmax-style factor with temperature parameter
+            factor(5 * utility)
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // James actually felt that Kyle's cookie deserved 4 out of 5 hearts.
+    condition(james_hearts('james') == 4)
+
+    // "Your cookie was terrible," James said to Kyle.
+    observe(speaker_said(4), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: james_goal('honest'),
+        query2: james_goal('nice'),
+        query3: james_goal('mean')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

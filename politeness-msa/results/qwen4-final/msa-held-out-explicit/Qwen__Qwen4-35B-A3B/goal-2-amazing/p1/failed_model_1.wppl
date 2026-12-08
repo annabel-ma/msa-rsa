@@ -1,0 +1,117 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpn9lwa2_c.wppl:124
+
+123|     // "Your painting was amazing," Larry said to Matt.
+124|     observe(larry_said(), "amazing")
+     ----^
+125|
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act / politeness theory framework for scalar implicature in evaluative language.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances and their "ideal" heart levels.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_heart_targets = [1, 2, 3, 4, 5] // Each word ideally corresponds to this many hearts
+
+    // Larry's actual feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+    var larry_hearts = mem(function() {
+        return categorical({ps: [0.1, 0.15, 0.2, 0.25, 0.3], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Goal weights: how much Larry cares about being honest, nice, or mean.
+    // Drawn independently from Gamma distributions (positive, right-skewed).
+    // WebPPL gamma uses shape (k) and scale (theta), not rate.
+    var goal_weights = mem(function() {
+        var honesty_weight = gamma({shape: 2, scale: 1})   // shape=2, scale=1
+        var niceness_weight = gamma({shape: 2, scale: 1})
+        var meanness_weight = gamma({shape: 1, scale: 0.5}) // slightly lower prior for meanness
+        return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+    })
+
+    // The dominant goal is whichever weight is highest.
+    var dominant_goal = mem(function() {
+        var weights = goal_weights()
+        var goals = ['honest', 'nice', 'mean']
+        var values = [weights.honesty, weights.niceness, weights.meanness]
+        return argMax(function(g) { return g }, goals)
+    })
+
+    // Larry's utterance depends on his true hearts and his dominant goal.
+    // We compute a score for each word based on how well it fits the goal + feeling combination,
+    // then sample from a softmax distribution over these scores.
+    var larry_said = mem(function() {
+        var hearts = larry_hearts()
+        var goal = dominant_goal()
+
+        // Compute a raw score for each word given the goal and true feeling.
+        var word_scores = mapIndexed(function(i, word) {
+            // literal_meaning gives how well the word describes the true feeling (0 to 1).
+            var lm = literal_meaning({word: word, hearts: hearts})
+
+            // The ideal heart target for this word.
+            var target = word_heart_targets[i]
+
+            // How much the word overstates (positive) or understates (negative) relative to truth.
+            var overstatement = target - hearts
+
+            if (goal == 'honest') {
+                // Honest speakers prefer words that literally match their feeling.
+                // Score is primarily the literal meaning, with a small penalty for mismatch.
+                return lm * 3.0 - Math.abs(overstatement) * 0.5
+            } else if (goal == 'nice') {
+                // Nice speakers prefer flattering words (overstating quality).
+                // They boost words that say something better than they truly feel.
+                // But they still have some grounding in reality.
+                var flattery_bonus = Math.max(overstatement, 0) * 1.5
+                return lm * 1.0 + flattery_bonus
+            } else { // goal == 'mean'
+                // Mean speakers prefer harsh words (understating quality).
+                // They boost words that say something worse than they truly feel.
+                var cruelty_bonus = Math.max(-overstatement, 0) * 1.5
+                return lm * 1.0 + cruelty_bonus
+            }
+        }, words)
+
+        // Convert scores to probabilities via softmax with temperature (noise parameter).
+        // Higher temperature = more noise/randomness in word choice.
+        var temperature = 1.5
+        var max_score = max(function(w) { return w }, word_scores)
+        var exp_scores = map(function(s) { return Math.exp((s - max_score) / temperature) }, word_scores)
+        var total = sum(exp_scores)
+        var probs = map(function(e) { return e / total }, exp_scores)
+
+        return categorical({ps: probs, vs: words})
+    })
+
+    // CONDITIONS
+    // Larry actually felt that Matt's painting deserved 2 out of 5 hearts.
+    condition(larry_hearts() == 2)
+    // "Your painting was amazing," Larry said to Matt.
+    observe(larry_said(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: dominant_goal() == "honest",
+        query2: dominant_goal() == "nice",
+        query3: dominant_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

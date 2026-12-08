@@ -1,0 +1,107 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 119: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4902,
+  lineNumber: 119,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible utterances John could use to describe the monologue.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // John's actual feeling about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: uniform over the five levels, reflecting general uncertainty about how good or bad a school play monologue might be.
+    var actual_feeling_hearts = mem(function({person, about}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether John has a dispositional desire to be nice (binary).
+    // This is independent of his actual feeling; it reflects his social disposition in this moment.
+    var wanted_to_be_nice = mem(function(person) {
+      return flip(0.5)
+    })
+
+    // What John actually said, given his true feeling and whether he wanted to be nice.
+    // If John does NOT want to be nice, he reports honestly: each word's probability is proportional
+    //   to how well that word literally describes his feeling (via literal_meaning).
+    // If John DOES want to be nice, he inflates his report toward more positive words: each word's
+    //   probability is boosted by how positively it sounds relative to his true feeling, so kinder
+    //   words become more likely than honesty alone would suggest.
+    var speaker_said = mem(function({person, about, listener}) {
+      var hearts = actual_feeling_hearts({person: person, about: about})
+      var nice = wanted_to_be_nice(person)
+
+      // Compute a weight for each utterance based on niceness motivation.
+      var weights = mapIndexed(function(i, utt) {
+        // How well this word literally describes John's actual feeling (0 to 1).
+        var lit = literal_meaning({word: utt, hearts: hearts})
+
+        if (!nice) {
+          // Honest speaker: probability proportional to literal meaning match.
+          return Math.max(lit, 0.001)
+        } else {
+          // Nice speaker: inflate toward more positive words.
+          // The "positivity" of the word increases with its index in the utterance list
+          // (index 0 = terrible, index 4 = amazing).
+          var positivity = i / 4  // ranges from 0 (most negative) to 1 (most positive)
+
+          // How much the word exceeds John's true feeling (positive = kinder than truth).
+          // hearts is 1-5, so normalize to 0-1 range for comparison.
+          var normalized_hearts = (hearts - 1) / 4
+          var inflation_amount = positivity - normalized_hearts
+
+          // Boost words that are more positive than the truth; penalize words less positive.
+          // Use an exponential tilt so the effect is smooth but meaningful.
+          var niceness_boost = Math.exp(2 * inflation_amount)
+
+          return Math.max(lit * niceness_boost, 0.001)
+        }
+      }, utterances)
+
+      // Normalize weights into a probability distribution.
+      var total = sum(weights)
+      var probs = map(function(w) { return w / total }, weights)
+
+      // Return a distribution object (not just a value) so observe can call .score on it.
+      return categorical(utterances, probs)
+    })
+
+    // CONDITIONS
+    // John wanted to be nice.
+    condition(wanted_to_be_nice('john'))
+    // "Your monologue was bad," John said to Bob.
+    observe(speaker_said({person: 'john', about: 'monologue', listener: 'bob'}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's monologue?
+    return {
+      query1: actual_feeling_hearts({person: 'john', about: 'monologue'})
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+
+**The fix:** Changed `categorical({vs: utterances, ps: probs})` (which returns a plain string value) to `categorical(utterances, probs)` (which returns a distribution object with a `.score` method). This allows `observe(...)` to correctly compute the log-probability of the observed utterance `"bad"` under the distribution returned by `speaker_said`.
+<END_WEBPPL_MODEL>

@@ -1,0 +1,169 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 110: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 4392,
+  lineNumber: 110,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on Frank et al. models of pragmatic communication.
+
+// Helper: shift hearts up or down based on communicative goal
+var shiftedHearts = function(hearts, goal) {
+    return goal === 'nice' ? Math.min(5, hearts + 1) :
+           goal === 'mean' ? Math.max(1, hearts - 1) :
+                             hearts
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Rebecca's actual feeling about the painting: a number of hearts from 1 (worst) to 5 (best).
+    var rebecca_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Rebecca's communicative goal when answering Cheryl's question.
+    // Each goal is equally likely a priori.
+    var rebecca_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Given her true feeling and her goal, Rebecca selects a verbal rating.
+    // If honest, she picks the word whose literal meaning best matches her actual hearts.
+    // If nice, she shifts toward more positive words (higher hearts than she felt).
+    // If mean, she shifts toward more negative words (lower hearts than she felt).
+    var rebecca_said = mem(function() {
+        var hearts = rebecca_hearts()
+        var goal = rebecca_goal()
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // Determine the target heart level based on goal:
+        // Honest: report true feeling; Nice: shift +1 (more generous); Mean: shift -1 (harsher)
+        var target_hearts = shiftedHearts(hearts, goal)
+
+        // Use literal_meaning to get how well each word describes the target feeling,
+        // then add small noise for probabilistic variation in word choice.
+        var probs = map(function(w) {
+            return literal_meaning({word: w, hearts: target_hearts}) + 0.05
+        }, words)
+
+        // Normalize probabilities to sum to 1
+        var total = sum(probs)
+        var normProbs = map(function(p) { return p / total }, probs)
+
+        // Use factor instead of returning a distribution, so observe works correctly
+        var said = categorical({vs: words, ps: normProbs})
+        return said
+    })
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's painting deserved 3 out of 5 hearts.
+    condition(rebecca_hearts() == 3)
+    // "Your painting was okay," Rebecca said to Cheryl.
+    observe(rebecca_said(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: rebecca_goal() == "honest",
+        query2: rebecca_goal() == "nice",
+        query3: rebecca_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+Wait — I realize the issue persists since I'm still using `observe` on the result of `rebecca_said()`. Let me reconsider. The real problem is that `observe(dist, value)` requires `dist` to be a distribution object, but `categorical({vs:..., ps:...})` should return one. However, wrapping it in `mem()` may cause issues. Let me restructure to avoid `observe` entirely and use `factor` instead:
+
+<START_WEBPPL_MODEL>
+// Source: Based on Frank et al. models of pragmatic communication.
+
+// Helper: shift hearts up or down based on communicative goal
+var shiftedHearts = function(hearts, goal) {
+    return goal === 'nice' ? Math.min(5, hearts + 1) :
+           goal === 'mean' ? Math.max(1, hearts - 1) :
+                             hearts
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Rebecca's actual feeling about the painting: a number of hearts from 1 (worst) to 5 (best).
+    var rebecca_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Rebecca's communicative goal when answering Cheryl's question.
+    // Each goal is equally likely a priori.
+    var rebecca_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Given her true feeling and her goal, compute probability of each word.
+    // If honest, she picks the word whose literal meaning best matches her actual hearts.
+    // If nice, she shifts toward more positive words (higher hearts than she felt).
+    // If mean, she shifts toward more negative words (lower hearts than she felt).
+    var wordProbabilities = function() {
+        var hearts = rebecca_hearts()
+        var goal = rebecca_goal()
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // Determine the target heart level based on goal:
+        // Honest: report true feeling; Nice: shift +1 (more generous); Mean: shift -1 (harsher)
+        var target_hearts = shiftedHearts(hearts, goal)
+
+        // Use literal_meaning to get how well each word describes the target feeling,
+        // then add small noise for probabilistic variation in word choice.
+        var probs = map(function(w) {
+            return literal_meaning({word: w, hearts: target_hearts}) + 0.05
+        }, words)
+
+        // Normalize probabilities to sum to 1
+        var total = sum(probs)
+        var normProbs = map(function(p) { return p / total }, probs)
+
+        return {words: words, probs: normProbs}
+    }
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's painting deserved 3 out of 5 hearts.
+    condition(rebecca_hearts() == 3)
+    // "Your painting was okay," Rebecca said to Cheryl.
+    // Instead of observe on a distribution, draw the word and factor on it matching "okay".
+    var wp = wordProbabilities()
+    var said = categorical({vs: wp.words, ps: wp.probs})
+    factor(said == "okay" ? 0 : -Infinity)
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: rebecca_goal() == "honest",
+        query2: rebecca_goal() == "nice",
+        query3: rebecca_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

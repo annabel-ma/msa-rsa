@@ -1,0 +1,88 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpawn2zyqk.wppl:95
+
+94|     // "Your app was okay," James said to Kyle.
+95|     observe(james_said, "okay")
+    ----^
+96|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words James could use to describe the app.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The set of possible goals that could influence word choice.
+    var goalOptions = ['honest', 'nice', 'mean']
+
+    // How much each goal matters to James in this situation.
+    // Drawn independently from uniform distributions and normalized into weights.
+    var goals = mem(function() {
+        var raw = mapN(function(x) { return uniform(0.1, 1.0) }, 3)
+        var total = sum(raw)
+        return map(function(r) { return r / total }, raw)
+    })
+
+    // The dominant goal is the one with the highest weight.
+    var dominantGoal = mem(function() {
+        var g = goals()
+        return argMax(function(i) { return g[i] }, _.range(goalOptions.length))
+    })
+
+    // James's true feeling about the app, on a scale of 1 to 5 hearts.
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Given the true feeling (hearts) and the dominant goal, choose a word.
+    // Under honesty: pick the word whose literal meaning best matches the true feeling.
+    // Under niceness: aim for the most positive word (highest literal meaning).
+    // Under meanness: aim for the most negative word (lowest literal meaning).
+    // A noise term ensures any word remains possible regardless of goal.
+    var james_said = mem(function() {
+        var h = hearts()
+        var g = goalOptions[dominantGoal()]
+        var noise = 0.2
+        var allLMs = map(function(w) { return literal_meaning({word: w, hearts: h}) }, words)
+        var maxLM = Math.max.apply(null, allLMs)
+        var minLM = Math.min.apply(null, allLMs)
+        var ps = map(function(word) {
+            var lm = literal_meaning({word: word, hearts: h})
+            var target = g == 'honest' ? lm :
+                         g == 'nice'  ? maxLM :
+                                        minLM
+            return noise + (1 - noise) * Math.max(0, 1 - Math.abs(lm - target))
+        }, words)
+        return categorical({vs: words, ps: ps})
+    })
+
+    // CONDITIONS
+    // James actually felt that Kyle's app deserved 3 out of 5 hearts.
+    condition(hearts() == 3)
+    // "Your app was okay," James said to Kyle.
+    observe(james_said, "okay")
+
+    // QUERIES
+    // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goalOptions[dominantGoal()] == "honest",
+        query2: goalOptions[dominantGoal()] == "nice",
+        query3: goalOptions[dominantGoal()] == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,97 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpwn_c2jab.wppl:101
+
+100|   // "Your cake was terrible," Tom said to Bill.
+101|   observe(speaker_said(tom_hearts(), tom_goal()), "terrible")
+     --^
+102|
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: map hearts (1-5) to perceived quality (0-1) for measuring inflation/deflation
+var hearts_to_quality = function(hearts) {
+  return (hearts - 1) / 4
+}
+
+// Helper: map a word to its implied quality level (0-1) based on literal meanings across all heart levels
+var word_implied_quality = function(word) {
+  var heart_levels = [1, 2, 3, 4, 5]
+  return mean(map(function(h) {
+    return literal_meaning({word: word, hearts: h})
+  }, heart_levels))
+}
+
+// Utility of saying a given word, depending on Tom's true feeling and dominant goal
+var word_utility = function({word, hearts, goal}) {
+  var actual_quality = hearts_to_quality(hearts)
+  var implied_quality = word_implied_quality(word)
+  var literal_match = literal_meaning({word: word, hearts: hearts})
+  var noise = gaussian(0, 0.1)
+
+  if (goal === 'honest') {
+    // Honesty: choose words whose literal meaning matches true feeling
+    return literal_match + noise
+  } else if (goal === 'nice') {
+    // Niceness: inflate perceived quality above what was deserved
+    return (implied_quality - actual_quality) + noise
+  } else {
+    // Meanness: deflate perceived quality below what was deserved
+    return (actual_quality - implied_quality) + noise
+  }
+}
+
+// Softmax probability distribution over candidate words given hearts and goal
+var speaker_said = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utilities = map(function(w) {
+    return word_utility({word: w, hearts: hearts, goal: goal})
+  }, words)
+  var max_util = max(function(x) {return x}, utilities)
+  var exp_utilities = map(function(u) {return Math.exp(u - max_util)}, utilities)
+  var sum_exp = sum(exp_utilities)
+  var probs = map(function(eu) {return eu / sum_exp}, exp_utilities)
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Tom's true feeling about the cake (1-5 hearts scale)
+  var tom_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Tom's dominant communicative goal
+  var tom_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // CONDITIONS
+  // Tom actually felt that Bill's cake deserved 4 out of 5 hearts.
+  condition(tom_hearts() == 4)
+  // "Your cake was terrible," Tom said to Bill.
+  observe(speaker_said(tom_hearts(), tom_goal()), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Tom said, how likely do you think it is that Tom's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Tom said, how likely do you think it is that Tom's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Tom said, how likely do you think it is that Tom's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: tom_goal() == 'honest',
+    query2: tom_goal() == 'nice',
+    query3: tom_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

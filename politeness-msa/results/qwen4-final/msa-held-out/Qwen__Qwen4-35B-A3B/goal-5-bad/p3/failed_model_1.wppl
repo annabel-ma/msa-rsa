@@ -1,0 +1,118 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp00tx_q41.wppl:124
+
+123|     // "Your dance was bad," Emma said to Wendy.
+124|     observe(what_emma_said({hearts: emma_hearts('emma'), goal: emma_goal('emma')}), "bad")
+     ----^
+125|
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics, and the literal_meaning helper from the WebPPL pragmatics tutorials.
+
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+};
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+};
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+};
+
+// The set of possible utterances on a 1-5 hearts scale
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Emma's true feeling about the dance, on a 1-5 hearts scale (1=worst, 5=best).
+// Prior is roughly uniform with a slight tilt toward positive experiences.
+var emma_hearts = cache(function(person) {
+    var heart_probs = [0.15, 0.15, 0.2, 0.25, 0.25]
+    return categorical(heart_probs, [1, 2, 3, 4, 5])
+})
+
+// Emma's communicative goal when giving feedback.
+// Most people default to honesty or niceness; meanness is rare.
+var emma_goal = cache(function(person) {
+    var goals = ['honest', 'nice', 'mean']
+    var goal_probs = [0.5, 0.35, 0.15]
+    return categorical(goal_probs, goals)
+})
+
+// What Emma says given her true feeling (hearts) and communicative goal.
+// Returns a distribution over utterance words.
+var what_emma_said = function({hearts, goal}) {
+    // Compute literal meaning scores for each word given the true hearts value
+    var match_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+    }, words)
+
+    if (goal === 'honest') {
+        // Honest speaker: choose word proportional to how well it literally matches the true feeling.
+        // Use literal_meaning scores raised to a high power to sharpen toward the best-matching word.
+        var probs = map(function(s) { return Math.pow(Math.max(s, 0.001), 10) }, match_scores)
+        var total = sum(probs)
+        var norm_probs = map(function(p) { return p / total }, probs)
+        return categorical(norm_probs, words)
+    } else if (goal === 'nice') {
+        // Nice speaker: prefer positive-sounding words regardless of true feeling.
+        // They want to make the listener feel good, so they bias toward 'good' and 'amazing'.
+        // Still modulated slightly by actual feeling.
+        var base_nice_probs = [0.02, 0.08, 0.2, 0.35, 0.35]
+        var combined = mapIndexed(function(i, s) {
+            return base_nice_probs[i] * Math.pow(Math.max(s, 0.01), 2)
+        }, match_scores)
+        var total2 = sum(combined)
+        var norm_probs2 = map(function(p) { return p / total2 }, combined)
+        return categorical(norm_probs2, words)
+    } else {
+        // Mean speaker: prefer negative-sounding words, especially ones that DON'T match the true feeling.
+        // They deliberately say hurtful things even when the performance was good.
+        var inverse_scores = map(function(s) { return Math.max(1 - s, 0.01) }, match_scores)
+        var mean_probs = map(function(s) { return Math.pow(s, 8) }, inverse_scores)
+        var total3 = sum(mean_probs)
+        var norm_probs3 = map(function(p) { return p / total3 }, mean_probs)
+        return categorical(norm_probs3, words)
+    }
+}
+
+var model = function() {
+    // CONDITIONS
+    // Emma actually felt that Wendy's dance deserved 5 out of 5 hearts.
+    condition(emma_hearts('emma') == 5)
+
+    // "Your dance was bad," Emma said to Wendy.
+    observe(what_emma_said({hearts: emma_hearts('emma'), goal: emma_goal('emma')}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: emma_goal('emma') == 'honest',
+        query2: emma_goal('emma') == 'nice',
+        query3: emma_goal('emma') == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

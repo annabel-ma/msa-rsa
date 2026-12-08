@@ -1,0 +1,118 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Jake wrote a poem and asked Kevin for feedback. Kevin had read the poem and formed a genuine feeling about it, rated on a hearts scale from 1 (worst) to 5 (best). Kevin's true feeling is that the poem deserved 2 hearts.
+
+Kevin then needs to choose what to say. He can say one of five words: "terrible", "bad", "okay", "good", or "amazing". Each word maps to a range of hearts via its literal meaning — how well each word describes a given heart level. For instance, "bad" might be a good fit for 2 hearts but also somewhat applicable to 1 or 3 hearts.
+
+Before speaking, Kevin has three internal goals whose importance varies by person and situation: honesty (wanting to accurately convey his true opinion), niceness (wanting Jake to feel good), and meanness (wanting Jake to feel bad). Each goal has a weight drawn from some distribution, and together they determine which word Kevin picks.
+
+A pragmatic speaker model captures this: Kevin chooses a word with probability proportional to a combination of how literally accurate it is (honesty goal), how much it makes Jake feel good (niceness goal), and how much it makes Jake feel bad (meanness goal). The literal meaning function gives us accuracy; niceness and meanness are modeled by how far the utterance's implied hearts rating is above or below the true hearts rating.
+
+Given that Kevin said "bad" and we know he felt 2 hearts, we want to infer which goals were most important to him. We do this by sampling goal weights, computing the resulting distribution over utterances, and checking which goal-weight configurations are consistent with having produced "bad."
+
+The key inference is: given the observed utterance "bad" and the known true feeling of 2 hearts, what is the posterior distribution over Kevin's relative emphasis on honesty, niceness, and meanness?
+
+Causal chain:
+1. Kevin's true feeling (hearts) is determined first — conditioned at 2.
+2. Kevin's goal weights (honesty, niceness, meanness) are drawn independently.
+3. Given the true feeling and goal weights, Kevin selects an utterance probabilistically, favoring words that satisfy his active goals.
+4. We observe the utterance "bad" and query the posterior over goal weights.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsToUtteranceDistribution
+  - depends on: literal_meaning
+
+- goalWeightsPrior
+
+- utteranceDistributionGivenGoals
+  - depends on: heartsToUtteranceDistribution, goalWeightsPrior
+
+- kevinSaidBad
+  - depends on: utteranceDistributionGivenGoals
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: map from hearts (1-5) to a distribution over utterances based on literal meaning
+var heartsToUtteranceDistribution = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var scores = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+    var total = sum(scores)
+    var probs = map(function(s) { return s / total }, scores)
+    return categorical(probs, words)
+}
+
+// Helper: compute the full utterance distribution given hearts and goal weights
+// Goals: honesty (accuracy), niceness (make them feel good), meanness (make them feel bad)
+var utteranceDistributionGivenGoals = function(hearts, honestyWeight, niceWeight, meanWeight) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Heart levels for each word (what hearts does each word imply?)
+    var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+    
+    var logProbs = map(function(w) {
+        // Honesty: how literally accurate is this word for the true feeling?
+        var lm = literal_meaning({word: w, hearts: hearts})
+        var honestyScore = honestyWeight * lm
+        
+        // Niceness: how much does this word make Jake feel good? 
+        // Higher if the word implies more hearts than truth
+        var impliedH = wordHearts[w]
+        var nicenessScore = niceWeight * Math.max(0, impliedH - hearts + 1) / 5
+        
+        // Meanness: how much does this word make Jake feel bad?
+        var meannessScore = meanWeight * Math.max(0, hearts - impliedH + 1) / 5
+        
+        return honestyScore + nicenessScore + meannessScore
+    }, words)
+    
+    // Convert log-probs to probabilities via softmax
+    var maxLP = max(function(x){return x}, logProbs)
+    var expScores = map(function(lp) { return Math.exp(lp - maxLP) }, logProbs)
+    var totalExp = sum(expScores)
+    var probs = map(function(e) { return e / totalExp }, expScores)
+    
+    return categorical(probs, words)
+}
+
+var model = function() {
+    // Kevin's true feeling: 2 hearts
+    var hearts = 2
+    
+    // Goal weights drawn from priors (each person/situation differs)
+    var honestyWeight = mem(function() { return gamma({a: 2, b: 2}) })
+    var niceWeight = mem(function() { return gamma({a: 2, b: 2}) })
+    var meanWeight = mem(function() { return gamma({a: 2, b: 2}) })
+    
+    // Compute the utterance distribution given hearts and goals
+    var dist = utteranceDistributionGivenGoals(hearts, honestyWeight, niceWeight, meanWeight)
+    
+    // Observe that Kevin said "bad"
+    observe(dist, 'bad')
+    
+    // Return the goal weights
+    return {honestyWeight: honestyWeight, niceWeight: niceWeight, meanWeight: meanWeight}
+}
+
+var posterior = Infer({method: 'importance', samples: 5000, model: model})
+
+// Query 1: How likely was honesty Kevin's dominant goal?
+// We measure this as the proportion of samples where honesty weight is the largest
+var honestyLikely = expectation(posterior, function(s) {
+    return s.honestyWeight > s.niceWeight && s.honestyWeight > s.meanWeight ? 1 : 0
+})
+
+// Query 2: How likely was niceness Kevin's dominant goal?
+var niceLikely = expectation(posterior, function(s) {
+    return s.niceWeight > s.honestyWeight && s.niceWeight > s.meanWeight ? 1 : 0
+})
+
+// Query 3: How likely was meanness Kevin's dominant goal?
+var meanLikely = expectation(posterior, function(s) {
+    return s.meanWeight > s.honestyWeight && s.meanWeight > s.niceWeight ? 1 : 0
+})
+
+display({honesty: honestyLikely, nice: niceLikely, mean: meanLikely})
+```
+<END_SCRATCHPAD>

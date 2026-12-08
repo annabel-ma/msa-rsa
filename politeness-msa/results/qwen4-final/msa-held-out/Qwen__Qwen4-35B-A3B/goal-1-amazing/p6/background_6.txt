@@ -1,0 +1,114 @@
+# score: 5.0
+<START_SCRATCHPAD>
+Diana has tasted Ann's cookie and formed a genuine feeling about it. This true feeling is represented as a number of hearts from 1 (worst) to 5 (best). We condition on the true feeling being 1 heart, meaning Diana actually thought the cookie was terrible.
+
+Diana then has a communicative goal when responding to Ann's question. Her goal could be to be honest (truthfully report her opinion), to be nice (spare Ann's feelings by saying something positive regardless of her true opinion), or to be mean (deliberately say something hurtful or misleading). Each goal is equally likely a priori.
+
+Given her true feeling and her goal, Diana chooses a word to describe the cookie. The available words are: terrible, bad, okay, good, and amazing. These words map onto heart levels — terrible corresponds roughly to 1 heart, bad to 2, okay to 3, good to 4, and amazing to 5. The literal meaning of each word can be captured using the `literal_meaning` function, which returns how well a word describes a given heart level.
+
+If Diana's goal is honesty, she picks the word that best matches her true feeling with high probability (using `literal_meaning` to weight word choices). If her goal is to be nice, she tends to pick positive words like "good" or "amazing" regardless of her true feeling, though she may still lean slightly toward words somewhat closer to her actual opinion. If her goal is to be mean, she might deliberately pick a misleadingly negative or positive word depending on context — but in this case, since the cookie already deserved 1 heart, being mean would involve confirming the bad news harshly or exaggerating negativity. However, since she said "amazing," we need to model how each goal influences word choice.
+
+A pragmatic listener (Ann, or an outside observer) hears the word and reasons backward: given what Diana said, what is the probability of each goal? The listener knows the possible goals and models how each goal would lead to different word distributions given various possible true feelings. Since we condition on the true feeling being 1 heart, the observer uses this knowledge along with the utterance to infer the goal.
+
+The key reasoning: if Diana truly felt 1 heart (terrible) but said "amazing," this is maximally inconsistent with honesty. It is consistent with being nice (saying something positive despite bad feelings) or possibly being mean (though "amazing" doesn't seem mean when the truth is already bad — unless being mean means giving false praise to manipulate). The observer weighs these possibilities.
+
+Concepts:
+- diana_hearts: Diana's true feeling about the cookie (conditioned to 1)
+- diana_goal: Diana's communicative goal (honest, nice, or mean)
+- word_choice_distribution: distribution over words given hearts and goal
+- diana_says: the word Diana says, drawn from word_choice_distribution
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- diana_hearts
+- diana_goal
+- word_choice_distribution
+  - depends on: diana_hearts, diana_goal
+- diana_says
+  - depends on: word_choice_distribution
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: get the set of words and their corresponding heart-level prototypes
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var heart_levels = [1, 2, 3, 4, 5]
+
+// Diana's true feeling about the cookie (conditioned externally)
+var diana_hearts = function(cookie) {
+  return mem(function() {
+    return categorical([1/5, 1/5, 1/5, 1/5, 1/5], heart_levels)
+  })()
+}
+
+// Diana's communicative goal
+var diana_goal = function() {
+  return mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+  })()
+}
+
+// Given true hearts and goal, compute distribution over words
+var word_choice_distribution = function(hearts, goal) {
+  // Compute how literally appropriate each word is for the given hearts
+  var literal_scores = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, words)
+
+  if (goal == 'honest') {
+    // Honest speaker picks the word that best matches their feeling
+    // Use softmax-like weighting: higher literal score => more likely
+    var total = sum(literal_scores) + 0.01 * words.length
+    var probs = map(function(s) { return (s + 0.01) / total }, literal_scores)
+    return categorical(probs, words)
+  } else if (goal == 'nice') {
+    // Nice speaker wants to say something positive
+    // Boost positive words (good, amazing) significantly
+    var nice_weights = mapIndexed(function(i, s) {
+      // Words at index 3 (good) and 4 (amazing) get boosted
+      var bonus = (i >= 3) ? 3.0 : 0.1
+      return s * 0.2 + bonus
+    }, literal_scores)
+    var total_nice = sum(nice_weights)
+    var probs_nice = map(function(w) { return w / total_nice }, nice_weights)
+    return categorical(probs_nice, words)
+  } else {
+    // Mean speaker: in this context, saying "amazing" when food is terrible
+    // could be a form of meanness (false praise to set up disappointment, or sarcasm)
+    // A mean speaker might say the opposite of what they feel, or just be cruel
+    // Model: mean speaker tends to say extreme words that don't match reality
+    // They might say something overly positive to mock, or overly negative
+    var mean_weights = mapIndexed(function(i, s) {
+      // Mean speaker gives low weight to accurate middle words
+      // and boosts words far from the truth
+      var distance_from_truth = Math.abs(i - (hearts - 1))
+      return 0.1 + distance_from_truth * 0.5
+    }, literal_scores)
+    var total_mean = sum(mean_weights)
+    var probs_mean = map(function(w) { return w / total_mean }, mean_weights)
+    return categorical(probs_mean, words)
+  }
+}
+
+// What Diana says
+var diana_says = function() {
+  var hearts = diana_hearts('cookie')
+  var goal = diana_goal()
+  return word_choice_distribution(hearts, goal)
+}
+
+var model = function() {
+  // CONDITIONS
+  // Diana actually felt that Ann's cookie deserved 1 out of 5 hearts.
+  condition(diana_hearts('cookie') == 1)
+  // "Your cookie was amazing," Diana said to Ann.
+  observe(diana_says(), "amazing")
+
+  // QUERIES
+  return {
+    goal: diana_goal()
+  }
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

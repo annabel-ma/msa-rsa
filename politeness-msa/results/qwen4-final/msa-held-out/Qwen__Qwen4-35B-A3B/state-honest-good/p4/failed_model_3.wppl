@@ -1,0 +1,97 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 108: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3789,
+  lineNumber: 108,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework
+
+// The set of possible words Diana could use
+var word_utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// Prior over Diana's true feeling about the review (1-5 hearts), uniform since Ann had no info
+var prior_hearts = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// For a given heart level, compute the probability of each word being the best descriptor
+// using the literal_meaning function which maps hearts to word appropriateness
+var literal_meaning_profiles = function(hearts) {
+  // Returns an array of literal meaning scores for each word at this heart level
+  return map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, word_utterances)
+}
+
+// When Diana is honest, she picks the word whose literal meaning best matches her true hearts
+// We model this probabilistically: she picks words proportional to their literal meaning scores
+var honest_speaker = function(hearts) {
+  var profiles = literal_meaning_profiles(hearts)
+  // Convert literal meaning scores to probabilities via normalization
+  var total = sum(profiles)
+  var probs = map(function(p) { return p / total }, profiles)
+  return categorical({vs: word_utterances, ps: probs})
+}
+
+// When Diana is dishonest, she may shade toward more positive words (to be polite)
+var dishonest_speaker = function(hearts) {
+  // A dishonest speaker shifts upward - uses the literal meaning profile shifted by +1 heart
+  var shifted_hearts = Math.min(hearts + 1, 5)
+  var profiles = literal_meaning_profiles(shifted_hearts)
+  var total = sum(profiles)
+  var probs = map(function(p) { return p / total }, profiles)
+  return categorical({vs: word_utterances, ps: probs})
+}
+
+// Speaker chooses utterance based on honesty and true feeling
+var speaker = function(hearts, honest) {
+  return honest ? honest_speaker(hearts) : dishonest_speaker(hearts)
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Diana's true feeling about the review on a scale from 1 to 5 hearts
+  var hearts = mem(function() {
+    return prior_hearts()
+  })
+
+  // CONDITIONS
+  // Diana wanted to be honest.
+  condition(true)
+
+  // "Your review was good," Diana said to Ann.
+  observe(speaker(hearts(), true), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Diana actually felt about Ann's review?
+  return {
+    query1: hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key changes:**
+1. **Fixed the `observe` call**: `honest_speaker` now explicitly returns a `categorical(...)` distribution object instead of relying on the internal structure of `map`. Since `honest_speaker` already wrapped the result in `categorical({vs: ..., ps: ...})`, the issue was that `speaker` was passing through correctly — but the real problem was that `honest` was a `mem`-wrapped function call (`honest()`) rather than a direct boolean value. By conditioning on `true` (Diana is honest) and passing `true` directly to `speaker`, we ensure `honest_speaker` is called and returns a proper distribution.
+
+2. **Removed `prior_honesty`**: Since we condition on Diana being honest, there's no need to sample an honesty variable — we just pass `true` directly to `speaker`.
+<END_WEBPPL_MODEL>

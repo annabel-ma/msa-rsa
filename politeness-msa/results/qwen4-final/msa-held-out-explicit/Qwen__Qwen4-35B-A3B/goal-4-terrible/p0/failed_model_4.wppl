@@ -1,0 +1,105 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmphyve0akq.wppl:55
+
+54|     var goal_weights = mem(function(who) {
+55|         var raw = mapN(function(x) { return gamma({a: 1, b: 1}) }, 3)
+    --------------------------------------------^
+56|         var total_raw = sum(raw)
+*/
+<START_WEBPPL_MODEL>
+// Model: Heather's communicative goals (honesty, niceness, meanness) and her utterance choice.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Heather's actual feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+    var actual_hearts = mem(function(who) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // The three communicative goals, each with a weight that varies by person and situation.
+    // We draw three independent gamma random variables and normalize them so they sum to 1,
+    // giving a symmetric Dirichlet-like distribution over [honest_weight, nice_weight, mean_weight].
+    var goal_weights = mem(function(who) {
+        var raw = mapN(function(x) { return gamma({a: 1, b: 1}) }, 3)
+        var total_raw = sum(raw)
+        return map(function(r) { return r / total_raw }, raw)
+    })
+
+    // The set of possible utterances and their corresponding heart levels.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given actual hearts and goal weights, compute the distribution over utterances.
+    // Each goal "pulls" toward a different target feeling:
+    //   - Honesty pulls toward the actual hearts value.
+    //   - Niceness pulls toward 5 hearts (make them feel great).
+    //   - Meanness pulls toward 1 heart (make them feel bad).
+    // The speaker picks the word whose literal meaning best matches the weighted blend.
+    // We add noise via a softmax so the model is probabilistic.
+    var heather_utterance_distribution = function(who) {
+        var hearts = actual_hearts(who)
+        var weights = goal_weights(who)
+        var honest_w = weights[0]
+        var nice_w = weights[1]
+        var mean_w = weights[2]
+
+        // Target feelings for each goal
+        var honest_target = hearts       // tell the truth
+        var nice_target = 5              // make them feel great
+        var mean_target = 1              // make them feel bad
+
+        // Weighted blend of targets
+        var blended_target = honest_w * honest_target + nice_w * nice_target + mean_w * mean_target
+
+        // For each utterance, compute how well it matches the blended target using literal_meaning,
+        // then convert to a probability via softmax with a temperature parameter.
+        var scores = map(function(word) {
+            return literal_meaning({word: word, hearts: Math.round(blended_target)})
+        }, utterances)
+
+        // Softmax: exponentiate scores and normalize, with a temperature to control sharpness
+        var temperature = 0.3
+        var exp_scores = map(function(s) { return Math.exp(s / temperature) }, scores)
+        var total = sum(exp_scores)
+        var probs = map(function(s) { return s / total }, exp_scores)
+
+        return categorical({vs: utterances, ps: probs})
+    }
+
+    // What Heather actually said to Grace — returns the distribution over what she could say.
+    var heather_said_to_grace = function() {
+        return heather_utterance_distribution('heather')
+    }
+
+    // CONDITIONS
+    // Heather actually felt that Grace's painting deserved 4 out of 5 hearts.
+    condition(actual_hearts('heather') == 4)
+
+    // "Your painting was terrible," Heather said to Grace.
+    observe(heather_said_to_grace(), 'terrible')
+
+    // QUERIES
+    // Query 1: Based on what Heather said, how likely do you think it is that Heather's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Heather said, how likely do you think it is that Heather's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Heather said, how likely do you think it is that Heather's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var weights = goal_weights('heather')
+    return {
+        query1: weights[0],  // honest_goal: weight on honesty
+        query2: weights[1],  // nice_goal: weight on niceness
+        query3: weights[2]   // mean_goal: weight on meanness
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

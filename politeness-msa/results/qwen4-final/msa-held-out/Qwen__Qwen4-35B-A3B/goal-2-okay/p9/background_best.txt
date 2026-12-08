@@ -1,0 +1,103 @@
+<START_SCRATCHPAD>
+In this scenario, a speaker (Chris) has observed something (Sean's painting) and must communicate their evaluation to someone who created it (Sean). The causal structure involves several layers:
+
+Chris forms a genuine feeling about the painting, measured on a hearts scale from 1 (worst) to 5 (best). This true feeling is independent of what Chris will say. Chris then adopts a communicative goal — one of honest (truthfully report the feeling), nice (make the listener feel good), or mean (make the listener feel bad). Given both the true feeling and the goal, Chris selects an utterance from the set {terrible, bad, okay, good, amazing}. Each word maps to a range of hearts via its literal meaning: "terrible" best matches 1 heart, "bad" around 2, "okay" around 3, "good" around 4, and "amazing" around 5. An honest speaker chooses the word whose literal meaning most closely matches the true hearts. A nice speaker shifts upward from the true feeling to make the listener feel better — choosing a more positive word than the truth warrants. A mean speaker shifts downward, choosing a more negative word. The degree of shift varies by goal strength and individual variation.
+
+A listener hearing the utterance would reason backward: given what was said, what goal and what true feeling are most likely? Since we condition on the actual hearts being 2 and observe the utterance "okay," we can infer the relative likelihood of each goal.
+
+Key relationships:
+- chris_hearts depends on nothing in the model (it is conditioned on externally).
+- chris_goal depends on nothing (drawn as a prior).
+- chris_said depends on chris_hearts and chris_goal.
+
+<START_CONCEPT_TRACE>
+- chris_hearts
+- chris_goal
+- chris_said
+  - depends on: chris_hearts, chris_goal
+- chris_goal == 'honest'
+- chris_goal == 'nice'
+- chris_goal == 'mean'
+<END_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map from utterance words to heart values they literally describe
+var wordHearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Given true hearts and a goal, compute a distribution over what Chris could say.
+// Uses literal_meaning to get how well each word matches a (possibly shifted) heart value.
+var chrisSaidDistribution = function(hearts, goal) {
+  // Determine the effective hearts Chris wants to convey based on goal
+  var shift = Infer({method: 'enumerate', model: function() {
+    if (goal === 'honest') {
+      // Honest: no shift, small noise
+      return categorical([0.7, 0.15, 0.1, 0.05], [0, 1, -1]);
+    } else if (goal === 'nice') {
+      // Nice: shift upward (say something more positive)
+      return categorical([0.6, 0.25, 0.1, 0.05], [1, 2, 0, 3]);
+    } else { // mean
+      // Mean: shift downward (say something more negative)
+      return categorical([0.6, 0.25, 0.1, 0.05], [-1, -2, 0, -3]);
+    }
+  }});
+
+  var effectiveHearts = Math.max(1, Math.min(5, hearts + shift));
+
+  // Compute probability of each word using literal_meaning
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: effectiveHearts});
+  }, words);
+
+  // Normalize
+  var total = sum(probs);
+  var normalizedProbs = map(function(p) { return p / total; }, probs);
+
+  return categorical(normalizedProbs, words);
+};
+
+var model = function() {
+  // Chris's true feeling about the painting (conditioned externally)
+  var hearts = mem(function() {
+    return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5]);
+  });
+  condition(hearts() === 2);
+
+  // Chris's communicative goal
+  var goal = mem(function() {
+    return categorical([0.5, 0.3, 0.2], ['honest', 'nice', 'mean']);
+  });
+
+  // What Chris says, given hearts and goal
+  var saidDist = chrisSaidDistribution(hearts(), goal());
+  observe(saidDist, 'okay');
+
+  return {
+    goal: goal()
+  };
+};
+
+// Query 1: How likely is it that Chris's goal was to be honest?
+var posterior1 = Infer({method: 'enumerate', model: model});
+var prob_honest = expectation(posterior1, function(r) { return r.goal === 'honest' ? 1 : 0; });
+print('Prob honest:', prob_honest);
+
+// Query 2: How likely is it that Chris's goal was to be nice?
+var prob_nice = expectation(posterior1, function(r) { return r.goal === 'nice' ? 1 : 0; });
+print('Prob nice:', prob_nice);
+
+// Query 3: How likely is it that Chris's goal was to be mean?
+var prob_mean = expectation(posterior1, function(r) { return r.goal === 'mean' ? 1 : 0; });
+print('Prob mean:', prob_mean);
+```
+<END_SCRATCHPAD>

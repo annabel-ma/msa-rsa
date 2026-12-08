@@ -1,0 +1,187 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 119: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 4506,
+  lineNumber: 119,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. (2016). "Rational speech acts: modeling pragmatic language understanding."
+// Adapted for the hearts/word-choice framework with multiple communicative goals.
+
+var model = function() {
+    // Prior over Jake's genuine feeling about the recital performance (1-5 hearts)
+    var jakes_hearts_prior = mem(function(person) {
+        return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Whether a person wanted to be mean in this interaction
+    var wanted_to_be_mean = mem(function(person) {
+        return flip(0.15)
+    })
+
+    // Given Jake's true feeling and his desire to be mean, what word does he say?
+    // When not mean, he uses honest word choices weighted by literal meaning.
+    // When mean, he shifts toward negative words regardless of true feeling.
+    var utterance_distribution = mem(function(person) {
+        var hearts = jakes_hearts_prior(person)
+        var is_mean = wanted_to_be_mean(person)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        if (!is_mean) {
+            // Honest speaker: probability proportional to how well each word matches true feeling
+            var probs = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: hearts}), 3) + 0.01
+            }, words)
+            var total = sum(probs)
+            var normalized_probs = map(function(p) { return p / total }, probs)
+            return categorical({ps: normalized_probs, vs: words})
+        } else {
+            // Mean speaker: combines some honesty with deliberate meanness
+            // Base weight from literal meaning (some residual honesty)
+            var base_weights = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: hearts}), 2) + 0.01
+            }, words)
+
+            // Meanness bias: strongly favors negative words
+            var mean_bias = map(function(word) {
+                return literal_meaning({word: word, hearts: 1})
+            }, words)
+
+            // Combine: mostly driven by meanness with slight influence of true feeling
+            var combined = mapIndexed(function(i, bw) {
+                return 0.3 * bw + 0.7 * mean_bias[i]
+            }, base_weights)
+
+            var total_combined = sum(combined)
+            var final_probs = map(function(c) { return c / total_combined }, combined)
+            return categorical({ps: final_probs, vs: words})
+        }
+    })
+
+    // What Jake said to Kevin about the recital
+    var jake_said_to_kevin = function() {
+        return utterance_distribution('jake')
+    }
+
+    // Query: Jake's actual feeling (hearts)
+    var jakes_hearts = function() {
+        return jakes_hearts_prior('jake')
+    }
+
+    // CONDITIONS
+    // Jake wanted to be mean.
+    condition(wanted_to_be_mean('jake'))
+    // "Your recital performance was terrible," Jake said to Kevin.
+    observe(jake_said_to_kevin(), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's recital performance?
+    return {
+        query1: jakes_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — let me re-examine. The issue might be more subtle. Let me trace through carefully: `utterance_distribution` is wrapped in `mem`, and inside it calls `categorical(...)` which returns a value (a string), not a distribution. So `jake_said_to_kevin()` would return a string, not a distribution. That means `observe(string, "terrible")` would fail differently.
+
+The real problem is that `utterance_distribution` should return a **distribution** (so `observe` can work on it), but since it's inside `mem`, calling it draws a sample. We need to separate the distribution construction from sampling.
+
+Let me reconsider the architecture:
+
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. (2016). "Rational speech acts: modeling pragmatic language understanding."
+// Adapted for the hearts/word-choice framework with multiple communicative goals.
+
+var model = function() {
+    // Prior over Jake's genuine feeling about the recital performance (1-5 hearts)
+    var jakes_hearts_prior = mem(function(person) {
+        return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Whether a person wanted to be mean in this interaction
+    var wanted_to_be_mean = mem(function(person) {
+        return flip(0.15)
+    })
+
+    // Compute the utterance distribution given a person's hearts and meanness
+    var compute_utterance_probs = function(hearts, is_mean) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        if (!is_mean) {
+            // Honest speaker: probability proportional to how well each word matches true feeling
+            var probs = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: hearts}), 3) + 0.01
+            }, words)
+            var total = sum(probs)
+            return map(function(p) { return p / total }, probs)
+        } else {
+            // Mean speaker: combines some honesty with deliberate meanness
+            var base_weights = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: hearts}), 2) + 0.01
+            }, words)
+
+            // Meanness bias: strongly favors negative words
+            var mean_bias = map(function(word) {
+                return literal_meaning({word: word, hearts: 1})
+            }, words)
+
+            // Combine: mostly driven by meanness with slight influence of true feeling
+            var combined = mapIndexed(function(i, bw) {
+                return 0.3 * bw + 0.7 * mean_bias[i]
+            }, base_weights)
+
+            var total_combined = sum(combined)
+            return map(function(c) { return c / total_combined }, combined)
+        }
+    }
+
+    // What Jake said to Kevin about the recital - returns a distribution
+    var jake_said_to_kevin = function() {
+        var hearts = jakes_hearts_prior('jake')
+        var is_mean = wanted_to_be_mean('jake')
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var probs = compute_utterance_probs(hearts, is_mean)
+        return categorical({ps: probs, vs: words})
+    }
+
+    // Query: Jake's actual feeling (hearts)
+    var jakes_hearts = function() {
+        return jakes_hearts_prior('jake')
+    }
+
+    // CONDITIONS
+    // Jake wanted to be mean.
+    condition(wanted_to_be_mean('jake'))
+    // "Your recital performance was terrible," Jake said to Kevin.
+    observe(jake_said_to_kevin(), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's recital performance?
+    return {
+        query1: jakes_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

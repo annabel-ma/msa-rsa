@@ -1,0 +1,101 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Sarah's true feeling about the cookie, on a scale of 1 heart (worst) to 5 hearts (best).
+    var sarah_hearts = mem(function({speaker}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Sarah's communicative goal: honest (report truthfully), nice (be more positive), or mean (be less positive).
+    var sarah_goal = mem(function({speaker}) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    })
+
+    // The hearts level Sarah wants to communicate, which depends on her goal and true hearts.
+    // For honest, it equals her true hearts. For nice, it shifts upward by 1. For mean, it shifts downward by 1.
+    var desired_hearts = function({speaker}) {
+        var true_hearts = sarah_hearts({speaker: speaker})
+        var goal = sarah_goal({speaker: speaker})
+        return goal == 'honest' ? true_hearts :
+               goal == 'nice'   ? Math.min(true_hearts + 1, 5) :
+                                  Math.max(true_hearts - 1, 1)
+    }
+
+    // The set of possible utterances and their corresponding hearts values.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The distribution over what Sarah could say, given her true feeling and goal.
+    // Uses literal_meaning to compute how well each word matches the desired hearts level.
+    var sarah_said = function({speaker, listener}) {
+        var dh = desired_hearts({speaker: speaker})
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            factor(literal_meaning({word: word, hearts: dh}))
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Sarah actually felt that Lucy's cookie deserved 5 out of 5 hearts.
+    condition(sarah_hearts({speaker: 'sarah'}) == 5)
+    // "Your cookie was good," Sarah said to Lucy.
+    observe(sarah_said({speaker: 'sarah', listener: 'lucy'}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sarah said, how likely do you think it is that Sarah's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: sarah_goal({speaker: 'sarah'}) == 'honest',
+        query2: sarah_goal({speaker: 'sarah'}) == 'nice',
+        query3: sarah_goal({speaker: 'sarah'}) == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

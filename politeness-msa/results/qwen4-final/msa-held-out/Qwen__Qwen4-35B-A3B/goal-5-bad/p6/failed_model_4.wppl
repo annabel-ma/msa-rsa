@@ -1,0 +1,84 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp_tc_0pkn.wppl:91
+
+90|   // "Your poem was bad," Frank said to Albert.
+91|   observe(frank_said(hearts(), goal()), 'bad')
+    --^
+92|
+*/
+<START_WEBPPL_MODEL>
+// frank_hearts: Frank's genuine feeling about Albert's poem, on a scale from 1 heart (worst) to 5 hearts (best).
+var frank_hearts = cache(function(poem) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.25, 0.25, 0.25]})
+})
+
+// frank_goal_prior: Frank's communicative goal before any utterance. Each goal is equally likely a priori.
+var frank_goal_prior = function() {
+  return uniformDraw(['honest', 'nice', 'mean'])
+}
+
+// frank_said: Given Frank's true feeling (hearts) and goal, what does Frank say?
+// Returns a distribution over utterances.
+var frank_said = function(hearts, goal) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var probs = map(function(utt) {
+    // How well this word describes Frank's actual feeling (0 to 1)
+    var lm = literal_meaning({word: utt, hearts: hearts})
+    if (goal === 'honest') {
+      // Softmax over match quality: proportional to how well the word fits the true feeling
+      return Math.pow(lm + 0.01, 3)
+    } else if (goal === 'nice') {
+      // Skewed toward positive words regardless of true feeling, with occasional slips
+      return utt === 'amazing' ? 0.4 :
+             utt === 'good'   ? 0.35 :
+             utt === 'okay'   ? 0.1 :
+                                0.075
+    } else { // mean
+      // Skewed toward negative words regardless of true feeling, with occasional slips
+      return utt === 'terrible' ? 0.4 :
+             utt === 'bad'      ? 0.35 :
+             utt === 'okay'     ? 0.1 :
+                                 0.075
+    }
+  }, utterances)
+  // Normalize probabilities
+  var total = sum(probs)
+  return categorical({vs: utterances, ps: map(function(p) { return p / total }, probs)})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Frank's true feeling about Albert's poem (independent of social considerations)
+  var hearts = mem(function() { return frank_hearts('albert_poem') })
+  // Frank's communicative goal
+  var goal = mem(function() { return frank_goal_prior() })
+
+  // CONDITIONS
+  // Frank actually felt that Albert's poem deserved 5 out of 5 hearts.
+  condition(hearts() == 5)
+  // "Your poem was bad," Frank said to Albert.
+  observe(frank_said(hearts(), goal()), 'bad')
+
+  // QUERIES
+  // Query 1: Based on what Frank said, how likely do you think it is that Frank's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Frank said, how likely do you think it is that Frank's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Frank said, how likely do you think it is that Frank's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal() == 'honest',
+    query2: goal() == 'nice',
+    query3: goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

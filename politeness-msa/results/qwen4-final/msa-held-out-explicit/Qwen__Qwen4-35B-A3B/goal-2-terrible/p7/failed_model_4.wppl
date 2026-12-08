@@ -1,0 +1,69 @@
+/* ERROR:
+Error: Too many arguments. Distributions take at most one argument.
+    at original-msa-replication/node_modules/webppl/src/dists/index.js:142
+
+141|         if (arguments.length > 4) {
+142|             throw new Error('Too many arguments. Distributions take at most one argument.');
+     ------------------^
+143|         }
+
+    at /tmp/tmpuvwt1d9r.wppl:57
+
+56|   // Each goal weight is drawn from Beta(2,2) (a distribution over [0,1]).
+57|   var honest_weight = mem(function(person) { return Beta(2, 2)() })
+    ----------------------------------------------------^
+58|   var nice_weight = mem(function(person) { return Beta(2, 2)() })
+*/
+<START_WEBPPL_MODEL>
+// Helper function for word selection given hearts level
+var word_from_hearts = function(hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var probs = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+  var total = sum(probs)
+  return categorical(map(function(p) { return p / total }, probs), words)
+}
+
+var model = function() {
+  // Molly's genuine feeling about the song, on a 1-5 heart scale
+  var molly_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goals differ from person to person and situation to situation.
+  // Each goal weight is drawn from Beta(2,2) (a distribution over [0,1]).
+  var honest_weight = mem(function(person) { return Beta(2, 2)() })
+  var nice_weight = mem(function(person) { return Beta(2, 2)() })
+  var mean_weight = mem(function(person) { return Beta(2, 2)() })
+
+  var goal_weights = [honest_weight('molly'), nice_weight('molly'), mean_weight('molly')]
+  var goal_names = ['honest', 'nice', 'mean']
+  var chosen_goal = categorical(goal_weights, goal_names)
+
+  // Adjusted hearts based on chosen goal
+  var hearts = molly_hearts('molly')
+  var adjusted_hearts = chosen_goal == 'honest' ? hearts :
+                        chosen_goal == 'nice' ? Math.min(5, hearts + 1) :
+                        Math.max(1, hearts - 1)
+
+  // CONDITIONS
+  // Molly actually felt that Kara's song deserved 2 out of 5 hearts.
+  condition(molly_hearts('molly') == 2)
+
+  // "Your song was terrible," Molly said to Kara.
+  observe(word_from_hearts(adjusted_hearts), 'terrible')
+
+  // QUERIES
+  // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: chosen_goal == 'honest',
+    query2: chosen_goal == 'nice',
+    query3: chosen_goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

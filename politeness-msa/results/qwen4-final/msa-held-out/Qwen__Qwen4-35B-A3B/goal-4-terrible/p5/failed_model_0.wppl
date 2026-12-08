@@ -1,0 +1,103 @@
+/* ERROR:
+Error: sample() expected a distribution but received ""good"".
+    at original-msa-replication/node_modules/webppl/src/header.js:87
+
+86|     if (!dists.isDist(dist)) {
+87|       throw new Error('sample() expected a distribution but received \"' + JSON.stringify(dist) + '\".');
+    ------------^
+88|     }
+
+    at /tmp/tmph5j45f8t.wppl:90
+
+89|     var mika_said = mem(function(person) {
+90|         return sample(utteranceDistribution(mika_hearts(person), mika_goal(person)))
+    ---------------^
+91|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Mika actually felt that Hailey's movie deserved 4 out of 5 hearts.
+    var mika_hearts = mem(function(person) {
+        return categorical({ps: [0.1, 0.15, 0.2, 0.3, 0.25], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Prior over communicative goals: honest, nice, or mean
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+    }
+
+    // Mika's goal depends on the goal prior
+    var mika_goal = mem(function(person) {
+        return goalPrior()
+    })
+
+    // Given a true feeling (hearts) and a goal, compute probability distribution over utterances
+    var utteranceDistribution = function(hearts, goal) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var wordHearts = [1, 2, 3, 4, 5]
+
+        if (goal == 'honest') {
+            // Honest speaker uses literal_meaning to map true feeling to words
+            var probs = map(function(w) {
+                return Math.pow(literal_meaning({word: w, hearts: hearts}), 3) + 0.01
+            }, words)
+            var total = sum(probs)
+            return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+        } else if (goal == 'nice') {
+            // Nice speaker inflates the perceived rating by ~1.5 hearts
+            var inflated = Math.min(hearts + 1.5, 5)
+            var probs = map(function(w) {
+                return Math.pow(literal_meaning({word: w, hearts: inflated}), 3) + 0.01
+            }, words)
+            var total = sum(probs)
+            return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+        } else {
+            // Mean speaker deflates the perceived rating by ~2 hearts
+            var deflated = Math.max(hearts - 2, 1)
+            var probs = map(function(w) {
+                return Math.pow(literal_meaning({word: w, hearts: deflated}), 3) + 0.01
+            }, words)
+            var total = sum(probs)
+            return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+        }
+    }
+
+    // Mika's utterance depends on their true feeling and goal
+    var mika_said = mem(function(person) {
+        return sample(utteranceDistribution(mika_hearts(person), mika_goal(person)))
+    })
+
+    // Compute the probability of each goal given the observed evidence
+    var probability_goal = function({person, goal}) {
+        var dist = Infer({method: 'enumerate', model: function() {
+            var g = mika_goal(person)
+            factor(g === goal ? 1 : 0)
+            observe(mika_said(person), 'terrible')
+            condition(mika_hearts(person) == 4)
+            return g
+        }})
+        return dist
+    }
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's movie deserved 4 out of 5 hearts.
+    condition(mika_hearts('mika') == 4)
+
+    // "Your movie was terrible," Mika said to Hailey.
+    observe(mika_said('mika'), 'terrible')
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: expectation(probability_goal({person: 'mika', goal: 'honest'}), function(x) { return x }),
+        query2: expectation(probability_goal({person: 'mika', goal: 'nice'}), function(x) { return x }),
+        query3: expectation(probability_goal({person: 'mika', goal: 'mean'}), function(x) { return x })
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

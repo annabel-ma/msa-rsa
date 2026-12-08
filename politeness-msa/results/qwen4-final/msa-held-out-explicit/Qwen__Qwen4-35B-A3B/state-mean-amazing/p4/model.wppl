@@ -1,0 +1,100 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Colin's actual feeling about the app on a scale from 1 heart (worst) to 5 hearts (best).
+  // We use a prior that most people have mildly positive or neutral reactions.
+  var colin_hearts = mem(function(person) {
+    return categorical({
+      ps: [0.1, 0.15, 0.3, 0.25, 0.2],
+      vs: [1, 2, 3, 4, 5]
+    })
+  })
+
+  // Goal weights for honesty, niceness, and meanness. These vary per person and situation.
+  // Each weight is drawn independently from a distribution reflecting typical variability.
+  // Using gamma with shape=2, scale=0.5 gives mean~1, moderate variability.
+  var goal_weights = mem(function(person) {
+    var honesty_weight = gamma({shape: 2, scale: 0.5})   // mean ~1, moderate variability
+    var niceness_weight = gamma({shape: 2, scale: 0.5})  // mean ~1, moderate variability
+    var meanness_weight = gamma({shape: 2, scale: 0.5})  // mean ~1, moderate variability
+    return {
+      honesty: honesty_weight,
+      niceness: niceness_weight,
+      meanness: meanness_weight
+    }
+  })
+
+  // Whether a person wanted to be mean: defined as their meanness weight being high
+  // relative to their other goals. We operationalize this as the meanness weight
+  // being above a threshold (e.g., in the top portion of its distribution).
+  var wanted_to_be_mean = function(person) {
+    var weights = goal_weights(person)
+    return weights.meanness > 2.0
+  }
+
+  // The five possible utterances and their associated positivity levels (1-5).
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utterance_positivity = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // Utility of saying a given utterance, given the speaker's true feeling and goal weights.
+  // Three components:
+  //   - Honesty: how literally accurate the utterance is (literal_meaning)
+  //   - Niceness: how positive the utterance makes the listener feel (higher positivity = better)
+  //   - Meanness: how negative the utterance makes the listener feel (lower positivity = better)
+  var utterance_utility = function({person, utterance}) {
+    var hearts = colin_hearts(person)
+    var weights = goal_weights(person)
+    var pos = utterance_positivity[utterance]
+
+    // Honesty component: how well the word matches the true feeling
+    var honesty_score = literal_meaning({word: utterance, hearts: hearts})
+
+    // Niceness component: making the person feel good (higher positivity is nicer)
+    // Normalized so that saying "amazing" gives max niceness, "terrible" gives min
+    var niceness_score = (pos - 1) / 4  // ranges from 0 to 1
+
+    // Meanness component: making the person feel bad (lower positivity is meaner)
+    // Normalized so that saying "terrible" gives max meanness, "amazing" gives min
+    var meanness_score = (5 - pos) / 4  // ranges from 0 to 1
+
+    // Weighted sum of goals
+    return weights.honesty * honesty_score +
+           weights.niceness * niceness_score +
+           weights.meanness * meanness_score
+  }
+
+  // Speaker model: chooses an utterance proportional to exp(alpha * utility).
+  // Higher utility utterances are more likely to be chosen.
+  // Returns a distribution (via Infer) so that observe() can call .score() on it.
+  var speaker_said = function({person, hearts}) {
+    return Infer({method: 'enumerate', model: function() {
+      condition(colin_hearts(person) == hearts)
+      var alphas = map(function(u) {
+        return Math.min(utterance_utility({person: person, utterance: u}), 20)
+      }, utterances)
+      return categorical({
+        ps: map(function(a) { return Math.exp(a) }, alphas),
+        vs: utterances
+      })
+    }})
+  }
+
+  // CONDITIONS
+  // Colin wanted to be mean.
+  condition(wanted_to_be_mean('colin'))
+  // "Your app was amazing," Colin said to Greg.
+  observe(speaker_said({person: 'colin', hearts: colin_hearts('colin')}), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Colin actually felt about Greg's app?
+  return {
+    query1: colin_hearts('colin')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

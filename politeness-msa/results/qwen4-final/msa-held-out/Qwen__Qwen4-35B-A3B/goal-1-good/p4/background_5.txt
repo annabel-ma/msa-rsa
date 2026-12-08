@@ -1,0 +1,230 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, Kelly wrote a review and asked Justine for feedback. Justine has a true feeling about the review (1-5 hearts scale), and must choose what to say. The key tension is between honesty and niceness: Justine genuinely felt the review was terrible (1 heart) but said it was "good."
+
+**Causal structure:**
+
+1. **True feeling (hearts):** How Justine actually feels about the review, on a 1-5 heart scale. This is conditioned to be 1 heart in this scenario.
+
+2. **Goal selection:** Before speaking, Justine selects a communicative goal — one of "honest," "nice," or "mean." Each goal has a prior probability. An honest goal means Justine wants to convey her true opinion accurately. A nice goal means she wants to protect Kelly's feelings by saying something positive. A mean goal means she wants to hurt Kelly's feelings by saying something negative.
+
+3. **Utterance generation:** Given the true hearts level and the chosen goal, Justine produces an utterance from the set {terrible, bad, okay, good, amazing}. The mapping from hearts + goal to utterance depends on the goal:
+   - If the goal is "honest," Justine uses `literal_meaning` to pick the word that best matches her true feeling. With 1 heart, the literal meaning would map to "terrible" or "bad."
+   - If the goal is "nice," Justine deliberately overstates positivity — she picks a word much more positive than her true feeling warrants. With 1 heart, she might say "good" or "amazing."
+   - If the goal is "mean," Justine deliberately understates positivity — she picks a word much more negative than warranted. With 1 heart, she'd likely still say "terrible" since she already feels it's terrible.
+
+4. **The observe call:** We condition on Justine having 1 heart and observe that she said "good." The listener (us) reasons backward: given that someone with 1 heart said "good," what goal is most likely?
+
+**Key reasoning:** Saying "good" when you feel 1 heart strongly suggests a "nice" goal (protecting feelings). It's inconsistent with "honest" (which would produce "terrible" or "bad") and inconsistent with "mean" (which would amplify negativity). However, we shouldn't rule out goals entirely — there may be some noise in how each goal maps to utterances.
+
+**Concepts and dependencies:**
+
+- `hearts`: Justine's true feeling (1-5), conditioned to 1.
+- `goalPrior`: Prior distribution over goals {honest, nice, mean}.
+- `utteranceFromGoal`: Given hearts and goal, returns a distribution over possible utterances. For "honest," weights words by `literal_meaning`. For "nice," shifts toward positive words. For "mean," shifts toward negative words.
+- `speaker_utterance`: Combines goal selection and utterance generation into a single distribution over utterances given hearts.
+- `goal`: The goal Justine chose (inferred jointly with the utterance).
+
+<START_CONCEPT_TRACE>
+- hearts
+- goalPrior
+- utteranceFromGoal
+  - depends on: hearts, goalPrior, literal_meaning
+- speaker_utterance
+  - depends on: utteranceFromGoal
+- goal
+  - depends on: goalPrior, utteranceFromGoal
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: get the prior over goals
+var goalPrior = function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+};
+
+// Given hearts (1-5) and a goal, return a distribution over utterances
+var utteranceFromGoal = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  if (goal === 'honest') {
+    // Use literal_meaning to weight each word
+    var probs = map(function(w) {
+      return literal_meaning({word: w, hearts: hearts});
+    }, words);
+    // Normalize
+    var total = sum(probs);
+    var normed = map(function(p) { return p / total; }, probs);
+    return categorical(normed, words);
+  } else if (goal === 'nice') {
+    // Shift toward positive words: boost good/amazing, suppress terrible/bad
+    var raw = [0.02, 0.08, 0.2, 0.4, 0.3];
+    return categorical(raw, words);
+  } else {
+    // mean: shift toward negative words
+    var raw = [0.4, 0.3, 0.2, 0.08, 0.02];
+    return categorical(raw, words);
+  }
+};
+
+// Speaker model: marginalize over goals
+var speaker_utterance = function(hearts) {
+  var goals = ['honest', 'nice', 'mean'];
+  var goal_probs = [0.6, 0.3, 0.1];
+  return Infer({method: 'enumerate', model: function() {
+    var g = categorical(goal_probs, goals);
+    return sample(utteranceFromGoal(hearts, g));
+  }});
+};
+
+var model = function() {
+  // CONDITIONS
+  // Justine actually felt that Kelly's review deserved 1 out of 5 hearts.
+  var justine_hearts = mem(function() { return 1; });
+  condition(justine_hearts() == 1);
+
+  // "Your review was good," Justine said to Kelly.
+  observe(speaker_utterance(justine_hearts()), 'good');
+
+  // QUERIES
+  // We need to infer the goal. Run a nested inference over goals.
+  var goal_dist = Infer({method: 'enumerate', model: function() {
+    var g = mem(function() { return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']); });
+    var g_val = g();
+    factor(score(observe(speaker_utterance(justine_hearts()), 'good'), g_val));
+    // Actually, let's restructure this properly
+    return g_val;
+  }});
+
+  // Better approach: joint model
+  var joint = Infer({method: 'enumerate', model: function() {
+    var g = categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+    var utterance = sample(utteranceFromGoal(justine_hearts(), g));
+    condition(utterance === 'good');
+    return {goal: g};
+  }});
+
+  return {
+    goal_honest: expectation(joint, function(r) { return r.goal === 'honest' ? 1 : 0; }),
+    goal_nice: expectation(joint, function(r) { return r.goal === 'nice' ? 1 : 0; }),
+    goal_mean: expectation(joint, function(r) { return r.goal === 'mean' ? 1 : 0; })
+  };
+};
+
+Infer({method: 'enumerate', model: model})
+```
+
+Wait, I need to reconsider the structure. Let me look at the language-to-code mapping more carefully. The `speaker_utterance` function takes `{speaker: 'justine', hearts: 1}` as arguments, and `goal` is a variable in the model. Let me restructure to match the expected interface.
+
+Also, I realize the `utteranceFromGoal` for "nice" should depend on the actual hearts value — a nice speaker with 5 hearts wouldn't sound the same as one with 1 heart. But the key insight is that saying "good" with 1 heart is most consistent with being nice. Let me refine:
+
+```webppl
+var goalPrior = function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+};
+
+var utteranceFromGoal = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  if (goal === 'honest') {
+    var probs = map(function(w) {
+      return Math.pow(literal_meaning({word: w, hearts: hearts}), 2);
+    }, words);
+    var total = sum(probs);
+    var normed = map(function(p) { return p / total; }, probs);
+    return categorical(normed, words);
+  } else if (goal === 'nice') {
+    // Nice speakers say things more positive than they truly feel
+    // The lower the hearts, the bigger the gap
+    var rawProbs = mapIndexed(function(i, w) {
+      var targetHearts = Math.min(hearts + 3, 5); // shift up by 3
+      return Math.pow(literal_meaning({word: w, hearts: targetHearts}), 2);
+    }, words);
+    var total = sum(rawProbs);
+    var normed = map(function(p) { return p / total; }, rawProbs);
+    return categorical(normed, words);
+  } else {
+    // Mean speakers say things more negative than they truly feel
+    var targetHearts = Math.max(hearts - 2, 1); // shift down by 2
+    var rawProbs = map(function(w) {
+      return Math.pow(literal_meaning({word: w, hearts: targetHearts}), 2);
+    }, words);
+    var total = sum(rawProbs);
+    var normed = map(function(p) { return p / total; }, rawProbs);
+    return categorical(normed, words);
+  }
+};
+
+var speaker_utterance = function(args) {
+  var hearts = args.hearts;
+  var dist = Infer({method: 'enumerate', model: function() {
+    var g = sample(goalPrior());
+    return sample(utteranceFromGoal(hearts, g));
+  }});
+  return dist;
+};
+
+var model = function() {
+  // CONDITIONS
+  // Justine actually felt that Kelly's review deserved 1 out of 5 hearts.
+  var justine_hearts = mem(function() { return 1; });
+  condition(justine_hearts() == 1);
+
+  // "Your review was good," Justine said to Kelly.
+  observe(speaker_utterance({speaker: 'justine', hearts: justine_hearts()}), 'good');
+
+  // Joint inference over goal
+  var joint = Infer({method: 'enumerate', model: function() {
+    var g = categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+    var utterance = sample(utteranceFromGoal(justine_hearts(), g));
+    condition(utterance === 'good');
+    return {goal: g};
+  }});
+
+  return {
+    goal_honest: expectation(joint, function(r) { return r.goal === 'honest' ? 1 : 0; }),
+    goal_nice: expectation(joint, function(r) { return r.goal === 'nice' ? 1 : 0; }),
+    goal_mean: expectation(joint, function(r) { return r.goal === 'mean' ? 1 : 0; })
+  };
+};
+
+Infer({method: 'enumerate', model: model})
+```
+
+Hmm, but I'm double-inferring here. The outer `model` already does inference via `observe`, and then inside I do another `Infer`. Let me think about this differently.
+
+The proper structure is: the model samples everything (hearts, goal, utterance), conditions on evidence, and returns query variables. The `observe` in the model handles the utterance evidence. The goal should be sampled in the main model so the outer inference can reason about it.
+
+Let me rewrite cleanly:
+
+```webppl
+var goalPrior = function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+};
+
+var utteranceFromGoal = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  if (goal === 'honest') {
+    var probs = map(function(w) {
+      return Math.pow(literal_meaning({word: w, hearts: hearts}), 2);
+    }, words);
+    var total = sum(probs);
+    var normed = map(function(p) { return p / total; }, probs);
+    return categorical(normed, words);
+  } else if (goal === 'nice') {
+    var targetHearts = Math.min(hearts + 3, 5);
+    var rawProbs = map(function(w) {
+      return Math.pow(literal_meaning({word: w, hearts: targetHearts}), 2);
+    }, words);
+    var total = sum(rawProbs);
+    var normed = map(function(p) { return p / total; }, rawProbs);
+    return categorical(normed, words);
+  } else {
+    var targetHearts = Math.max(hearts - 2, 1);
+    var rawProbs = map(function(w) {
+      return Math.pow(literal_meaning({word: w, hearts: targetHearts}), 2);
+    }, words);
+    var total = sum(rawProbs);
+    var normed = map(function(p) { return p / total; }, rawProbs);
+    return categorical(normed, words);
+  }
+<END_SCRATCHPAD>

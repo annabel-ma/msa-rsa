@@ -1,0 +1,85 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpu3l8jr0l.wppl:96
+
+95|   // "Your solo was okay," Chris said to Sean.
+96|   observe(chris_said_to_sean({person: 'chris', soloist: 'sean'}), "okay")
+    --^
+97|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map a heart level (1-5) to a verbal label distribution using literal_meaning
+var hearts_to_words = function(hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var probs = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words)
+  var total = sum(probs)
+  var normalized = map(function(p) { return p / total }, probs)
+  return categorical({vs: words, ps: normalized})
+}
+
+// Helper: pick a word that is strictly worse than what honesty would produce
+var mean_word = function(hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Only consider words whose typical heart rating is lower than the true feeling
+  var mean_candidates = filter(function(w) {
+    return _.indexOf(words, w) < hearts - 1
+  }, words)
+  if (mean_candidates.length === 0) {
+    // Already at the bottom; no more negative words available
+    return categorical({vs: ['terrible'], ps: [1]})
+  }
+  var candidate_probs = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts})
+  }, mean_candidates)
+  var total = sum(candidate_probs)
+  var normalized = map(function(p) { return p / total }, candidate_probs)
+  return categorical({vs: mean_candidates, ps: normalized})
+}
+
+var model = function() {
+  // Chris's genuine feeling about the solo, on a scale of 1 heart (worst) to 5 hearts (best).
+  // Most performances are decent but not extraordinary, so middle values are more common.
+  var chris_felt_about_solo = mem(function({person, soloist}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Chris wants to be mean -- a dispositional factor independent of performance quality.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.3)
+  })
+
+  // What Chris says to Sean depends on their true feeling and whether they want to be mean.
+  // If not mean: report honestly via literal_meaning mapping.
+  // If mean: strategically choose a word corresponding to a lower heart level.
+  var chris_said_to_sean = function({person, soloist}) {
+    var hearts = chris_felt_about_solo({person: person, soloist: soloist})
+    var is_mean = wanted_to_be_mean(person)
+    return is_mean ? mean_word(hearts) : hearts_to_words(hearts)
+  }
+
+  // CONDITIONS
+  // Chris wanted to be mean.
+  condition(wanted_to_be_mean('chris'))
+  // "Your solo was okay," Chris said to Sean.
+  observe(chris_said_to_sean({person: 'chris', soloist: 'sean'}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's solo?
+  return {
+    query1: chris_felt_about_solo({person: 'chris', soloist: 'sean'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

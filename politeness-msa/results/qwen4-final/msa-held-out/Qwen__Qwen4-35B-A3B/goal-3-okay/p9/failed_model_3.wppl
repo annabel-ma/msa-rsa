@@ -1,0 +1,86 @@
+/* ERROR:
+Error: sample() expected a distribution but received ""okay"".
+    at original-msa-replication/node_modules/webppl/src/header.js:87
+
+86|     if (!dists.isDist(dist)) {
+87|       throw new Error('sample() expected a distribution but received \"' + JSON.stringify(dist) + '\".');
+    ------------^
+88|     }
+
+    at /tmp/tmpm9ivoyxm.wppl:86
+
+85|     var hailey_said = mem(function() {
+86|         return sample(utterance_distribution(hailey_goal(), hailey_hearts()));
+    ---------------^
+87|     });
+*/
+<START_WEBPPL_MODEL>
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartLevels = [1, 2, 3, 4, 5];
+
+// Prior over goals: most people aim to be honest by default
+var hailey_goal_prior = function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+};
+
+// Distribution over what Hailey would say given her goal and true hearts rating
+var utterance_distribution = function(goal, hearts) {
+    var probs = mapIndexed(function(i, word) {
+        // literal_meaning returns how well the word describes a feeling of the given hearts level (0-1)
+        var lm = literal_meaning({word: word, hearts: hearts});
+        if (goal === 'honest') {
+            // Honest speaker uses the word that best matches their true feeling; sharpen the mapping
+            return Math.pow(lm, 3);
+        } else if (goal === 'nice') {
+            // Nice speaker biases toward positive words regardless of true feeling
+            var positivity = i / 4; // 0 for terrible, 1 for amazing
+            return lm * (0.3 + 0.7 * positivity);
+        } else {
+            // Mean speaker biases toward negative words regardless of true feeling
+            var negativity = 1 - i / 4; // 1 for terrible, 0 for amazing
+            return lm * (0.3 + 0.7 * negativity);
+        }
+    }, utterances);
+
+    var total = sum(probs);
+    var normalizedProbs = map(function(p) { return p / total; }, probs);
+    return categorical(normalizedProbs, utterances);
+};
+
+var model = function() {
+    // Hailey's true feeling about the presentation (1-5 hearts scale)
+    var hailey_hearts = mem(function() {
+        return categorical([0.1, 0.2, 0.3, 0.25, 0.15], heartLevels);
+    });
+
+    // Hailey's communicative goal
+    var hailey_goal = mem(function() {
+        return hailey_goal_prior();
+    });
+
+    // What Hailey actually said to Mika (sampled as a concrete utterance string)
+    var hailey_said = mem(function() {
+        return sample(utterance_distribution(hailey_goal(), hailey_hearts()));
+    });
+
+    // CONDITIONS
+    // Hailey actually felt that Mika's presentation deserved 3 out of 5 hearts.
+    condition(hailey_hearts() == 3);
+    // "Your presentation was okay," Hailey said to Mika.
+    observe(hailey_said(), "okay");
+
+    // QUERIES
+    // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: hailey_goal() == "honest",
+        query2: hailey_goal() == "nice",
+        query3: hailey_goal() == "mean"
+    };
+};
+
+var posterior = Infer({model: model, method: "rejection", samples: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

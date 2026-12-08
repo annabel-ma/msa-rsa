@@ -1,0 +1,80 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp4vn0_31o.wppl:91
+
+90|   // "Your presentation was amazing," Fiona said to Yvonne.
+91|   observe(speaker_utterance({speaker: 'fiona', hearts: mem(function() { return uniformDraw([1,2,3,4,5]) })}), "amazing")
+    --^
+92|
+*/
+<START_WEBPPL_MODEL>
+// Fiona's true feeling about the presentation, and her utterance to Yvonne.
+
+// The set of possible utterances Fiona could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Fiona's honesty level: a continuous value from 0 to 1.
+// Higher means she reports her true feeling more accurately.
+var honesty_level = cache(function(speaker) {
+  return uniform(0, 1)
+})
+
+// Given Fiona's true hearts and her honesty level, compute the probability
+// distribution over which word she would say.
+// With high honesty, she picks the word that best matches her true feeling.
+// With low honesty, her choice is noisier (more spread out).
+var speaker_utterance = function({speaker, hearts}) {
+  var h = hearts()
+  var honesty = honesty_level(speaker)
+
+  // For each candidate utterance, compute how well it matches the true feeling.
+  var match_probs = map(function(utt) {
+    return literal_meaning({word: utt, hearts: h})
+  }, utterances)
+
+  // Blend between the honest mapping and a uniform distribution based on dishonesty.
+  // honesty=1 -> pure literal meaning; honesty=0 -> uniform across all words.
+  var noise = 1 - honesty
+  var uniform_prob = 1 / utterances.length
+  var blended = map(function(p) {
+    return honesty * p + noise * uniform_prob
+  }, match_probs)
+
+  // Normalize so they sum to 1, with a small floor to avoid zeros.
+  var total = sum(blended)
+  var epsilon = 0.001
+  var floored = map(function(p) { return Math.max(p, epsilon) }, blended)
+  var total_floored = sum(floored)
+  var normalized = map(function(p) { return p / total_floored }, floored)
+
+  return categorical({vs: utterances, ps: normalized})
+}
+
+var model = function() {
+  // Fiona's true feeling about the presentation (1-5 hearts).
+  var fiona_hearts = mem(function() { return uniformDraw([1,2,3,4,5]) })
+
+  // CONDITIONS
+  // Fiona wanted to be honest.
+  condition(honesty_level('fiona') >= 0.8)
+  // "Your presentation was amazing," Fiona said to Yvonne.
+  observe(speaker_utterance({speaker: 'fiona', hearts: mem(function() { return uniformDraw([1,2,3,4,5]) })}), "amazing")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Fiona actually felt about Yvonne's presentation?
+  return {
+    query1: fiona_hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

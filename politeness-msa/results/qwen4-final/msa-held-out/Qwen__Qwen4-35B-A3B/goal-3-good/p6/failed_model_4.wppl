@@ -1,0 +1,98 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmp2j1i2urx.wppl:102
+
+101|     // Ed actually felt that Peter's monologue deserved 3 out of 5 hearts.
+102|     condition(hearts == 3)
+     ----^
+103|     // "Your monologue was good," Ed said to Peter.
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+    // BACKGROUND KNOWLEDGE
+
+    // Ed's true feeling about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: roughly uniform over the five levels.
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Ed's communicative goal prior before considering the situation.
+    // Each of the three goals is equally likely a priori.
+    var goalPrior = function() {
+        return categorical({vs: ["honest", "nice", "mean"], ps: [1/3, 1/3, 1/3]})
+    }
+
+    // The set of words Ed could use.
+    var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Given Ed's true hearts and his goal, compute the "effective hearts" he wants to convey.
+    // If honest, he conveys his true rating.
+    // If nice, he inflates by +1 heart (capped at 5).
+    // If mean, he deflates by -1 heart (floored at 1).
+    var effective_hearts = function(hearts, ed_goal) {
+        if (ed_goal == "honest") {
+            return hearts
+        } else if (ed_goal == "nice") {
+            return Math.min(hearts + 1, 5)
+        } else {
+            // mean
+            return Math.max(hearts - 1, 1)
+        }
+    }
+
+    // Given the effective hearts Ed wants to convey, compute a distribution over words.
+    // Uses literal_meaning to determine how well each word matches the effective rating,
+    // then normalizes into a probability distribution with a floor so no word has zero probability.
+    var wordDistribution = function(eff_hearts) {
+        var rawScores = map(function(w) {
+            return literal_meaning({word: w, hearts: eff_hearts})
+        }, words)
+        // Add a meaningful floor so no word has near-zero probability (Ed might misspeak or be imprecise).
+        var floored = map(function(s) { return s * 0.7 + 0.3 / 5 }, rawScores)
+        // Normalize to probabilities.
+        var total = sum(floored)
+        var probs = map(function(s) { return s / total }, floored)
+        return categorical({vs: words, ps: probs})
+    }
+
+    // Ed says a word drawn from the word distribution determined by his effective hearts.
+    var ed_said = function(hearts, ed_goal) {
+        var eff = effective_hearts(hearts, ed_goal)
+        return wordDistribution(eff)
+    }
+
+    // Draw random variables inside the model using mem()
+    var hearts = mem(heartsPrior)
+    var ed_goal = mem(goalPrior)
+
+    // CONDITIONS
+    // Ed actually felt that Peter's monologue deserved 3 out of 5 hearts.
+    condition(hearts == 3)
+    // "Your monologue was good," Ed said to Peter.
+    observe(ed_said(hearts, ed_goal), "good")
+
+    // QUERIES
+    // Query 1: Based on what Ed said, how likely do you think it is that Ed's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ed said, how likely do you think it is that Ed's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ed said, how likely do you think it is that Ed's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: ed_goal == "honest",
+        query2: ed_goal == "nice",
+        query3: ed_goal == "mean"
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

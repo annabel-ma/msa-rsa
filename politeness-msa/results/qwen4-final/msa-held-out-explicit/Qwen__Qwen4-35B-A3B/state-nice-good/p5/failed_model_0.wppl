@@ -1,0 +1,89 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpty5napm1.wppl:51
+
+50|     var goal_weights = mem(function({person}) {
+51|       var honesty_weight = gamma({a: 2, b: 2})
+    ---------------------------^
+52|       var niceness_weight = gamma({a: 2, b: 2})
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The actual quality of Barbara's cello solo, on a 0-100 scale centered around moderate quality.
+    var solo_quality = mem(function({topic}) {
+      return Math.max(0, Math.min(100, gaussian(50, 20)))
+    })
+
+    // Goal weights for each person: honesty (report true feeling), niceness (make listener feel good), meanness (make listener feel bad).
+    // These vary from person to person and situation to situation.
+    var goal_weights = mem(function({person}) {
+      var honesty_weight = gamma({a: 2, b: 2})
+      var niceness_weight = gamma({a: 2, b: 2})
+      var meanness_weight = gamma({a: 1, b: 3})
+      return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+    })
+
+    // Whether a person prioritizes being nice (niceness weight exceeds both other goals).
+    var wanted_to_be_nice = function({person}) {
+      var weights = goal_weights({person: person})
+      return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+    }
+
+    // Stephanie's subjective feeling about the solo, on a scale from 1 heart (terrible) to 5 hearts (amazing).
+    // Depends on the actual quality of the solo, with some perceptual noise.
+    var felt_hearts = mem(function({person, topic}) {
+      var quality = solo_quality({topic: topic})
+      var hearts_priors = map(function(heart_level) {
+        return literal_meaning({word: 'okay', hearts: heart_level}) *
+               Math.exp(-Math.pow(quality - heart_level * 20, 2) / 400) + 0.01
+      }, [1, 2, 3, 4, 5])
+      return categorical({vs: [1, 2, 3, 4, 5], ps: hearts_priors})
+    })
+
+    // What word the speaker says to the listener about the topic.
+    // Balances honesty (match true feeling), niceness (inflate rating), and meanness (deflate rating).
+    var said = function({speaker, listener, topic}) {
+      var weights = goal_weights({person: speaker})
+      var total_weight = weights.honesty + weights.niceness + weights.meanness
+      var honest_frac = weights.honesty / total_weight
+      var nice_frac = weights.niceness / total_weight
+      var mean_frac = weights.meanness / total_weight
+      var true_hearts = felt_hearts({person: speaker, topic: topic})
+      var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var utterance_heart_levels = [1, 2, 3, 4, 5]
+      var utterance_probs = mapIndexed(function(i, utterance) {
+        var said_hearts = utterance_heart_levels[i]
+        var deviation = said_hearts - true_hearts
+        var log_prob = honest_frac * (-Math.abs(deviation)) +
+                       nice_frac * deviation * 0.5 +
+                       mean_frac * (-deviation) * 0.5
+        return Math.exp(log_prob) + 0.01
+      }, utterance_options)
+      return categorical({vs: utterance_options, ps: utterance_probs})
+    }
+
+    // CONDITIONS
+    // Stephanie wanted to be nice.
+    condition(wanted_to_be_nice({person: 'stephanie'}))
+    // "Your solo was good," Stephanie said to Barbara.
+    observe(said({speaker: 'stephanie', listener: 'barbara', topic: 'solo'}), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt about Barbara's solo?
+    return {
+        query1: felt_hearts({person: 'stephanie', topic: 'solo'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

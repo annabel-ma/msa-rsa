@@ -1,0 +1,106 @@
+<START_SCRATCHPAD>
+Henry baked cookies and wants to know how they taste. George has tasted a cookie and forms a genuine feeling about it, represented as a number of hearts from 1 (worst) to 5 (best). This true feeling is drawn from some prior distribution over the five heart levels.
+
+George has a dispositional tendency toward honesty. We condition on George wanting to be honest, which means George's utterance closely tracks his true feeling rather than being strategically inflated or deflated.
+
+When George speaks, he chooses a word — terrible, bad, okay, good, or amazing — to describe his feeling. The probability of each word is determined by how well that word maps onto the felt heart level, using a literal meaning function that gives the probability of each label for a given heart value. Because George wants to be honest, he selects the word with high probability in proportion to its literal fit, with a small uniform noise component so that even honest speakers may occasionally pick a slightly off word.
+
+A listener hearing "amazing" reasons backward: they infer George's true hearts by considering which heart levels would have made an honest speaker likely to say "amazing." Since George is honest, the inference is relatively straightforward — "amazing" most strongly suggests 4 or 5 hearts, but lower values are not impossible due to the noise in word selection.
+
+The key query is George's actual felt hearts, which is inferred through pragmatic reasoning about what an honest speaker would say given each possible heart level.
+
+- heartsPrior
+  - A uniform or near-uniform prior over heart values 1–5 representing George's initial uncertainty about how George truly felt.
+
+- wantedToBeHonest
+  - Whether the speaker intends to be truthful. Conditioned on being true for George.
+
+- literalMeanings
+  - For each heart value, the distribution over words {terrible, bad, okay, good, amazing} given by the literal_meaning function. Depends on: heartsPrior.
+
+- speaker
+  - Given hearts and whether the speaker is honest, produces a distribution over utterances. An honest speaker samples from the literal meaning distribution with added uniform noise; a dishonest speaker might invert or randomize. Depends on: hearts, wantedToBeHonest, literalMeanings.
+
+- hearts
+  - George's true feeling about the cookie, drawn from heartsPrior. Depends on: heartsPrior.
+
+- utterance
+  - The word George says, drawn from speaker(hearts, wanted_to_be_honest). Observed as 'amazing'. Depends on: speaker, hearts.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+
+- wantedToBeHonest
+
+- literalMeanings
+  - depends on: heartsPrior
+
+- hearts
+  - depends on: heartsPrior
+
+- speaker
+  - depends on: hearts, wantedToBeHonest, literalMeanings
+
+- utterance
+  - depends on: speaker, hearts
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: prior over hearts (uniform over 1-5)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Literal meanings: for a given heart value, returns distribution over words
+var literalMeanings = function(h) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: h});
+  }, words);
+  // Normalize to ensure valid distribution
+  var total = sum(probs);
+  var normalizedProbs = map(function(p) { return p / total; }, probs);
+  return categorical(normalizedProbs, words);
+};
+
+// Speaker model: given hearts and honesty, produce distribution over utterances
+var speaker = function(h, honest) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  if (honest) {
+    // Honest speaker: sample from literal meanings with some uniform noise
+    var lm = literalMeanings(h);
+    var probs = map(function(w) {
+      return 0.8 * lm.score(w) + 0.2 * 0.2; // 80% literal, 20% uniform noise
+    }, words);
+    var total = sum(probs);
+    var normalizedProbs = map(function(p) { return p / total; }, probs);
+    return categorical(normalizedProbs, words);
+  } else {
+    // Dishonest speaker: more random
+    return categorical([0.2, 0.2, 0.2, 0.2, 0.2], words);
+  }
+};
+
+var model = function() {
+  // George wanted to be honest
+  var george_honest = mem(function() {
+    return wantedToBeHonest('george');
+  });
+  condition(george_honest() == true);
+
+  // George's true feeling about the cookie
+  var george_hearts = mem(heartsPrior);
+
+  // George says something
+  var utterance_dist = speaker(george_hearts, george_honest());
+  observe(utterance_dist, 'amazing');
+
+  return {
+    hearts: george_hearts
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,97 @@
+/* ERROR:
+dist { params: { a: 2, b: 2 } }
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: maps an utterance word to its sentiment level in hearts (1=worst to 5=best)
+var utterance_to_hearts = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var levels = [1, 2, 3, 4, 5]
+  return words.indexOf(word) + 1
+}
+
+// Utility for the honesty goal: how well the utterance's implied sentiment matches the true feeling
+var honest_utility = function(hearts, word) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Utility for the niceness goal: higher when the utterance is more positive than the truth
+var nice_utility = function(hearts, word) {
+  var diff = utterance_to_hearts(word) - hearts
+  return Math.max(0, Math.min(1, (diff + 2) / 4))
+}
+
+// Utility for the meanness goal: higher when the utterance is more negative than the truth
+var mean_utility = function(hearts, word) {
+  var diff = hearts - utterance_to_hearts(word)
+  return Math.max(0, Math.min(1, (diff + 2) / 4))
+}
+
+// Pragmatic speaker model: given true feeling (hearts), chooses an utterance
+// based on goal weights drawn from priors
+var speaker_said = function({speaker, hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    // Draw goal weights independently from Beta priors centered around moderate importance
+    var honest_weight = beta(2, 2)
+    var nice_weight   = beta(2, 2)
+    var mean_weight   = beta(2, 2)
+
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute combined utility for each possible utterance
+    var utilities = map(function(word) {
+      return honest_weight * honest_utility(hearts, word)
+           + nice_weight   * nice_utility(hearts, word)
+           + mean_weight   * mean_utility(hearts, word)
+    }, words)
+
+    // Softmax choice over utterances (temperature controls randomness)
+    var temperature = 0.1
+    var max_u = max(function(w) { return w }, utilities)
+    var log_probs = map(function(u) { return (u - max_u) / temperature }, utilities)
+    var probs = normalize(function(w) { return w }, log_probs)
+
+    return categorical({vs: words, ps: probs})
+  }})
+}
+
+var model = function() {
+  // Hailey's actual feeling about the song (1-5 hearts scale)
+  var hearts = mem(function() { return uniformDraw([1, 2, 3, 4, 5]) })
+
+  // CONDITIONS
+  // Hailey actually felt that Mika's song deserved 2 out of 5 hearts.
+  condition(hearts('hailey') == 2)
+  // "Your song was okay," Hailey said to Mika.
+  observe(speaker_said({speaker: 'hailey', hearts: 2}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return Infer({method: 'enumerate', model: function() {
+    // Draw goal weights independently from Beta priors
+    var honest_weight = beta(2, 2)
+    var nice_weight   = beta(2, 2)
+    var mean_weight   = beta(2, 2)
+
+    // Determine which goal had the highest weight
+    var goal = argMax(function(g) {
+      return g === 'honest' ? honest_weight :
+             g === 'nice'   ? nice_weight   :
+                              mean_weight
+    }, ['honest', 'nice', 'mean'])
+
+    return {
+      query1: goal == "honest",
+      query2: goal == "nice",
+      query3: goal == "mean"
+    }
+  }})
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

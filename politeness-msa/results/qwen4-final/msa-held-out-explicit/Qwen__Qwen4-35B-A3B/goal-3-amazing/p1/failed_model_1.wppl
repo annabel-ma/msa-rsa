@@ -1,0 +1,83 @@
+/* ERROR:
+dist { params: { mu: 3, sigma: 0.8 } }
+*/
+<START_WEBPPL_MODEL>
+// Model of Henry's communicative choice about George's painting.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Henry's actual feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+    var henry_hearts = mem(function(who) {
+        return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Prior over which communicative goal dominates for this person in this situation.
+    var henry_goal_prior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    }
+
+    // The dominant goal guiding Henry's utterance.
+    var henry_goal = mem(function() {
+        return henry_goal_prior()
+    })
+
+    // The set of words Henry could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Distribution over what Henry could say, given his true feeling and his goal.
+    // Honest: pick the word that best matches his true feeling.
+    // Nice: shift toward more positive words than his feeling warrants.
+    // Mean: shift toward more negative words than his feeling warrants.
+    var utterance_distribution = function(hearts, goal) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(utterances)
+
+            // Shift applied to the effective hearts level used to evaluate word fit.
+            var shifted_hearts = goal == 'nice' ? Math.min(hearts + 2, 5) :
+                                 goal == 'mean' ? Math.max(hearts - 2, 1) :
+                                                  hearts
+
+            // For honest speakers, add noise so they don't always pick the single best word.
+            var noisy_hearts = goal == 'honest' ? gaussian(shifted_hearts, 0.8) : shifted_hearts
+            var clamped_hearts = Math.max(1, Math.min(5, noisy_hearts))
+
+            // How well the word describes the (possibly shifted) feeling.
+            var fit = literal_meaning({word: word, hearts: clamped_hearts})
+
+            // Use log of fit as factor; floor to avoid -Infinity.
+            factor(Math.log(Math.max(fit, 0.001)))
+
+            return word
+        }})
+    }
+
+    // What Henry actually said to George, drawn from the utterance distribution.
+    var henry_said_to_george = function() {
+        var hearts = henry_hearts('henry')
+        var goal = henry_goal()
+        return utterance_distribution(hearts, goal)
+    }
+
+    // CONDITIONS
+    // Henry actually felt that George's painting deserved 3 out of 5 hearts.
+    condition(henry_hearts('henry') == 3)
+    // "Your painting was amazing," Henry said to George.
+    observe(henry_said_to_george(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Henry said, how likely do you think it is that Henry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Henry said, how likely do you think it is that Henry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Henry said, how likely do you think it is that Henry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: henry_goal() == 'honest',
+        query2: henry_goal() == 'nice',
+        query3: henry_goal() == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,116 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Molly drew a painting, and Kara saw it. How Kara actually felt about the painting is captured by a continuous or discrete internal evaluation on a scale from 1 heart (worst) to 5 hearts (best). This feeling depends on how good the painting objectively was — its aesthetic quality — combined with some noise in individual perception. The painting's quality is unknown to us but can be modeled as drawn from some distribution.
+
+Kara then needs to communicate her assessment to Molly. She has several goals that influence her word choice: being honest (saying what she truly thinks), being nice (making Molly feel good), and potentially being mean (making Molly feel bad). Each person has different weights on these goals, varying by person and situation. In this case, we are told Kara wanted to be nice, meaning her niceness goal was high relative to honesty and meanness.
+
+The utterance options are five words corresponding to heart levels: "terrible" (1 heart), "bad" (2 hearts), "okay" (3 hearts), "good" (4 hearts), and "amazing" (5 hearts). A pragmatic speaker model determines which word Kara says by considering how well each word matches her true feeling (via literal_meaning) weighted against her communicative goals. If Kara wants to be nice, she will tend to choose words more positive than her true feeling warrants.
+
+A listener (or observer like us) hearing "amazing" must reason backwards: given that Kara wanted to be nice (high niceness weight), what true feeling would most likely lead her to say "amazing"? Since a nice speaker inflates positivity, saying "amazing" is consistent with a wide range of true feelings — even if Kara only thought it was "okay," she might say "amazing" to be kind. So the inference about her true feeling should be shifted downward from what the literal utterance suggests.
+
+Key causal chain: painting_quality → kara_felt_hearts → (combined with goals: honesty, niceness, meanness) → kara_utterance. We observe the utterance ("amazing") and condition on the niceness goal being high, then infer the felt hearts.
+
+- painting_quality
+  - depends on: nothing (base rate)
+
+- felt_hearts
+  - depends on: painting_quality
+
+- niceness_weight
+  - depends on: nothing (person/situation trait)
+
+- honesty_weight
+  - depends on: nothing (person/situation trait)
+
+- meanness_weight
+  - depends on: nothing (person/situation trait)
+
+- wanted_to_be_nice
+  - depends on: niceness_weight
+
+- said
+  - depends on: felt_hearts, niceness_weight, honesty_weight, meanness_weight
+
+- literal_meaning_usage
+  - uses built-in literal_meaning function mapping words to hearts
+
+- felt_hearts_query
+  - depends on: felt_hearts
+</START_SCRATCHPAD>
+
+```webppl
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var wordHearts = [1, 2, 3, 4, 5];
+
+// Painting quality: base rate, e.g., uniform over 1-5 hearts worth of quality
+var painting_quality = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// How Kara actually felt, based on painting quality with some noise
+var felt_hearts = function(quality) {
+  // Feeling is quality plus small noise, clamped to 1-5
+  var noise = uniformDraw([-1, 0, 0, 0, 1]);
+  var raw = quality + noise;
+  return Math.max(1, Math.min(5, raw));
+};
+
+// Goals: weights for honesty, niceness, meanness
+var honesty_weight = function() {
+  return Beta(3, 2); // generally moderate-high tendency toward honesty
+};
+
+var niceness_weight = function() {
+  return Beta(3, 2); // generally moderate-high tendency toward niceness
+};
+
+var meanness_weight = function() {
+  return Beta(1, 4); // generally low tendency toward meanness
+};
+
+// Condition: Kara wanted to be nice
+var wanted_to_be_nice = function(name) {
+  return niceness_weight() > 0.5;
+};
+
+// Pragmatic speaker model: chooses word based on feeling and goals
+var said = function(speaker_info) {
+  var quality = painting_quality();
+  var hearts = felt_hearts(quality);
+  var hw = honesty_weight();
+  var nw = niceness_weight();
+  var mw = meanness_weight();
+
+  return Infer({method: 'enumerate', model: function() {
+    return categorical(map(function(w) {
+      // How literally accurate is this word for the true feeling?
+      var lm = literal_meaning({word: w, hearts: hearts});
+      // What does this word make the listener feel?
+      var target_hearts = wordHearts[words.indexOf(w)];
+      var lm_target = literal_meaning({word: w, hearts: target_hearts});
+
+      // Utility: honesty (match truth), niceness (make them feel good), meanness (make them feel bad)
+      var utility = hw * lm + nw * lm_target + mw * (1 - lm_target);
+      return Math.exp(utility);
+    }, words));
+  }});
+};
+
+var model = function() {
+  var quality = mem(painting_quality());
+  var hearts = mem(felt_hearts(quality));
+  var hw = mem(honesty_weight());
+  var nw = mem(niceness_weight());
+  var mw = mem(meanness_weight());
+
+  condition(wanted_to_be_nice('kara'));
+
+  observe(said({speaker: 'kara', listener: 'molly'}), 'amazing');
+
+  return {felt_hearts: hearts};
+};
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt?
+Infer({method: 'rejection', model: model, trace: true});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,110 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 124: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseExpressionStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2080:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2495:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4541,
+  lineNumber: 124,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act framework for politeness/honesty in communication.
+
+// Helper: sample a point on the simplex via independent gamma draws
+var sampleDirichlet = function(concentrations) {
+    var gammas = map(function(c) { return Math.exp(gaussian(0, 1)) * c }, concentrations);
+    var total = sum(gammas);
+    return map(function(g) { return g / total }, gammas);
+};
+
+// felt_hearts: Bill's actual feeling about the dance, 1-5 hearts, uniform prior
+var felt_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+});
+
+// goal_weights: [honesty, niceness, meanness] drawn from a Dirichlet
+var goal_weights = mem(function() {
+    return sampleDirichlet([1, 1, 1]);
+});
+
+// wanted_to_be_nice: whether Bill's niceness weight is relatively high
+var wanted_to_be_nice = function(person) {
+    var w = goal_weights();
+    // Niceness is the second element; "wanted to be nice" means niceness weight > average of all three
+    var avg = mean(w);
+    return w[1] > avg;
+};
+
+// utterance_distribution: given felt hearts and goal weights, compute distribution over utterances
+// Uses factor-based approach inside Infer to build a proper distribution
+var utterance_distribution = function(felt_h, weights) {
+    return Infer({method: 'enumerate', model: function() {
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+        var utterance_hearts = [1, 2, 3, 4, 5];
+        var honesty_w = weights[0];
+        var niceness_w = weights[1];
+        var meanness_w = weights[2];
+        var temperature = 1.0;
+
+        var chosen_utterance = uniformDraw(utterances);
+        var u_hearts = utterance_hearts[_.indexOf(utterances, chosen_utterance)];
+
+        // Honesty: how well does this utterance match true feeling? (uses literal_meaning helper)
+        var honesty_score = literal_meaning({word: chosen_utterance, hearts: felt_h});
+        // Niceness: higher when utterance is more positive than true feeling (makes listener feel good)
+        var niceness_utility = Math.max(0, (u_hearts - felt_h) / 4.0);
+        // Meanness: higher when utterance is more negative than true feeling (makes listener feel bad)
+        var meanness_utility = Math.max(0, (felt_h - u_hearts) / 4.0);
+
+        var utility = honesty_w * honesty_score + niceness_w * niceness_utility + meanness_w * meanness_utility;
+        factor(utility / temperature);
+
+        return chosen_utterance;
+    }});
+};
+
+// said: the utterance Bill produces, given his feeling and goals
+var said = function(args) {
+    var fh = felt_hearts();
+    var gw = goal_weights();
+    return utterance_distribution(fh, gw);
+};
+
+var model = function() {
+    // Draw latent variables (cached within each world)
+    var fh = felt_hearts();
+    var gw = goal_weights();
+
+    // CONDITIONS
+    // Bill wanted to be nice.
+    condition(wanted_to_be_nice('bill'));
+    // "Your dance was good," Bill said to Tom.
+    observe(said({speaker: 'bill', listener: 'tom'}), "good");
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's dance?
+    return {
+        query1: felt_hearts()
+    };
+};
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fix:** Instead of manually computing softmax probabilities and passing them to `categorical()` (which could fail if probabilities contained NaN or didn't sum to exactly 1), I replaced it with an `Infer({method: 'enumerate'})` block that uses `factor()` to score each utterance option. This guarantees that `said()` returns a proper distribution object with a `.score()` method, which `observe()` requires.
+<END_WEBPPL_MODEL>

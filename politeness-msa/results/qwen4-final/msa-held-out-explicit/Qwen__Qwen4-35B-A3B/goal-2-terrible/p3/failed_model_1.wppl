@@ -1,0 +1,126 @@
+/* ERROR:
+ReferenceError: hearts is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmp1a_nhutg.wppl:113
+
+112|     var kelly_said = mem(function() {
+113|         return Infer({method: 'enumerate', model: function() {
+     ---------------^
+114|             var h = hearts()
+*/
+<START_WEBPPL_MODEL>
+// Model of Kelly's word choice given her feeling and communicative goals
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The five possible utterances Kelly could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Map each word to its implied hearts value (1-5 scale).
+    var wordHearts = {"terrible": 1, "bad": 2, "okay": 3, "good": 4, "amazing": 5}
+
+    // Kelly's actual feeling about the recital on a 1-5 hearts scale.
+    // Prior: uniform over possible heart ratings.
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Kelly's dominant communicative goal for this situation.
+    // Each goal is equally likely a priori.
+    var goalPrior = function() {
+        return uniformDraw(["honest", "nice", "mean"])
+    }
+
+    // How much each goal matters to Kelly in this situation (range [0, 1]).
+    // Drawn independently from Beta(2,2), centered around 0.5.
+    var honestyWeight = mem(function() {
+        return beta(2, 2)
+    })
+    var nicenessWeight = mem(function() {
+        return beta(2, 2)
+    })
+    var meannessWeight = mem(function() {
+        return beta(2, 2)
+    })
+
+    // Utility of saying a word for the honesty goal: how literally accurate it is.
+    var honestyUtility = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Utility for the niceness goal: how much the word inflates the rating above truth.
+    var nicenessUtility = function(word, hearts) {
+        var implied = wordHearts[word]
+        var difference = implied - hearts
+        return Math.max(0, difference) / 4
+    }
+
+    // Utility for the meanness goal: how much the word deflates the rating below truth.
+    var meannessUtility = function(word, hearts) {
+        var implied = wordHearts[word]
+        var difference = hearts - implied
+        return Math.max(0, difference) / 4
+    }
+
+    // Combined utility of saying a word given hearts, dominant goal, and goal weights.
+    // The dominant goal's utility is amplified by its weight; other goals contribute via their weights.
+    var wordUtility = function(word, hearts) {
+        var g = goal()
+        var hUtil = honestyUtility(word, hearts)
+        var nUtil = nicenessUtility(word, hearts)
+        var mUtil = meannessUtility(word, hearts)
+
+        var combinedUtility = g == "honest" ? honestyWeight() * hUtil + 0.1 * nUtil + 0.1 * mUtil :
+                              g == "nice"  ? 0.1 * hUtil + nicenessWeight() * nUtil + 0.1 * mUtil :
+                                             0.1 * hUtil + 0.1 * nUtil + meannessWeight() * mUtil
+
+        // Small base rate so no word has zero probability.
+        return combinedUtility + 0.01
+    }
+
+    // Kelly's utterance: returns a distribution over words given her true feeling and goals.
+    var kelly_said = mem(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var h = hearts()
+            var utilities = map(function(word) {
+                return wordUtility(word, h)
+            }, utterances)
+            return categorical({vs: utterances, ps: utilities})
+        }})
+    })
+
+    // Kelly's actual hearts (the feeling itself).
+    var hearts = heartsPrior()
+
+    // Kelly's dominant communicative goal.
+    var goal = goalPrior()
+
+    // CONDITIONS
+    // Kelly actually felt that Justine's recital performance deserved 2 out of 5 hearts.
+    condition(hearts == 2)
+    // "Your recital performance was terrible," Kelly said to Justine.
+    observe(kelly_said(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,114 @@
+# score: 10.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Hailey) is asked by the presenter (Mika) for feedback on a presentation. Hailey has an internal true feeling about the presentation, represented as a heart rating from 1 to 5. She then chooses what to say based on her goal and her true feeling.
+
+Hailey's true feeling (hearts) is drawn from some distribution over 1-5 hearts. Given that she felt 3 hearts (okay), she must choose a communicative goal: she could aim to be honest (reporting her true opinion), nice (saying something positive/encouraging regardless of her true feeling), or mean (saying something negative). Each goal has a prior probability.
+
+Given her goal and her true feeling, Hailey produces an utterance. The mapping from (goal, hearts) to utterance depends on the goal:
+- If honest: she says whatever word best matches her true hearts rating using literal_meaning. For 3 hearts, "okay" is most likely.
+- If nice: she tends to say something positive ("good" or "amazing") regardless of her true feeling, perhaps with some noise.
+- If mean: she tends to say something negative ("terrible" or "bad") regardless of her true feeling, perhaps with some noise.
+
+The available utterances are: terrible, bad, okay, good, amazing — corresponding to heart levels 1 through 5 respectively.
+
+We observe that Hailey said "okay." We need to infer which goal was most likely given this observation and the fact that her true hearts were 3.
+
+The key reasoning: if Hailey truly felt 3 hearts (mediocre/okay), then saying "okay" is perfectly consistent with being honest. Being nice would push toward positive words, making "okay" less likely under that goal. Being mean would push toward negative words, also making "okay" less likely. So we'd expect "honest" to be the most inferred goal.
+
+The model structure:
+1. hailey_hearts: the true feeling (conditioned to 3)
+2. hailey_goal: the communicative goal (honest, nice, or mean) with some prior
+3. hailey_said: the utterance produced, depending on goal and hearts, using literal_meaning for honesty and biased distributions for nice/mean goals
+
+<START_CONCEPT_TRACE>
+- hailey_hearts
+  - depends on: none (drawn from prior, then conditioned)
+
+- hailey_goal_prior
+  - depends on: none
+
+- hailey_goal
+  - depends on: hailey_goal_prior
+
+- utterance_distribution
+  - depends on: hailey_goal, hailey_hearts, literal_meaning
+
+- hailey_said
+  - depends on: utterance_distribution
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+// Helper: get the utterance options mapped to heart levels
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartLevels = [1, 2, 3, 4, 5];
+
+// Prior over goals
+var hailey_goal_prior = function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+};
+
+// Distribution over what Hailey would say given her goal and true hearts
+var utterance_distribution = function(goal, hearts) {
+    // Compute probabilities for each utterance based on goal and hearts
+    var probs = mapIndexed(function(i, word) {
+        var targetHeart = i + 1; // utterances[0] corresponds to heart 1, etc.
+        if (goal === 'honest') {
+            // Honest: use literal_meaning to determine how well each word matches the true feeling
+            var lm = literal_meaning({word: word, hearts: hearts});
+            return Math.pow(lm, 3); // sharpen it somewhat
+        } else if (goal === 'nice') {
+            // Nice: bias toward positive words (good, amazing), especially for lower hearts
+            // But still somewhat influenced by truth
+            var lm = literal_meaning({word: word, hearts: hearts});
+            var positivity = i / 4; // 0 for terrible, 1 for amazing
+            return Math.pow(lm, 1) * (0.3 + 0.7 * positivity);
+        } else { // mean
+            // Mean: bias toward negative words (terrible, bad), especially for higher hearts
+            var lm = literal_meaning({word: word, hearts: hearts});
+            var negativity = 1 - i / 4; // 1 for terrible, 0 for amazing
+            return Math.pow(lm, 1) * (0.3 + 0.7 * negativity);
+        }
+    }, utterances);
+    
+    // Normalize
+    var total = sum(probs);
+    var normalizedProbs = map(function(p) { return p / total; }, probs);
+    return categorical(normalizedProbs, utterances);
+};
+
+var model = function() {
+    // Hailey's true feeling
+    var hearts = mem(function() {
+        return categorical([0.1, 0.2, 0.3, 0.25, 0.15], heartLevels);
+    });
+    condition(hearts() == 3);
+    
+    // Hailey's goal
+    var goal = mem(function() {
+        return hailey_goal_prior();
+    });
+    
+    // What Hailey said
+    var said = mem(function() {
+        return sample(utterance_distribution(goal(), hearts()));
+    });
+    
+    observe(said, "okay");
+    
+    // Queries
+    var hailey_goal_honest = goal() === 'honest';
+    var hailey_goal_nice = goal() === 'nice';
+    var hailey_goal_mean = goal() === 'mean';
+    
+    return {
+        query1: hailey_goal_honest,
+        query2: hailey_goal_nice,
+        query3: hailey_goal_mean
+    };
+};
+
+Infer({method: 'rejection', samples: 1000, model: model});
+```
+<END_SCRATCHPAD>

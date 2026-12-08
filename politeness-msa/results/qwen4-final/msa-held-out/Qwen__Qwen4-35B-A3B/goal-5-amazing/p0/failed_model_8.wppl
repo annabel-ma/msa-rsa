@@ -1,0 +1,87 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmp2s7g8zaa.wppl:87
+
+86|     // Yvonne actually felt that Fiona's dance deserved 5 out of 5 hearts.
+87|     condition(yvonne_hearts === 5);
+    ----^
+88|
+*/
+<START_WEBPPL_MODEL>
+// Helper: normalize a list of probabilities so they sum to 1
+var normalize = function(ps) {
+    var total = sum(ps);
+    return map(function(p) { return p / total; }, ps);
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of words Yvonne could use to describe the dance.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+    // Compute effective hearts based on Yvonne's communicative goals.
+    // - Mean: invert sentiment (say the opposite), so effective_hearts = 6 - hearts.
+    // - Nice (and not honest): inflate upward by 1 heart, capped at 5.
+    // - Honest (or no special goal): report true feeling.
+    var effectiveHearts = function({hearts, goal_honest, goal_nice, goal_mean}) {
+        if (goal_mean) {
+            // Mean: invert the sentiment — say the opposite
+            return 6 - hearts;
+        } else if (goal_nice && !goal_honest) {
+            // Nice: exaggerate upward
+            return Math.min(5, hearts + 1);
+        } else {
+            // Honest (or both): say what you feel
+            return hearts;
+        }
+    };
+
+    // Given effective hearts, compute the probability of each word using literal_meaning.
+    var wordProbabilities = function(effective_hearts) {
+        var rawProbs = map(function(w) {
+            return literal_meaning({word: w, hearts: effective_hearts});
+        }, words);
+        return normalize(rawProbs);
+    };
+
+    // Draw Yvonne's true feeling (uniform prior over 1-5 hearts).
+    var yvonne_hearts = mem(uniformDraw([1, 2, 3, 4, 5]));
+
+    // Draw Yvonne's communicative goals (each independently with prior 0.5).
+    var goal_honest = flip(0.5);
+    var goal_nice = flip(0.5);
+    var goal_mean = flip(0.5);
+
+    // CONDITIONS
+    // Yvonne actually felt that Fiona's dance deserved 5 out of 5 hearts.
+    condition(yvonne_hearts === 5);
+
+    // "Your dance was amazing," Yvonne said to Fiona.
+    // Build the utterance distribution and observe the word said.
+    var eff = effectiveHearts({hearts: yvonne_hearts, goal_honest: goal_honest, goal_nice: goal_nice, goal_mean: goal_mean});
+    var probs = wordProbabilities(eff);
+    factor(categorical(probs, words).score('amazing'));
+
+    // QUERIES
+    // Query 1: Based on what Yvonne said, how likely do you think it is that Yvonne's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Yvonne said, how likely do you think it is that Yvonne's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Yvonne said, how likely do you think it is that Yvonne's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal_honest,
+        query2: goal_nice,
+        query3: goal_mean
+    };
+};
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

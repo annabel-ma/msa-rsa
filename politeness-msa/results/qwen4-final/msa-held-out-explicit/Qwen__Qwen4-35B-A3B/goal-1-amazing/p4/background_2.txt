@@ -1,0 +1,100 @@
+# score: 0.0
+<START_SCRATCHPAD>
+In this scenario, Jenny performed a cello solo and asked Karen for her opinion. Karen has an internal assessment of the quality of the solo, which can be modeled as a continuous or discrete variable representing "hearts" from 1 (terrible) to 5 (amazing). 
+
+Karen then communicates this assessment to Jenny. However, communication is not a direct transmission of the internal state. It is mediated by Karen's goals. The model assumes Karen has a set of competing goals: being honest (telling the truth), being nice (making Jenny feel good), or being mean (making Jenny feel bad). These goals have varying weights or importance for Karen in this specific situation.
+
+The choice of words ("terrible", "bad", "okay", "good", "amazing") depends on two factors:
+1.  **Karen's internal feeling (Hearts):** How much she actually liked the solo.
+2.  **Karen's Goals:** Which goal (honesty, niceness, meanness) was dominant or how they were weighted.
+
+For example, if Karen felt it was terrible (1 heart) but wanted to be nice, she might say "good" or "amazing". If she wanted to be honest, she would say "terrible" or "bad". If she wanted to be mean (perhaps Jenny thought it was great but it wasn't), she might say something hurtful, though the prompt implies "mean" involves choosing words that make the person feel bad, which aligns with negative feedback when positive is expected, or perhaps just harshness. Given the scale, "mean" likely correlates with using the lowest possible descriptor regardless of the actual feeling, or perhaps exaggerating negativity if the feeling was already low? Let's refine this.
+Actually, the prompt says: "Being mean instead, and choose words that make the person feel bad."
+If the solo was amazing (5 hearts), being mean would be saying it was terrible.
+If the solo was terrible (1 heart), being mean might be emphasizing how terrible it was, or perhaps the prompt implies "mean" is distinct from "honest".
+However, usually, in these pragmatic models (like the "Referring Expressions" or "Politeness" theory), the speaker selects an utterance $U$ to maximize utility $U(goal, feeling, utterance)$.
+
+The listener (Jenny) hears the word and infers the goals. But here, we are conditioning on what Karen *actually* felt (1 heart) and what she *said* ("amazing"). We need to infer the probability of each goal (Honest, Nice, Mean) given this evidence.
+
+The causal chain is:
+1.  **Situation/Person**: Determines the distribution of Goal weights (Honesty vs Niceness vs Meanness).
+2.  **Internal State**: Karen's Hearts (1-5). Conditioned to 1.
+3.  **Utterance Selection**: Karen chooses a word based on Hearts and Goal weights. This involves a mapping from Feeling + Goal -> Probability of Word.
+    *   Honest: High prob of word matching Hearts.
+    *   Nice: High prob of word better than Hearts (upward shift).
+    *   Mean: High prob of word worse than Hearts (downward shift)? Or if Hearts is low, maybe Mean isn't about shifting down (since it's already low) but about being harsh?
+    *   Let's look at the `literal_meaning` helper provided in the instructions: `literal_meaning({word: 'good', hearts: 4})`. This suggests the "Honest" strategy relies on this function.
+    *   For "Nice" and "Mean", we need to model how they distort the message.
+    *   If Karen wants to be **Nice**, she shifts the perceived quality up. She acts as if the hearts were higher than they are.
+    *   If Karen wants to be **Mean**, she shifts the perceived quality down. She acts as if the hearts were lower than they are.
+    *   Wait, if Hearts is 1 (worst), and she wants to be Mean, she can't go lower. Maybe "Mean" in this context (where the reality is already bad) implies she confirms the badness aggressively? Or perhaps the "Mean" goal is only active/relevant if there is room to be mean?
+    *   Alternatively, the "Mean" goal simply prioritizes making the hearer feel bad. If the hearer feels 1 heart, and Karen says "Terrible", the hearer feels bad. If Karen says "Amazing", the hearer feels good.
+    *   Given the condition: Hearts = 1. Said = "Amazing".
+    *   If she was Honest, she would say "Terrible" (matching 1 heart). Saying "Amazing" is very unlikely for Honest.
+    *   If she was Nice, she wants Jenny to feel good. "Amazing" makes Jenny feel good. This fits.
+    *   If she was Mean, she wants Jenny to feel bad. "Amazing" makes Jenny feel good. This contradicts the goal of "Mean" (unless "Mean" implies sarcasm, but we should stick to the simple definition: "choose words that make the person feel bad").
+    *   Therefore, the observation "Amazing" combined with "Hearts=1" strongly points to "Nice" and rules out "Mean" and "Honest".
+
+    We need to formalize the "Speaker" function.
+    The speaker calculates a score for each possible word $W \in \{terrible, bad, okay, good, amazing\}$.
+    Score($W$) = $w_{honest} \cdot \text{HonestUtility}(W, \text{Hearts}) + w_{nice} \cdot \text{NiceUtility}(W, \text{Hearts}) + w_{mean} \cdot \text{MeanUtility}(W, \text{Hearts})$.
+    
+    *   **HonestUtility**: How well $W$ describes $\text{Hearts}$. We can use `literal_meaning({word: W, hearts: Hearts})`.
+    *   **NiceUtility**: How well $W$ makes the hearer feel good. This is essentially `literal_meaning({word: W, hearts: 5})`? Or does it depend on the gap? Usually, "Nice" means inflating the score. A proxy for "Makes feel good" is how high the rating is. Let's assume NiceUtility is proportional to the positivity of the word. E.g., `literal_meaning({word: W, hearts: 5})`.
+    *   **MeanUtility**: How well $W$ makes the hearer feel bad. Proxy: `literal_meaning({word: W, hearts: 1})` (i.e., how "terrible" the word is).
+    
+    Actually, the prompt says "How much each of these goals matters differs... so what someone says depends both on how they actually felt and on which goals mattered to them."
+    This implies we sample the Goal Weights ($w_h, w_n, w_m$) from a Dirichlet distribution or similar, then select the word.
+    
+    The queries ask for the probability of each goal given the evidence.
+    Evidence: $E_1$: Hearts = 1. $E_2$: Utterance = "Amazing".
+    We need $P(\text{Goal} | E_1, E_2)$.
+    Since the goals are represented as weights in a mixture, we can't easily query "Probability Goal X" directly unless we discretize the goals or treat the "Dominant Goal" as a latent variable.
+    The queries ask: "How likely do you think it is that Karen's goal was to be [X]?"
+    This phrasing suggests we should model the goal as a **categorical choice** (Honest OR Nice OR Mean) rather than continuous weights, OR we infer the posterior over the weights and check which one is highest?
+    Given the simplicity of the previous examples (e.g., "Sam did not sleep"), modeling the goal as a categorical variable `goal \in ['honest', 'nice', 'mean']` selected before speaking is probably the intended structure.
+    
+    Refined Model Structure:
+    1.  **Goals**: Karen picks a goal $G \in \{\text{'honest'}, \text{'nice'}, \text{'mean'}\}$ with some prior probability (e.g., uniform or biased towards nice).
+    2.  **Hearts**: Karen's feeling $H \in \{1, 2, 3, 4, 5\}$. Conditioned to 1.
+    3.  **Word Choice**: Given $G$ and $H$, Karen picks word $W$.
+        *   If **Honest**: $W$ is chosen proportional to `literal_meaning({word: W, hearts: H})`. (She tells the truth).
+        *   If **Nice**: $W$ is chosen proportional to `literal_meaning({word: W, hearts: 5})`. (She ignores $H$ and aims for the best possible outcome, or shifts $H$ up). *Correction*: Being nice usually means "I felt it was 1, but I say it's 5 because I want you to feel good". So the target is 5.
+        *   If **Mean**: $W$ is chosen proportional to `literal_meaning({word: W, hearts: 1})`. (She aims for the worst outcome). *Wait*, if $H=1$, and she wants to be mean, she says "Terrible". This matches the truth. Does "Mean" imply she *lowers* the score? If $H=5$, Mean says "Terrible". If $H=1$, Mean says "Terrible".
+        *   Is there a distinction between Honest and Mean when $H=1$?
+            *   Honest: Says "Terrible" (matches $H$).
+            *   Mean: Says "Terrible" (makes feel bad).
+            *   In this specific case ($H=1$), Honest and Mean produce the same distribution of words (mostly).
+            *   However, if the query asks to distinguish them, we must ensure the model captures the *intent*.
+            *   Perhaps "Mean" is defined as: Maximize $1 - \text{literal\_meaning}$.
+            *   Perhaps "Nice" is defined as: Maximize $\text{literal\_meaning}$.
+            *   Perhaps "Honest" is defined as: Match $\text{literal\_meaning}(\dots, H)$.
+    
+    Let's check the constraints.
+    Conditions: $H=1$. Said="Amazing".
+    Query: Prob(Goal).
+    If Goal=Nice: Target is 5. "Amazing" matches 5 perfectly. High prob.
+    If Goal=Honest: Target is 1. "Amazing" matches 1 poorly. Low prob.
+    If Goal=Mean: Target is 1 (make feel bad). "Amazing" matches 1 poorly. Low prob.
+    
+    This seems sufficient to answer the queries.
+    
+    Concepts needed:
+    - `karen_hearts`: The internal state (1-5).
+    - `karen_goal`: The intention ('honest', 'nice', 'mean').
+    - `karen_said`: The utterance distribution.
+    - `literal_meaning`: Helper function (provided).
+    
+    Dependencies:
+    - `karen_said` depends on `karen_hearts` and `karen_goal`.
+    - `karen_goal` depends on a prior (maybe uniform).
+    - `karen_hearts` depends on a prior (uniform 1-5), but conditioned in the model.
+    
+    Trace:
+    - `karen_prior_goal`
+    - `karen_prior_hearts`
+    - `karen_said` (uses `karen_prior_hearts`, `karen_prior_goal`, `literal_meaning`)
+    - `karen_hearts` (alias/wrapper for sampling)
+    - `karen_goal` (alias/wrapper for sampling)
+
+<END_SCRATCHPAD>

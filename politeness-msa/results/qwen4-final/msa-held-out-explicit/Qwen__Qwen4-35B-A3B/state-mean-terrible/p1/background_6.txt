@@ -1,0 +1,234 @@
+# score: 5.0
+<START_SCRATCHPAD>
+Karen gave a presentation and asked Jenny how it went. Jenny had just seen the presentation, so she formed a genuine feeling about it — how many hearts (1 to 5) she actually thought it deserved. This is her private, honest assessment of quality.
+
+When Jenny decides what to say to Karen, she balances three goals: honesty (saying words that accurately reflect her true feeling), niceness (saying words that make Karen feel good), and meanness (saying words that make Karen feel bad). Each goal has a weight that varies by person and situation. In this case, we know Jenny's meanness goal was active — she wanted to be mean.
+
+Jenny chooses from five possible utterances: "terrible," "bad," "okay," "good," or "amazing." Her choice depends on both her actual feeling (hearts) and her goal weights. A pragmatic listener (or observer) reasons backward: given that Jenny wanted to be mean and said "terrible," what must her actual feeling have been? If Jenny already felt the presentation was terrible, saying "terrible" could be driven by honesty alone. But if Jenny actually felt it was good or amazing, saying "terrible" would require strong meanness motivation overriding her honesty. So hearing "terrible" from someone who wanted to be mean shifts the inference toward lower hearts than if we only knew she said "terrible" without knowing her goals.
+
+The causal chain is:
+1. Jenny's actual feeling (hearts) is drawn from some prior over presentation quality.
+2. Jenny's goal weights (honesty, niceness, meanness) are drawn from person/situation-specific priors. We condition on meanness being high.
+3. Jenny picks an utterance based on her feeling and her goal weights — each utterance has a different utility under each combination of feeling and goals.
+4. The observer conditions on the utterance being "terrible" and on Jenny wanting to be mean, then infers the actual feeling.
+
+<START_CONCEPT_TRACE>
+- actual_feeling_hearts
+  - depends on: prior over hearts
+- goal_weights
+  - depends on: nothing (drawn from prior)
+- utterance_utility
+  - depends on: actual_feeling_hearts, goal_weights, literal_meaning
+- speaker_said
+  - depends on: utterance_utility
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: prior over actual feeling (hearts 1-5)
+var heartPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Goal weights: honesty, niceness, meanness — drawn from Dirichlet-like distribution
+var drawGoalWeights = function() {
+    // Draw from a symmetric Dirichlet(1,1,1) which is uniform over the simplex
+    var g1 = Exponential(1);
+    var g2 = Exponential(1);
+    var g3 = Exponential(1);
+    var total = g1 + g2 + g3;
+    return {honesty: g1 / total, niceness: g2 / total, meanness: g3 / total};
+};
+
+// Utility of saying each word given actual feeling and goal weights
+// Uses literal_meaning to compute how well each word matches the feeling
+var utteranceWords = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var utteranceUtility = function(words, hearts, weights) {
+    // For each candidate word, compute utility
+    // Utility = weights.honesty * literal_match + weights.niceness * niceness_score + weights.meanness * meanness_score
+    // literal_match: how literally accurate the word is for the feeling (using literal_meaning with hearts=4 as reference scale)
+    // niceness_score: how much saying this word makes the recipient feel good (higher for positive words)
+    // meanness_score: how much saying this word makes the recipient feel bad (higher for negative words)
+    
+    var nicenessMap = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1};
+    var meannessMap = {'terrible': 1, 'bad': 0.75, 'okay': 0.5, 'good': 0.25, 'amazing': 0};
+    
+    // literal accuracy: how well the word describes the actual feeling
+    // literal_meaning({word: w, hearts: h}) gives how well word w describes feeling at h hearts
+    var utilities = map(function(w) {
+        var litAcc = literal_meaning({word: w, hearts: hearts});
+        var nice = nicenessMap[w];
+        var mean_ = meannessMap[w];
+        return weights.honesty * litAcc + weights.niceness * nice + weights.meanness * mean_;
+    }, utteranceWords);
+    
+    return utilities;
+};
+
+// Speaker model: choose utterance probabilistically based on softmax of utilities
+var speakerSaid = function(speaker, weights) {
+    var hearts = actual_feeling_hearts(speaker);
+    var utilities = utteranceUtility(utteranceWords, hearts, weights);
+    // Softmax with temperature
+    var maxU = max(function(x){return x}, utilities);
+    var expUtilities = map(function(u) {return Math.exp(u - maxU)}, utilities);
+    var totalExp = sum(expUtilities);
+    var probs = map(function(e) {return e / totalExp}, expUtilities);
+    return categorical(probs, utteranceWords);
+};
+
+// Condition: Jenny wanted to be mean
+var jennyWantedMean = function(weights) {
+    return weights.meanness > 0.5;
+};
+
+condition(jennyWantedMean(mem(drawGoalWeights)));
+
+// Observe: Jenny said "terrible"
+observe(mem(speakerSaid('jenny')), 'terrible');
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Jenny actually felt?
+actual_feeling_hearts('jenny');
+```
+
+Wait, I need to restructure this properly following the WebPPL conventions shown in the examples. Let me redo this carefully.
+
+```javascript
+var utteranceWords = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var nicenessMap = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1};
+var meannessMap = {'terrible': 1, 'bad': 0.75, 'okay': 0.5, 'good': 0.25, 'amazing': 0};
+
+var drawGoalWeights = cache(function() {
+    var g1 = Exponential(1);
+    var g2 = Exponential(1);
+    var g3 = Exponential(1);
+    var total = g1 + g2 + g3;
+    return {honesty: g1 / total, niceness: g2 / total, meanness: g3 / total};
+});
+
+var utteranceUtility = function(words, hearts, weights) {
+    return map(function(w) {
+        var litAcc = literal_meaning({word: w, hearts: hearts});
+        var nice = nicenessMap[w];
+        var mean_ = meannessMap[w];
+        return weights.honesty * litAcc + weights.niceness * nice + weights.meanness * mean_;
+    }, utteranceWords);
+};
+
+var speakerModel = function(speaker) {
+    var hearts = Infer({method: 'enumerate', model: function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    }});
+    // Actually, we need to do this inside the main model, not nested like this.
+};
+
+// Let me restructure to follow the pattern properly.
+
+var actual_feeling_hearts = function(speaker) {
+    // Returns a distribution over hearts 1-5
+    return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+var speaker_said = function(speaker, hearts, weights) {
+    var utilities = utteranceUtility(utteranceWords, hearts, weights);
+    var maxU = max(function(x){return x}, utilities);
+    var expUtilities = map(function(u) {return Math.exp(u - maxU)}, utilities);
+    var totalExp = sum(expUtilities);
+    var probs = map(function(e) {return e / totalExp}, expUtilities);
+    return categorical(probs, utteranceWords);
+};
+
+var wanted_to_be_mean = function(speaker, weights) {
+    return weights.meanness > 0.5;
+};
+
+var model = function() {
+    var hearts = mem(actual_feeling_hearts('jenny'));
+    var weights = mem(drawGoalWeights());
+    
+    condition(wanted_to_be_mean('jenny', weights));
+    observe(speaker_said('jenny', hearts, weights), 'terrible');
+    
+    return hearts;
+};
+
+Infer({method: 'rejection', model: model, trace: true});
+```
+
+Hmm, but I need to be more careful. Let me look at the structure again. The functions defined above the model should depend only on their arguments and may be wrapped in cache. All uncertain draws happen inside the model using mem(). Let me also reconsider the approach — rejection sampling might struggle here. Let me use enumerate where possible.
+
+Actually, let me reconsider the whole structure more carefully and write clean code:
+
+```javascript
+var utteranceWords = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var nicenessScores = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1};
+var meannessScores = {'terrible': 1, 'bad': 0.75, 'okay': 0.5, 'good': 0.25, 'amazing': 0};
+
+var drawGoalWeights = cache(function() {
+    var g1 = Exponential(1);
+    var g2 = Exponential(1);
+    var g3 = Exponential(1);
+    var total = g1 + g2 + g3;
+    return {honesty: g1 / total, niceness: g2 / total, meanness: g3 / total};
+});
+
+var utteranceProbabilities = function(hearts, weights) {
+    var utilities = map(function(w) {
+        var litAcc = literal_meaning({word: w, hearts: hearts});
+        var nice = nicenessScores[w];
+        var mean_ = meannessScores[w];
+        return weights.honesty * litAcc + weights.niceness * nice + weights.meanness * mean_;
+    }, utteranceWords);
+    var maxU = max(function(x){return x}, utilities);
+    var expUtilities = map(function(u) {return Math.exp(u - maxU)}, utilities);
+    var totalExp = sum(expUtilities);
+    return map(function(e) {return e / totalExp}, expUtilities);
+};
+
+var wantedToBeMean = function(weights) {
+    return weights.meanness > 0.5;
+};
+
+var model = function() {
+    var hearts = mem(uniformDraw([1, 2, 3, 4, 5]));
+    var weights = mem(drawGoalWeights());
+    
+    condition(wantedToBeMean(weights));
+    observe(categorical(utteranceProbabilities(hearts, weights), utteranceWords), 'terrible');
+    
+    return hearts;
+};
+
+Infer({method: 'rejection', model: model, trace: true});
+```
+
+This looks reasonable. But I realize I should double-check: `literal_meaning` takes `{word, hearts}` where hearts is 1-5. The function returns how well the word describes a feeling at that heart level. So for hearts=1, "terrible" should score high on literal accuracy; for hearts=5, "amazing" should score high.
+
+Let me also think about whether rejection sampling will work. The condition `wantedToBeMean` requires meanness > 0.5, which happens roughly when meanness is the largest weight (probability ~1/3 for symmetric Dirichlet). Then observing "terrible" further filters. This should be feasible with rejection sampling.
+
+But wait — I should think about whether to use `Infer` with enumeration for hearts since it's discrete (1-5). However, the weights are continuous, so we can't fully enumerate. Rejection sampling seems appropriate here.
+
+Let me finalize:
+
+```javascript
+var utteranceWords = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+var nicenessScores = {'terrible': 0, 'bad': 0.25, 'okay': 0.5, 'good': 0.75, 'amazing': 1};
+var meannessScores = {'terrible': 1, 'bad': 0.75, 'okay': 0.5, 'good': 0.25, 'amazing': 0};
+
+var drawGoalWeights = cache(function() {
+    var g1 = Exponential(1);
+    var g2 = Exponential(1);
+    var g3 = Exponential(1);
+    var total = g1 + g2 + g3;
+    return {honesty: g1 / total, niceness: g2 / total, meanness: g3 / total};
+});
+
+var utteranceProbabilities = function(hearts, weights) {
+    var utilities = map(function(w) {
+        var litAcc = literal_meaning({word: w, hearts: hearts
+<END_SCRATCHPAD>

@@ -1,0 +1,99 @@
+<START_WEBPPL_MODEL>
+// Helper: draw a random weight from a Beta-like distribution via gamma
+var drawBeta = function(a, b) {
+  var x = gamma(a, 1)
+  var y = gamma(b, 1)
+  return x / (x + y)
+}
+
+// Matt's goals: honesty, niceness, and meanness weights drawn from a Dirichlet-like prior
+var matt_goals = cache(function() {
+  // Draw three raw gamma samples to form a Dirichlet(2, 2, 1) over [honesty, niceness, meanness]
+  var g_honest = gamma(2, 1)
+  var g_nice = gamma(2, 1)
+  var g_mean = gamma(1, 1)
+  var total = g_honest + g_nice + g_mean
+  return {
+    honest: g_honest / total,
+    nice: g_nice / total,
+    mean: g_mean / total
+  }
+})
+
+// Accessor for individual goal weights
+var matt_goal = function(goal_name) {
+  var goals = matt_goals()
+  if (goal_name === 'honest') return goals.honest
+  if (goal_name === 'nice') return goals.nice
+  if (goal_name === 'mean') return goals.mean
+  return 0
+}
+
+// The true quality of the dance on a continuous scale (e.g., 0 to 100)
+var dance_quality = mem(function() {
+  // Uniform prior over performance quality
+  return uniform(0, 100)
+})
+
+// Matt's actual feeling about the dance in hearts (1–5), depends on dance quality with noise
+var matt_hearts = mem(function() {
+  var quality = dance_quality()
+  // Map quality to expected hearts: quality 0 → ~1 heart, quality 100 → ~5 hearts
+  var expected_hearts = 1 + 4 * (quality / 100)
+  // Add perceptual noise
+  var noisy_hearts = gaussian(expected_hearts, 0.8)
+  // Clamp to [1, 5]
+  return Math.min(Math.max(noisy_hearts, 1), 5)
+})
+
+// Niceness bonus: how positive a word is regardless of truth (0 to 1)
+var niceness_bonus_fn = function(word) {
+  return word === 'amazing' ? 1 : word === 'good' ? 0.75 : word === 'okay' ? 0.5 : word === 'bad' ? 0.25 : 0
+}
+
+// Meanness bonus: how negative a word is regardless of truth (0 to 1)
+var meanness_bonus_fn = function(word) {
+  return word === 'terrible' ? 1 : word === 'bad' ? 0.75 : word === 'okay' ? 0.5 : word === 'good' ? 0.25 : 0
+}
+
+// Matt chooses a word from {terrible, bad, okay, good, amazing} based on his goals and feeling
+var speaker = cache(function(params) {
+  var hearts = params.hearts
+  var goals = matt_goals()
+
+  return Infer({method: 'enumerate', model: function() {
+    var candidate_word = uniformDraw(['terrible', 'bad', 'okay', 'good', 'amazing'])
+    var cand_literal = literal_meaning({word: candidate_word, hearts: hearts})
+    var cand_nice = niceness_bonus_fn(candidate_word)
+    var cand_mean = meanness_bonus_fn(candidate_word)
+    // Compute utility as a weighted sum; ensure it is a finite number
+    var raw_utility = goals.honest * cand_literal + goals.nice * cand_nice + goals.mean * cand_mean
+    var cand_utility = _.isNaN(raw_utility) ? 0 : raw_utility
+    factor(cand_utility * 5) // temperature parameter to sharpen choices
+    return candidate_word
+  }})
+})
+
+var model = function() {
+  // Root variables
+  var quality = dance_quality()
+  var hearts = matt_hearts()
+  var goals = matt_goals()
+
+  // CONDITIONS
+  // Matt wanted to be honest.
+  condition(matt_goal('honest') > 0.5);
+  // "Your dance was amazing," Matt said to Larry.
+  observe(speaker({hearts: hearts}), 'amazing');
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's dance?
+  return {
+    query1: hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

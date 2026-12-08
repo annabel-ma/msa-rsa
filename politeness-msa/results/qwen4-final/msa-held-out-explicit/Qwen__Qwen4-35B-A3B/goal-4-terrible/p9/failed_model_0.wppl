@@ -1,0 +1,114 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpa1nm5lmg.wppl:120
+
+119|   // "Your review was terrible," Nathan said to Patrick.
+120|   observe(speaker_said(), "terrible")
+     --^
+121|
+*/
+<START_WEBPPL_MODEL>
+// Source: literal_meaning helper is provided by the environment.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Nathan's true feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+  var nathan_hearts = mem(function() {
+    return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+  })
+
+  // The possible utterances Nathan could use, and the words he might say.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Nathan's goal weights for honesty, niceness, and meanness. These vary from person to person and situation to situation.
+  var nathan_goal_weights = mem(function() {
+    var raw_honesty = Math.exp(gaussian(0, 1))
+    var raw_niceness = Math.exp(gaussian(0, 1))
+    var raw_meanness = Math.exp(gaussian(0, 1))
+    var total = raw_honesty + raw_niceness + raw_meanness
+    return {honesty: raw_honesty / total, niceness: raw_niceness / total, meanness: raw_meanness / total}
+  })
+
+  // The dominant goal is the one with the highest weight.
+  var nathan_dominant_goal = function() {
+    var weights = nathan_goal_weights()
+    var goals = ['honest', 'nice', 'mean']
+    var weight_values = [weights.honesty, weights.niceness, weights.meanness]
+    return argMax(function(i) { return weight_values[i] }, _.range(goals.length)) === 0 ? 'honest' :
+           argMax(function(i) { return weight_values[i] }, _.range(goals.length)) === 1 ? 'nice' : 'mean'
+  }
+
+  // How useful each utterance is for serving a given goal, given Nathan's true feeling.
+  // For honesty: utility is how well the word literally matches the true feeling.
+  // For niceness: utility is how positive the word sounds (makes Patrick feel good).
+  // For meanness: utility is how negative the word sounds (makes Patrick feel bad).
+  var utterance_for_goal = function(goal) {
+    var hearts = nathan_hearts()
+    if (goal === 'honest') {
+      // Utility is the literal meaning match between the word and the true feeling.
+      return map(function(utt) {
+        return literal_meaning({word: utt, hearts: hearts})
+      }, utterances)
+    } else if (goal === 'nice') {
+      // Niceness: prefer the most positive-sounding word regardless of true feeling.
+      // "amazing" is most nice, then "good", then "okay", then "bad", then "terrible".
+      var niceness_scores = [0, 0.25, 0.5, 0.75, 1.0] // terrible=0, bad=0.25, okay=0.5, good=0.75, amazing=1.0
+      return niceness_scores
+    } else {
+      // Meanness: prefer the most negative-sounding word regardless of true feeling.
+      // "terrible" is meanest, then "bad", then "okay", then "good", then "amazing".
+      var meanness_scores = [1.0, 0.75, 0.5, 0.25, 0] // terrible=1.0, bad=0.75, okay=0.5, good=0.25, amazing=0
+      return meanness_scores
+    }
+  }
+
+  // Nathan's choice of utterance depends on his true feeling and his goal weights.
+  // He picks an utterance weighted by how well it serves his dominant goal, modulated by the weight of that goal.
+  var speaker_said = function() {
+    var dominant_goal = nathan_dominant_goal()
+    var weights = nathan_goal_weights()
+    var utilities = utterance_for_goal(dominant_goal)
+
+    // Weight the dominant goal's utilities by the goal's weight relative to others.
+    // A stronger dominant goal means more confidence in choosing the best utterance for that goal.
+    var goal_weight = dominant_goal === 'honest' ? weights.honesty :
+                      dominant_goal === 'nice' ? weights.niceness : weights.meanness
+
+    // Scale utilities so they are non-negative and add a small floor for exploration.
+    var scaled_utilities = map(function(u) {
+      return Math.pow(Math.max(u, 0.01), 1 + 3 * goal_weight)
+    }, utilities)
+
+    return categorical({vs: utterances, ps: scaled_utilities})
+  }
+
+  // CONDITIONS
+  // Nathan actually felt that Patrick's review deserved 4 out of 5 hearts.
+  condition(nathan_hearts() == 4)
+
+  // "Your review was terrible," Nathan said to Patrick.
+  observe(speaker_said(), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: nathan_dominant_goal() == 'honest',
+    query2: nathan_dominant_goal() == 'nice',
+    query3: nathan_dominant_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

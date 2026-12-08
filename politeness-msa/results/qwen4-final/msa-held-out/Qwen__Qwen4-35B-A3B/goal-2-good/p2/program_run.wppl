@@ -1,0 +1,113 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: literal meaning of a word for a given hearts level (provided externally)
+// literal_meaning({word: 'good', hearts: 4}) returns how well 'good' describes 4 hearts, between 0 and 1
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kevin's true feeling about the presentation on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kevin's communicative goal: honest (report accurately), nice (inflate report), or mean (deflate report).
+    var goal = mem(function(person) {
+        return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+    })
+
+    // The five possible utterances Kevin could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Kevin chooses what to say based on his true feeling and his goal.
+    // Under an honest goal, Kevin picks the word whose literal meaning best matches his true feeling.
+    // Under a nice goal, Kevin inflates his report toward more positive words.
+    // Under a mean goal, Kevin deflates his report toward more negative words.
+    var kevin_said = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var utt = uniformDraw(utterances)
+            var h = hearts('kevin')
+            var g = goal('kevin')
+            var lm = literal_meaning({word: utt, hearts: h})
+
+            if (g === 'honest') {
+                // Say the word that best matches true feeling; noise via temperature
+                factor(3 * lm)
+            } else if (g === 'nice') {
+                // Inflate: prefer words that describe higher hearts than actual feeling
+                var inflated_hearts = Math.min(h + 2, 5)
+                var lm_inflated = literal_meaning({word: utt, hearts: inflated_hearts})
+                factor(2 * lm_inflated)
+            } else {
+                // Mean: deflate: prefer words that describe lower hearts than actual feeling
+                var deflated_hearts = Math.max(h - 2, 1)
+                var lm_deflated = literal_meaning({word: utt, hearts: deflated_hearts})
+                factor(2 * lm_deflated)
+            }
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Kevin actually felt that Jake's presentation deserved 2 out of 5 hearts.
+    condition(hearts('kevin') == 2)
+    // "Your presentation was good," Kevin said to Jake.
+    observe(kevin_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var g = goal('kevin')
+    return {
+        query1: g === 'honest',
+        query2: g === 'nice',
+        query3: g === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

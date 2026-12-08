@@ -1,0 +1,98 @@
+/* ERROR:
+ReferenceError: hearts is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmpnn5mns1g.wppl:58
+
+57| var ann_said = mem(function() {
+58|   return Infer({method: 'enumerate', model: function() {
+    ---------^
+59|     var h = hearts('ann')
+*/
+<START_WEBPPL_MODEL>
+// Helper: map a word to its typical hearts range center (1-5 scale)
+var word_hearts_center = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var centers = [1, 2, 3, 4, 5]
+  return _.includes(words, word) ? centers[_.indexOf(words, word)] : 3
+}
+
+// Given a true hearts rating and a target word, compute probability of saying that word
+// based on how well the word matches the rating via literal_meaning
+var word_prob_given_hearts = function(hearts, word) {
+  var match = literal_meaning({word: word, hearts: hearts})
+  // Convert match quality to probability with noise floor so all words have some chance
+  return 0.05 + 0.9 * match
+}
+
+// Given Ann's hearts rating and her goal, return a distribution over utterances
+var ann_said = cache(function() {
+  return Infer({method: 'enumerate', model: function() {
+    var h = hearts('ann')
+    var g = goalPrior()
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    if (g === 'honest') {
+      // Honest speaker picks the word best matching their true feeling
+      var probs = map(function(w) { return word_prob_given_hearts(h, w) }, words)
+      var total = sum(probs)
+      categorical({ps: map(function(p) { return p / total }, probs), vs: words})
+    } else if (g === 'nice') {
+      // Nice speaker inflates: shifts toward more positive words
+      var probs = mapIndexed(function(i, w) {
+        var base = word_prob_given_hearts(h, w)
+        var inflation = Math.exp(0.8 * (i - (h - 1)))
+        return base * inflation
+      }, words)
+      var total = sum(probs)
+      categorical({ps: map(function(p) { return p / total }, probs), vs: words})
+    } else {
+      // Mean speaker deflates: shifts toward more negative words
+      var probs = mapIndexed(function(i, w) {
+        var base = word_prob_given_hearts(h, w)
+        var deflation = Math.exp(0.8 * ((h - 1) - i))
+        return base * deflation
+      }, words)
+      var total = sum(probs)
+      categorical({ps: map(function(p) { return p / total }, probs), vs: words})
+    }
+  }})
+})
+
+var model = function() {
+  // Ann's true internal evaluation of Diana's solo (scale: 1 heart = worst, 5 hearts = best)
+  var hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Prior over Ann's communicative goal
+  var goalPrior = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+  })
+
+  // CONDITIONS
+  // Ann actually felt that Diana's solo deserved 5 out of 5 hearts.
+  condition(hearts('ann') == 5)
+  // "Your solo was good," Ann said to Diana.
+  observe(ann_said(), "good")
+
+  // QUERIES
+  // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goalPrior() == 'honest',
+    query2: goalPrior() == 'nice',
+    query3: goalPrior() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

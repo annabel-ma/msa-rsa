@@ -1,0 +1,84 @@
+/* ERROR:
+query1 is missing or not a number
+*/
+<START_WEBPPL_MODEL>
+// Model: Chris tasted Sean's cake and said "okay" while wanting to be mean.
+// We infer Chris's true feeling (1-5 hearts) given the utterance and meanness intent.
+
+// Prior over Chris's true feeling about the cake (1 heart = worst, 5 hearts = best)
+var chris_felt_hearts_prior = function() {
+  // Uniform prior over 1-5 hearts
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Chris wanted to be mean (binary, uniform prior)
+var wanted_to_be_mean = function(person) {
+  flip(0.5)
+}
+
+// The honest label mapping from hearts to words
+var literal_label = function(hearts) {
+  var labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  return labels[hearts - 1]
+}
+
+// Given a true feeling and whether the speaker wants to be mean,
+// what is the distribution over utterances?
+var utterance_distribution = function(hearts, is_mean) {
+  var all_labels = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var honest_index = hearts - 1 // 0-indexed
+
+  if (!is_mean) {
+    // Honest speaker: says the true label with high probability, small noise
+    var ps = map(function(i) {
+      if (i === honest_index) return 0.85
+      else if (Math.abs(i - honest_index) === 1) return 0.075
+      else return 0.025
+    }, [0, 1, 2, 3, 4])
+    return categorical({vs: all_labels, ps: ps})
+  } else {
+    // Mean speaker: deliberately understates quality.
+    // Shifts the reported label downward (more negative).
+    var ps = map(function(i) {
+      var target_index = Math.max(0, honest_index - 2) // shift down by ~2 levels
+      if (i === target_index) return 0.5
+      else if (i === Math.max(0, target_index - 1)) return 0.2
+      else if (i === Math.min(4, target_index + 1)) return 0.15
+      else if (i < target_index) return 0.1
+      else return 0.05
+    }, [0, 1, 2, 3, 4])
+    return categorical({vs: all_labels, ps: ps})
+  }
+}
+
+// What Chris actually said to Sean (returns a distribution for observe)
+var chris_said = function(speaker, listener) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = mem(function() { return chris_felt_hearts_prior() })
+    var is_mean = mem(function() { return wanted_to_be_mean(speaker) })
+    return utterance_distribution(hearts, is_mean)
+  }})
+}
+
+var model = function() {
+  var hearts = mem(function() { return chris_felt_hearts_prior() })
+  var is_mean = mem(function() { return wanted_to_be_mean('chris') })
+
+  // CONDITIONS
+  // Chris wanted to be mean.
+  condition(wanted_to_be_mean('chris'))
+
+  // "Your cake was okay," Chris said to Sean.
+  observe(chris_said('chris', 'sean'), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's cake?
+  return {
+    query1: hearts
+  }
+}
+
+var posterior = Infer({model: model, method: "enumerate"})
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,71 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Possible utterances and their corresponding heart levels
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Heather's actual feeling about Grace's song, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Uniform prior since we have no information about the song's quality.
+    var actual_feeling_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goals that vary by person and situation.
+    // Each goal has a weight determining how much it influences word choice.
+    var goal_weights = mem(function(speaker) {
+        return {
+            honesty: Math.abs(gaussian(0.5, 0.2)),   // How much they want to tell the truth
+            niceness: Math.abs(gaussian(0.3, 0.2)),   // How much they want to make the person feel good
+            meanness: Math.abs(gaussian(0.0, 0.1))    // How much they want to make the person feel bad
+        }
+    })
+
+    // Whether a given communicative goal was active/dominant for this speaker.
+    var wanted_to_be_nice = function(speaker) {
+        return goal_weights(speaker).niceness > goal_weights(speaker).honesty &&
+               goal_weights(speaker).niceness > goal_weights(speaker).meanness
+    }
+
+    // Heather chooses what to say based on her true feeling and communicative goals.
+    // The probability of each utterance depends on:
+    //   - Honesty: how well the word matches her true feeling (via literal_meaning)
+    //   - Niceness: how positive the word is (makes listener feel good)
+    //   - Meanness: how negative the word is (makes listener feel bad)
+    var said = function({speaker, listener}) {
+        return Infer({method: 'enumerate', model: function() {
+            var utt = uniformDraw(utterances)
+            var feeling = actual_feeling_hearts(speaker)
+            var weights = goal_weights(speaker)
+            var utt_h = utterance_hearts[utt]
+            // How accurately this word describes the true feeling (honesty component)
+            var honest_score = literal_meaning({word: utt, hearts: feeling})
+            // How positive this word is for the listener (niceness component)
+            var nice_score = (utt_h - 1) / 4
+            // How negative this word is for the listener (meanness component)
+            var mean_score = (5 - utt_h) / 4
+            var utility = weights.honesty * honest_score +
+                          weights.niceness * nice_score +
+                          weights.meanness * mean_score
+            factor(Math.max(utility, 0))
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Heather wanted to be nice.
+    condition(wanted_to_be_nice('heather'))
+    // "Your song was okay," Heather said to Grace.
+    observe(said({speaker: 'heather', listener: 'grace'}), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's song?
+    return {
+        query1: actual_feeling_hearts('heather')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpjfr7_xpl.wppl:99
+
+ 98|   // "Your review was bad," Nathan said to Patrick.
+ 99|   observe(nathan_said(), "bad")
+     --^
+100|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map an utterance word to its heart level (1-5)
+var utterance_to_hearts = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var hearts = [1, 2, 3, 4, 5]
+  return words[word] != undefined ? hearts[words.indexOf(word)] : 0
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Nathan's actual feeling about the review on a hearts scale from 1 (worst) to 5 (best).
+  var nathan_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Nathan's dominant communicative goal: honest, nice, or mean.
+  // Each person/situation differs in which goal matters most.
+  var nathan_goal = mem(function() {
+    return categorical({ps: [1/3, 1/3, 1/3], vs: ['honest', 'nice', 'mean']})
+  })
+
+  // The five possible utterances Nathan could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Nathan chooses what to say based on his true feeling and his dominant goal.
+  // If honesty dominates, he picks the word closest to his true feeling.
+  // If niceness dominates, he picks a more positive word than his true feeling.
+  // If meanness dominates, he picks a more negative word than his true feeling.
+  var nathan_said = mem(function() {
+    var hearts = nathan_hearts()
+    var goal = nathan_goal()
+
+    // Compute a target heart level based on the dominant goal
+    var target = goal === 'honest' ? hearts :
+                 goal === 'nice' ? Math.min(hearts + 2, 5) :
+                 Math.max(hearts - 2, 1)
+
+    // Score each utterance by how close it is to the target (Gaussian kernel)
+    var scores = map(function(u) {
+      var u_hearts = utterance_to_hearts(u)
+      var distance = Math.abs(u_hearts - target)
+      return -Math.pow(distance, 2) / (2 * 0.5)
+    }, utterances)
+
+    // Normalize scores to probabilities using softmax
+    var max_score = max(function(s) { return s }, scores)
+    var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+    var sum_exp = sum(exp_scores)
+    var probs = map(function(s) { return s / sum_exp }, exp_scores)
+
+    return categorical({vs: utterances, ps: probs})
+  })
+
+  // CONDITIONS
+  // Nathan actually felt that Patrick's review deserved 3 out of 5 hearts.
+  condition(nathan_hearts() == 3)
+
+  // "Your review was bad," Nathan said to Patrick.
+  observe(nathan_said(), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: nathan_goal() == "honest",
+    query2: nathan_goal() == "nice",
+    query3: nathan_goal() == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

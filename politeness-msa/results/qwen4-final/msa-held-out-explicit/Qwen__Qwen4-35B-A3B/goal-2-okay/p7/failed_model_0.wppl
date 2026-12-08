@@ -1,0 +1,111 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp8qcdle5y.wppl:117
+
+116|   // "Your solo was okay," Steven said to Zack.
+117|   observe(speakerDistribution(hearts, goal_honest_weight, goal_nice_weight, goal_mean_weight), "okay");
+     --^
+118|
+*/
+<START_WEBPPL_MODEL>
+// Helper: compute the utility of saying a given word under each goal, given true hearts.
+
+// Under honesty: utility = how well the word matches the true feeling (literal_meaning)
+var wordUtilityHonest = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Under niceness: utility = how well the word makes the listener feel better than they truly deserved.
+// We model this as the literal meaning of the word minus the true hearts level, shifted so that
+// words that overestimate are preferred. If the word implies more hearts than truth, it's "nice."
+var wordUtilityNice = function(word, hearts) {
+  var word_hearts = literal_meaning({word: word, hearts: hearts})
+  // Niceness is high when the word paints a rosier picture than reality.
+  // We use the word's implied hearts rating relative to the truth.
+  // A word that maps to 5 hearts when truth is 2 is very nice; one that maps to 1 is not nice at all.
+  return Math.max(0, word_hearts - (hearts / 5))
+}
+
+// Under meanness: utility = how well the word makes the listener feel worse than they truly deserved.
+// Words that downgrade below the truth serve the mean goal.
+var wordUtilityMean = function(word, hearts) {
+  var word_hearts = literal_meaning({word: word, hearts: hearts})
+  // Meanness is high when the word paints a uglier picture than reality.
+  return Math.max(0, (hearts / 5) - word_hearts)
+}
+
+// The set of possible utterances
+var utteranceWords = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The speaker distribution: given hearts and goal weights, choose a word.
+// Each word gets a score proportional to the weighted sum of utilities.
+var speakerDistribution = function(hearts, goal_honest_weight, goal_nice_weight, goal_mean_weight) {
+  var scores = map(function(word) {
+    var honest_util = wordUtilityHonest(word, hearts)
+    var nice_util = wordUtilityNice(word, hearts)
+    var mean_util = wordUtilityMean(word, hearts)
+    return goal_honest_weight * honest_util +
+           goal_nice_weight * nice_util +
+           goal_mean_weight * mean_util
+  }, utteranceWords)
+  // Convert to probabilities via softmax-like normalization
+  var max_score = max(function(x){return x}, scores)
+  var exp_scores = map(function(s) { return Math.exp(s - max_score) }, scores)
+  var total = sum(exp_scores)
+  var probs = map(function(s) { return s / total }, exp_scores)
+  return categorical({vs: utteranceWords, ps: probs})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Steven's true feeling about the solo: 1 to 5 hearts, drawn from a prior.
+  var heartsPrior = function() {
+    uniformDraw([1, 2, 3, 4, 5])
+  }
+
+  // Goal weights: how much each goal matters to Steven in this situation.
+  // Drawn independently from uniform [0, 1].
+  var goalWeightsPrior = function() {
+    return {
+      honest: uniform(0, 1),
+      nice: uniform(0, 1),
+      mean: uniform(0, 1)
+    }
+  }
+
+  var hearts = heartsPrior()
+  var goals = goalWeightsPrior()
+  var goal_honest_weight = goals.honest
+  var goal_nice_weight = goals.nice
+  var goal_mean_weight = goals.mean
+
+  // CONDITIONS
+  // Steven actually felt that Zack's solo deserved 2 out of 5 hearts.
+  condition(hearts == 2);
+
+  // "Your solo was okay," Steven said to Zack.
+  observe(speakerDistribution(hearts, goal_honest_weight, goal_nice_weight, goal_mean_weight), "okay");
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_honest_weight,
+    query2: goal_nice_weight,
+    query3: goal_mean_weight
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

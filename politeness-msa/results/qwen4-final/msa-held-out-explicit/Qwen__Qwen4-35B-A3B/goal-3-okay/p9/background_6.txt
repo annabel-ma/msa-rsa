@@ -1,0 +1,106 @@
+# score: 9.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Hailey) is giving feedback to the creator of a presentation (Mika). The model involves reasoning about Hailey's internal state and her communicative choices.
+
+1.  **Internal State (Hearts)**: Hailey has an internal evaluation of the presentation represented as "hearts" on a scale from 1 to 5. This is the ground truth of her feeling. In this specific instance, we condition on this being exactly 3 hearts.
+2.  **Communicative Goals**: Before speaking, Hailey selects a primary goal for her response. The possible goals are 'honest' (report true feelings), 'nice' (make Mika feel good), or 'mean' (make Mika feel bad). We assume these goals are chosen with equal probability in the absence of other information.
+3.  **Utterance Selection**: Hailey chooses a word ('terrible', 'bad', 'okay', 'good', 'amazing') based on her internal state (hearts) and her selected goal.
+    *   If the goal is **Honest**, she uses the `literal_meaning` function to map her hearts (3) to the most appropriate word.
+    *   If the goal is **Nice**, she shifts the mapping towards positive words (e.g., treating 3 hearts more like 4 or 5).
+    *   If the goal is **Mean**, she shifts the mapping towards negative words (e.g., treating 3 hearts more like 1 or 2).
+    *   We model this by defining a distribution over the five possible words for each combination of Hearts and Goal.
+4.  **Observation**: We observe that Hailey said "okay". This evidence updates our belief about which goal she likely had, given that she felt 3 hearts.
+
+**Concept Trace**:
+- `said`: A function returning a distribution over utterances given the speaker's hearts and goal. It depends on `utterance_distribution`.
+- `utterance_distribution`: Calculates the probability of each word given hearts and goal using `literal_meaning` and adjustments for 'nice'/'mean' biases.
+- `goal`: A function returning the distribution over communicative goals ('honest', 'nice', 'mean').
+- `hearts`: A function returning the distribution over internal evaluations (1-5 hearts).
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- said
+  - depends on: utterance_distribution
+- utterance_distribution
+  - depends on: literal_meaning
+- goal
+- hearts
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper to define the set of possible utterances and their ideal heart values
+var UTTERANCES = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var IDEAL_HEARTS = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+
+// Calculate the probability distribution over utterances given hearts and goal
+var utterance_distribution = function(hearts, goal) {
+  // Base probabilities from literal meaning
+  var probs = map(function(u) { 
+    return literal_meaning({word: u, hearts: hearts}); 
+  }, UTTERANCES);
+  
+  // Adjust probabilities based on goal
+  if (goal === 'nice') {
+    // Bias towards better ratings (higher indices)
+    // Shift weights: terrible->0.05, bad->0.15, okay->0.3, good->0.35, amazing->0.15
+    probs = [0.05, 0.15, 0.30, 0.35, 0.15];
+  } else if (goal === 'mean') {
+    // Bias towards worse ratings (lower indices)
+    // Shift weights: terrible->0.35, bad->0.35, okay->0.15, good->0.10, amazing->0.05
+    probs = [0.35, 0.35, 0.15, 0.10, 0.05];
+  }
+  // If goal is 'honest', we keep the literal_meaning probabilities calculated above
+  
+  // Normalize to ensure valid distribution
+  var sum_p = sum(probs);
+  return categorical(probs, UTTERANCES);
+};
+
+// Model components
+
+var hearts = function(name) {
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+var goal = function(name) {
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+};
+
+var said = function(name) {
+  var h = hearts(name);
+  var g = goal(name);
+  return utterance_distribution(h, g);
+};
+
+var model = function() {
+  // Sample latent variables
+  var hailey_hearts = mem(hearts('hailey'));
+  var hailey_goal = mem(goal('hailey'));
+  
+  // CONDITIONS
+  // Hailey actually felt that Mika's presentation deserved 3 out of 5 hearts.
+  condition(hailey_hearts == 3);
+  
+  // "Your presentation was okay," Hailey said to Mika.
+  observe(utterance_distribution(hailey_hearts, hailey_goal), "okay");
+  
+  // QUERIES
+  // Return the value of the goal
+  return hailey_goal;
+};
+
+var inference = Infer({method: 'enumerate', model: model});
+
+// Query 1: Honest
+var p_honest = expectation(inference, function(g) { return g === 'honest' ? 1 : 0; });
+print("Likelihood goal was honest: " + p_honest);
+
+// Query 2: Nice
+var p_nice = expectation(inference, function(g) { return g === 'nice' ? 1 : 0; });
+print("Likelihood goal was nice: " + p_nice);
+
+// Query 3: Mean
+var p_mean = expectation(inference, function(g) { return g === 'mean' ? 1 : 0; });
+print("Likelihood goal was mean: " + p_mean);
+```
+<END_SCRATCHPAD>

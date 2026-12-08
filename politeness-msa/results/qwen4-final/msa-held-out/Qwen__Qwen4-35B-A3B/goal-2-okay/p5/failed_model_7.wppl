@@ -1,0 +1,78 @@
+/* ERROR:
+dist { params: { a: 3, b: 2 } }
+*/
+<START_WEBPPL_MODEL>
+// Model: Sean's utterance about Chris's cookie, reasoning about his communicative goal.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Sean's internal evaluation of the cookie on a 1-5 hearts scale.
+    // Prior is uniform over 1 to 5 (no strong prior about cookie quality).
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Sean's communicative goal before speaking.
+    // Each goal is equally likely a priori.
+    var goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // How strongly Sean follows his goal vs. just being honest.
+    // Higher values mean more commitment to the goal-driven shift.
+    var goal_strength = mem(function() {
+        return beta(3, 2) // centered around 0.6, reflecting moderate-to-strong goal adherence
+    })
+
+    // Given hearts and goal, compute the distribution over words from {terrible, bad, okay, good, amazing}.
+    // Under "honest": picks the word whose literal meaning best matches true hearts.
+    // Under "nice": shifts toward words describing higher hearts (upward bias).
+    // Under "mean": shifts toward words describing lower hearts (downward bias).
+    // Returns a distribution over words.
+    var sean_said_distribution = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var h = hearts()
+            var g = goal()
+            var strength = goal_strength()
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+            // The perceived hearts level depends on the goal:
+            // honest: true hearts; nice: shifted upward; mean: shifted downward.
+            var raw_perceived = g === 'nice' ? h + strength * (5 - h) :
+                                 g === 'mean' ? h - strength * (h - 1) :
+                                 h
+
+            // Round to nearest integer in [1, 5] for literal_meaning lookup.
+            var perceived_hearts = Math.max(1, Math.min(5, Math.round(raw_perceived)))
+
+            // Pick a word uniformly, then factor by how well it describes the perceived feeling.
+            var word = uniformDraw(words)
+            var s = literal_meaning({word: word, hearts: perceived_hearts})
+            factor(Math.max(s, 0.001))
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Sean actually felt that Chris's cookie deserved 2 out of 5 hearts.
+    condition(hearts() === 2)
+
+    // "Your cookie was okay," Sean said to Chris.
+    observe(sean_said_distribution(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal() === 'honest',
+        query2: goal() === 'nice',
+        query3: goal() === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

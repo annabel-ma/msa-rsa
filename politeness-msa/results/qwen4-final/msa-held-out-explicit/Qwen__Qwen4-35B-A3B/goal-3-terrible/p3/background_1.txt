@@ -1,0 +1,132 @@
+# score: 4.0
+<START_SCRATCHPAD>
+Larry wrote a review. The quality of the review is determined by Matt's intrinsic writing skill and how much effort he put in. A higher-skill, more-effortful writer produces a better review.
+
+The review's actual quality is on a continuous scale from 0 to 1, representing how good the review truly is. This quality depends on Matt's writing skill (a continuous variable between 0 and 1 drawn from a Beta distribution) and his effort level (also continuous, drawn from a Beta distribution). The review quality is a noisy combination of these two factors.
+
+Larry read the review and formed a feeling about it. Larry's hearts (1-5) represent how Larry actually felt about the review. Given we condition this at 3, it is fixed. But in general, hearts would depend on the true quality of the review plus some personal noise in how Larry perceives quality — different people may rate the same work differently due to varying tastes and thresholds.
+
+Before speaking, Larry has goals that determine what he says. Larry's primary goal is drawn from a categorical distribution over {"honest", "nice", "mean"}. Each goal type has a prior probability. These priors reflect base rates of how commonly people prioritize each goal when giving feedback.
+
+Given Larry's hearts and his goal, Larry chooses a word from {"terrible", "bad", "okay", "good", "amazing"}. The mapping from hearts to word probabilities depends on the goal:
+- If honest: Larry picks the word whose literal meaning best matches his hearts rating. The word "terrible" maps to ~1 heart, "bad" to ~2, "okay" to ~3, "good" to ~4, "amazing" to ~5. He uses the literal_meaning function to compute how well each word describes his feeling, and chooses proportionally to those match scores (with some softmax noise).
+- If nice: Larry shifts toward more positive words than his hearts warrant. He evaluates each candidate word not just by its match to his hearts but also by how positive it is (higher-valence words get boosted).
+- If mean: Larry shifts toward more negative words than his hearts warrant. He evaluates each candidate word by how negative it is relative to his hearts.
+
+The key inference: given that Larry said "terrible" but his hearts were 3 (which literally corresponds to "okay"), the listener reasons backward about which goal would most likely produce such an exaggeration in the negative direction. An honest speaker with 3 hearts would rarely say "terrible." A nice speaker would almost never say "terrible." A mean speaker might say "terrible" even if they felt 3 hearts. So observing "terrible" with 3 hearts should strongly update toward the "mean" goal.
+
+Concept dependencies:
+- matt_skill: Matt's intrinsic writing skill
+- matt_effort: How much effort Matt put into the review
+- review_quality: Depends on matt_skill and matt_effort
+- larry_hearts: Larry's actual feeling (conditioned at 3), generally depends on review_quality
+- larry_goal: Larry's communicative goal (prior draw)
+- word_valences: A fixed mapping of each word to its valence position (terrible=1, bad=2, okay=3, good=4, amazing=5)
+- larry_said: Larry's utterance, depends on larry_hearts, larry_goal, and word_valences via literal_meaning
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- matt_skill
+- matt_effort
+- review_quality
+  - depends on: matt_skill, matt_effort
+- larry_hearts
+  - depends on: review_quality
+- larry_goal
+- larry_said
+  - depends on: larry_hearts, larry_goal
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```webppl
+// Helper: map each word to its heart-level meaning
+var wordHearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+};
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Prior for Larry's goal
+var larryGoalPrior = function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+};
+
+// Distribution over what Larry says given his hearts and goal
+var larrySaidDist = function(hearts, goal) {
+  // Compute log-probability for each word based on goal
+  var logProbs = map(function(w) {
+    var lm = literal_meaning({word: w, hearts: hearts});
+    var wordH = wordHearts[w];
+    var shift = 0;
+    if (goal === 'nice') {
+      // Nice speakers boost positive words: add bonus for words above their feeling
+      shift = 0.3 * (wordH - hearts);
+    } else if (goal === 'mean') {
+      // Mean speakers boost negative words: add bonus for words below their feeling
+      shift = 0.3 * (hearts - wordH);
+    }
+    // For honest, no shift
+    // Combine literal meaning match with goal-driven shift
+    var score = lm + shift;
+    // Apply softmax-like transformation
+    return Math.max(score, 0.01);
+  }, words);
+
+  // Normalize to get probabilities
+  var total = sum(logProbs);
+  var probs = map(function(x) { return x / total; }, logProbs);
+
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // Matt's skill and effort
+  var mattSkill = mem(function() { return Beta(2, 2)(); });
+  var mattEffort = mem(function() { return Beta(2, 2)(); });
+
+  // Review quality (continuous 0-1)
+  var reviewQuality = mem(function() {
+    return clamp(mattSkill * 0.6 + mattEffort * 0.4 + Gaussian(0, 0.1), 0, 1);
+  });
+
+  // Larry's hearts: maps review quality to 1-5 scale with some noise
+  var larryHearts = mem(function() {
+    var raw = reviewQuality * 4 + 1 + Gaussian(0, 0.5);
+    return clamp(Math.round(raw), 1, 5);
+  });
+
+  // Larry's goal
+  var larryGoal = mem(larryGoalPrior);
+
+  // What Larry said
+  var said = larrySaidDist(larryHearts('larry'), larryGoal);
+
+  return {
+    larry_hearts: larryHearts('larry'),
+    larry_goal: larryGoal,
+    larry_said: said
+  };
+};
+
+// CONDITIONS
+// Larry actually felt that Matt's review deserved 3 out of 5 hearts.
+condition(larry_hearts == 3);
+// "Your review was terrible," Larry said to Matt.
+observe(larry_said, "terrible");
+
+// QUERIES
+Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest?
+  larry_goal == "honest"
+
+Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice?
+  larry_goal == "nice"
+
+Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean?
+  larry_goal == "mean"
+```
+<END_SCRATCHPAD>

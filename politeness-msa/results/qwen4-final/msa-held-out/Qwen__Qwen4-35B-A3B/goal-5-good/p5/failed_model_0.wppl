@@ -1,0 +1,81 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmppq5s9uil.wppl:66
+
+65|             }, words)
+66|             return categorical(words, scores)
+    -------------------^
+67|         } else if (goal === 'nice') {
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Henry's actual feeling about the song, from 1 heart (worst) to 5 hearts (best).
+    var henry_hearts = mem(function({person}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Henry's communicative goal when speaking to George.
+    var henry_goal = mem(function({person}) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    })
+
+    // The words Henry could use to describe the song.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Henry's hearts and goal, what word does he say?
+    // Uses literal_meaning to determine how well each word matches the feeling,
+    // then adjusts the distribution based on the communicative goal.
+    var henry_said = function({hearts, goal}) {
+        if (goal === 'honest') {
+            // Say the word that best matches true feeling
+            var scores = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: hearts}), 4) + 0.001
+            }, words)
+            return categorical(words, scores)
+        } else if (goal === 'nice') {
+            // Inflate perception: pretend the song was better than it truly was
+            var inflated_hearts = Math.min(hearts + 1, 5)
+            var nice_scores = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: inflated_hearts}), 4) + 0.001
+            }, words)
+            return categorical(words, nice_scores)
+        } else {
+            // Mean: deflate perception: pretend the song was worse than it truly was
+            var deflated_hearts = Math.max(hearts - 1, 1)
+            var mean_scores = map(function(word) {
+                return Math.pow(literal_meaning({word: word, hearts: deflated_hearts}), 4) + 0.001
+            }, words)
+            return categorical(words, mean_scores)
+        }
+    }
+
+    // CONDITIONS
+    // Henry actually felt that George's song deserved 5 out of 5 hearts.
+    condition(henry_hearts('henry') == 5)
+    // "Your song was good," Henry said to George.
+    observe(henry_said({hearts: henry_hearts('henry'), goal: henry_goal('henry')}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Henry said, how likely do you think it is that Henry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Henry said, how likely do you think it is that Henry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Henry said, how likely do you think it is that Henry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: henry_goal('henry') == 'honest',
+        query2: henry_goal('henry') == 'nice',
+        query3: henry_goal('henry') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

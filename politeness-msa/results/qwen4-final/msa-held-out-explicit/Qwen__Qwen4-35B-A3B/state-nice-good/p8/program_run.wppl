@@ -1,0 +1,128 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Based on the Rational Speech Act framework for politeness/honesty in communication.
+
+// Helper: sample a point on the simplex via independent gamma draws
+var sampleDirichlet = function(concentrations) {
+    var gammas = map(function(c) { return Math.exp(gaussian(0, 1)) * c }, concentrations);
+    var total = sum(gammas);
+    return map(function(g) { return g / total }, gammas);
+};
+
+// felt_hearts: Bill's actual feeling about the dance, 1-5 hearts, uniform prior
+var felt_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+});
+
+// goal_weights: [honesty, niceness, meanness] drawn from a Dirichlet
+var goal_weights = mem(function() {
+    return sampleDirichlet([1, 1, 1]);
+});
+
+// wanted_to_be_nice: whether Bill's niceness weight is relatively high
+var wanted_to_be_nice = function(person) {
+    var w = goal_weights();
+    // Niceness is the second element; "wanted to be nice" means niceness weight > average of all three
+    var avg = mean(w);
+    return w[1] > avg;
+};
+
+// utterance_distribution: given felt hearts and goal weights, compute distribution over utterances
+// Uses factor-based approach inside Infer to build a proper distribution
+var utterance_distribution = function(felt_h, weights) {
+    return Infer({method: 'enumerate', model: function() {
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+        var utterance_hearts = [1, 2, 3, 4, 5];
+        var honesty_w = weights[0];
+        var niceness_w = weights[1];
+        var meanness_w = weights[2];
+        var temperature = 1.0;
+
+        var chosen_utterance = uniformDraw(utterances);
+        var u_hearts = utterance_hearts[_.indexOf(utterances, chosen_utterance)];
+
+        // Honesty: how well does this utterance match true feeling? (uses literal_meaning helper)
+        var honesty_score = literal_meaning({word: chosen_utterance, hearts: felt_h});
+        // Niceness: higher when utterance is more positive than true feeling (makes listener feel good)
+        var niceness_utility = Math.max(0, (u_hearts - felt_h) / 4.0);
+        // Meanness: higher when utterance is more negative than true feeling (makes listener feel bad)
+        var meanness_utility = Math.max(0, (felt_h - u_hearts) / 4.0);
+
+        var utility = honesty_w * honesty_score + niceness_w * niceness_utility + meanness_w * meanness_utility;
+        factor(utility / temperature);
+
+        return chosen_utterance;
+    }});
+};
+
+// said: the utterance Bill produces, given his feeling and goals
+var said = function(args) {
+    var fh = felt_hearts();
+    var gw = goal_weights();
+    return utterance_distribution(fh, gw);
+};
+
+var model = function() {
+    // Draw latent variables (cached within each world)
+    var fh = felt_hearts();
+    var gw = goal_weights();
+
+    // CONDITIONS
+    // Bill wanted to be nice.
+    condition(wanted_to_be_nice('bill'));
+    // "Your dance was good," Bill said to Tom.
+    observe(said({speaker: 'bill', listener: 'tom'}), "good");
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's dance?
+    return {
+        query1: felt_hearts()
+    };
+};
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,129 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpwvvjzrwx.wppl:135
+
+134|   // "Your monologue was bad," Peter said to Ed.
+135|   observe(peter_utterance({speaker: 'peter', listener: 'ed', hearts: 3}), "bad")
+     --^
+136|
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016), Probabilistic Pragmatics; Xu et al. (2009) utility-based signal selection
+
+var model = function() {
+
+  // ---- Helper: draw a goal weight from a prior ----
+  // Each goal weight is drawn independently from a Beta-like distribution,
+  // represented as a continuous value in [0, 1] reflecting how much that goal matters.
+  var goalWeightPrior = function() {
+    return beta(2, 2)  // Prior centered around 0.5, moderate spread
+  }
+
+  // Peter's goal weights for each communicative goal
+  var peter_goal_weight = mem(function(speaker, goal) {
+    return goalWeightPrior()
+  })
+
+  // ---- Hearts prior: Peter's private feeling about the monologue ----
+  // Scale from 1 heart (worst) to 5 hearts (best)
+  var heartsPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  }
+
+  // Peter's actual feeling about Ed's monologue (in hearts, 1-5)
+  var peter_hearts = mem(function(speaker) {
+    return heartsPrior()
+  })
+
+  // ---- Word valence: how positive/negative each word makes the listener feel ----
+  // Niceness score: how much saying this word makes the listener feel good (0-1 scale)
+  // Meanness score: how much saying this word makes the listener feel bad (0-1 scale)
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  var wordNiceness = {
+    'terrible': 0.0,
+    'bad':      0.25,
+    'okay':     0.5,
+    'good':     0.75,
+    'amazing':  1.0
+  }
+
+  var wordMeanness = {
+    'terrible': 1.0,
+    'bad':      0.75,
+    'okay':     0.5,
+    'good':     0.25,
+    'amazing':  0.0
+  }
+
+  // ---- Utterance utility computation ----
+  // For each candidate word, compute a weighted utility combining:
+  //   - Honesty: literal_meaning(word, hearts) — how accurately the word matches the true feeling
+  //   - Niceness: wordNiceness[word] — how positively the listener would feel hearing it
+  //   - Meanness: wordMeanness[word] — how negatively the listener would feel hearing it
+  // The total utility is the weighted sum of these three components.
+  var utteranceUtility = function({speaker, word}) {
+    var hearts = peter_hearts(speaker)
+    var honesty_utility = literal_meaning({word: word, hearts: hearts})
+    var niceness_utility = wordNiceness[word]
+    var meanness_utility = wordMeanness[word]
+
+    var honest_weight = peter_goal_weight(speaker, 'honest')
+    var nice_weight = peter_goal_weight(speaker, 'nice')
+    var mean_weight = peter_goal_weight(speaker, 'mean')
+
+    return honest_weight * honesty_utility +
+           nice_weight * niceness_utility +
+           mean_weight * meanness_utility
+  }
+
+  // ---- Softmax temperature for utterance choice ----
+  var softmax_temperature = 1.0
+
+  // ---- Peter's utterance distribution ----
+  // Given his feeling and goals, Peter chooses among words via a softmax over utilities.
+  // Returns a distribution object so that observe(..., "bad") can call .score("bad").
+  var peter_utterance = function({speaker, listener, hearts}) {
+    var utilities = map(function(w) {
+      return utteranceUtility({speaker: speaker, word: w})
+    }, words)
+
+    // Softmax: probability proportional to exp(utility / temperature)
+    var max_util = max(function(w) { return w }, utilities)
+    var shifted = map(function(u) { return Math.exp((u - max_util) / softmax_temperature) }, utilities)
+    var total = sum(shifted)
+    var probs = map(function(s) { return s / total }, shifted)
+
+    // Return a categorical distribution object (not a sample)
+    return categorical({vs: words, ps: probs})
+  }
+
+  // CONDITIONS
+  // Peter actually felt that Ed's monologue deserved 3 out of 5 hearts.
+  condition(peter_hearts('peter') == 3)
+  // "Your monologue was bad," Peter said to Ed.
+  observe(peter_utterance({speaker: 'peter', listener: 'ed', hearts: 3}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Peter said, how likely do you think it is that Peter's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Peter said, how likely do you think it is that Peter's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Peter said, how likely do you think it is that Peter's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: peter_goal_weight('peter', 'honest'),
+    query2: peter_goal_weight('peter', 'nice'),
+    query3: peter_goal_weight('peter', 'mean')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,79 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Sean has a true feeling about Chris's movie, measured on a 1-to-5 heart scale. Since Sean actually saw the movie, his internal rating is drawn from some distribution over {1,2,3,4,5} reflecting his genuine opinion. Here we condition that it was 5 hearts.
+
+Sean then needs to decide what to say to Chris. He has a communicative goal, which can be 'honest', 'nice', or 'mean'. The goal is chosen before he formulates his utterance. Given his goal and his true feeling, Sean selects one of five possible utterances: 'terrible', 'bad', 'okay', 'good', or 'amazing'. 
+
+The mapping from hearts to utterances depends on the goal:
+- If the goal is 'honest', Sean picks the utterance whose literal meaning best matches his true hearts level (using the `literal_meaning` function). He chooses stochastically in proportion to how well each word fits, so with 5 hearts he would almost always say 'amazing' but there is a small probability of saying adjacent words.
+- If the goal is 'nice', Sean tries to make Chris feel good regardless of his true opinion. He biases toward positive utterances ('good' or 'amazing'), perhaps choosing among them based on how close they are to his true feeling but weighted upward for positivity. Even if he truly thought the movie was terrible, a nice speaker might still say 'good' rather than hurt Chris's feelings.
+- If the goal is 'mean', Sean tries to make Chris feel bad. He biases toward negative utterances ('terrible' or 'bad'), even if his true feeling was positive.
+
+So when Sean said "bad" but actually felt 5 hearts, this is strong evidence against an honest goal (since an honest person with 5 hearts would virtually never say 'bad') and strong evidence for a mean goal (since a mean person would deliberately understate). It could also be weakly consistent with a non-nice goal if the nice speaker happened to pick a negative word by accident, but that is unlikely.
+
+The model structure:
+1. Draw sean_hearts from a prior over {1,...,5}.
+2. Draw sean_goal from a prior over {'honest','nice','mean'} (roughly equal).
+3. Given sean_hearts and sean_goal, draw the utterance from a distribution over {'terrible','bad','okay','good','amazing'} where the probabilities depend on how well each word matches the true hearts AND how well each word aligns with the goal direction.
+
+For step 3, we can use `literal_meaning({word: w, hearts: h})` to get how well word w describes feeling h. Then modulate by the goal:
+- Honest: probability proportional to literal_meaning(word, hearts)
+- Nice: probability proportional to literal_meaning(word, hearts) * bonus_for_positive_words, where positive words get boosted
+- Mean: probability proportional to literal_meaning(word, hearts) * bonus_for_negative_words, where negative words get boosted
+
+Alternatively, for nice/mean goals, the speaker may override their true feeling entirely and just pick from the positive/negative end. We can model this as: with some probability the speaker follows their true feeling (like honest), and with some probability they follow their goal. Or more simply, we compute a score for each word that combines literal fit and goal alignment.
+
+Let me define it concretely: for each candidate word, compute a score = literal_meaning({word, hearts}) raised to some power times a goal-alignment factor. For honest, goal-alignment is 1 for all words. For nice, words like 'amazing' and 'good' get a multiplier > 1 while 'terrible' and 'bad' get a multiplier < 1. For mean, the reverse. The exact multipliers reflect how strongly the goal influences speech.
+
+Given the condition that hearts = 5 and the observation that Sean said "bad", the posterior over goals will be computed by Bayesian inference.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- sean_hearts
+- sean_goal
+  - depends on: sean_hearts (no, independent prior)
+- utterance_distribution
+  - depends on: sean_hearts, sean_goal
+- sean_said
+  - depends on: utterance_distribution
+</START_CONCEPT_TRACE>
+
+Wait, let me reconsider the concept trace. Looking at the language-to-code parse:
+
+- `sean_hearts('chris_movie')` — the true hearts value
+- `sean_said()` — returns a distribution over what Sean could say, conditioned on hearts and goal
+- `sean_goal()` — returns the goal
+
+The dependencies should be:
+- sean_hearts: base draw
+- sean_goal: base draw (independent of hearts)
+- sean_said: depends on sean_hearts and sean_goal (it's a distribution given those)
+
+But since sean_said is defined as a function that internally draws goal and uses hearts, let me think about the right structure. Actually, looking at the code pattern, `sean_said()` should return a distribution over utterances given the current values of hearts and goal in the model. And `sean_goal()` should return the current goal.
+
+Let me restructure:
+
+<START_CONCEPT_TRACE>
+- sean_hearts
+- sean_goal
+- utterance_distribution
+  - depends on: sean_hearts, sean_goal
+- sean_said
+  - depends on: utterance_distribution
+</START_CONCEPT_TRACE>
+
+Hmm, but sean_said is used with observe() so it needs to return a distribution. Let me look at the example patterns more carefully. In the apple example, `speaker(access, observed)` returns a distribution over utterances. So `sean_said()` should similarly return a distribution. But it needs access to sean_hearts and sean_goal which are drawn in the model via mem(). 
+
+Actually, looking at the diving example, `beat(...)` and `lost(...)` are functions that return booleans and are used with condition(). They internally reference other functions. The pattern seems to be that these are functions defined above the model that take arguments and return distributions/values, using cache() and mem() internally.
+
+Let me revise my understanding. The functions like `sean_hearts`, `sean_goal`, `sean_said` are defined as top-level functions (not inside the model). They use `mem()` for random draws so they stay consistent within a single sample. `sean_said()` returns a distribution (so it can be used with `observe`).
+
+Revised concept trace:
+
+<START_CONCEPT_TRACE>
+- sean_hearts
+- sean_goal
+- sean_said
+  - depends on: sean_hearts, sean_goal
+</START_CONCEPT_TRACE>
+<END_SCRATCHPAD>

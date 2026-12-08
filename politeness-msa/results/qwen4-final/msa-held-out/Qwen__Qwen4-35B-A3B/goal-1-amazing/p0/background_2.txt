@@ -1,0 +1,131 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, Jake has a true internal feeling about Kevin's review (measured in hearts from 1 to 5), but he communicates something to Kevin. We need to model how Jake chooses what to say based on his true feelings and his goal.
+
+Jake's true feeling is drawn from some distribution over heart values (1-5). Here we condition it to be 1 heart (worst).
+
+Jake has a goal that influences what he says. His possible goals are: "honest" (say what he truly thinks), "nice" (say something positive regardless of true feeling), or "mean" (say something negative regardless of true feeling, perhaps to hurt Kevin's feelings by being sarcastically negative or overly critical).
+
+Given Jake's goal and his true hearts, Jake produces an utterance. The utterance scale matches the hearts scale: terrible (1 heart), bad (2 hearts), okay (3 hearts), good (4 hearts), amazing (5 hearts).
+
+An honest speaker would say something matching their true feeling. A nice speaker would say something positive (good or amazing) regardless of their true feeling. A mean speaker might say something very negative (terrible) even if the true feeling isn't that bad, or might be sarcastic.
+
+The key reasoning: Jake felt 1 heart (terrible) but said "amazing." This is a huge discrepancy. If Jake were honest, he would have said "terrible." Since he said "amazing" instead, this strongly suggests his goal was NOT honest. Saying "amazing" when you feel terrible could be a "nice" goal (trying to spare Kevin's feelings by lying positively) or could be a "mean" goal (being sarcastic). We need to model the probability of each utterance given each goal and each true feeling.
+
+For the literal meaning mapping: terrible=1, bad=2, okay=3, good=4, amazing=5.
+
+The speaker model works as follows:
+- Each goal has a prior probability.
+- Given a goal and true hearts, the speaker chooses an utterance with some probability. An honest speaker mostly says the word matching their hearts (with some noise). A nice speaker tends to say positive words. A mean speaker might say negative words or be sarcastic.
+
+We observe that Jake said "amazing" and condition that his hearts = 1. Then we query the posterior over his goal.
+
+- jakes_hearts
+  - depends on: nothing (prior over 1-5)
+
+- jakes_goal
+  - depends on: nothing (prior over honest, nice, mean)
+
+- jakes_speech
+  - depends on: jakes_hearts, jakes_goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- jakes_hearts
+
+- jakes_goal
+
+- jakes_speech
+  - depends on: jakes_hearts, jakes_goal
+</END_CONCEPT_TRACE>
+
+```webppl
+var heartsToWord = function(hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return words[hearts - 1];
+};
+
+var wordToHearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    return words.indexOf(word) + 1;
+};
+
+// Prior over Jake's true feeling (1-5 hearts)
+var jakes_hearts = function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+// Prior over Jake's goal
+var jakes_goal = function() {
+    return categorical([0.6, 0.25, 0.15], ['honest', 'nice', 'mean']);
+};
+
+// Probability distribution over what Jake says given his true hearts and goal
+var speechDist = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var trueWord = heartsToWord(hearts);
+
+    if (goal === 'honest') {
+        // Mostly says the word matching their feeling, with some noise
+        var probs = map(words, function(w) {
+            var wHearts = wordToHearts(w);
+            var distance = Math.abs(wHearts - hearts);
+            if (distance === 0) return 0.7;
+            if (distance === 1) return 0.15;
+            return 0.05;
+        });
+        var total = sum(probs);
+        return categorical(map(probs, function(p) { return p / total; }), words);
+    } else if (goal === 'nice') {
+        // Tends to say positive things (good or amazing), sparing the listener's feelings
+        var probs = map(words, function(w) {
+            var wHearts = wordToHearts(w);
+            if (wHearts >= 4) return 0.4;  // good or amazing
+            if (wHearts === 3) return 0.15; // okay
+            return 0.025;                   // terrible or bad
+        });
+        var total = sum(probs);
+        return categorical(map(probs, function(p) { return p / total; }), words);
+    } else { // mean
+        // Says negative things to bring Kevin down, or is sarcastic
+        var probs = map(words, function(w) {
+            var wHearts = wordToHearts(w);
+            if (wHearts <= 2) return 0.4;   // terrible or bad
+            if (wHearts === 3) return 0.1;  // okay
+            if (wHearts === 4) return 0.15; // good (could be sarcastic)
+            return 0.2;                      // amazing (sarcastic, to mock Kevin)
+        });
+        var total = sum(probs);
+        return categorical(map(probs, function(p) { return p / total; }), words);
+    }
+};
+
+var jakes_speech = function(params) {
+    var hearts = mem(function() { return jakes_hearts(); });
+    var goal = mem(function() { return jakes_goal(); });
+    return speechDist(hearts, goal);
+};
+
+var model = function() {
+    // CONDITIONS
+    // Jake actually felt that Kevin's review deserved 1 out of 5 hearts.
+    condition(jakes_hearts() == 1);
+
+    // "Your review was amazing," Jake said to Kevin.
+    observe(jakes_speech({speaker: 'jake', listener: 'kevin'}), "amazing");
+
+    // QUERIES
+    // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest?
+    var goal = mem(function() { return jakes_goal(); });
+    goal === "honest";
+
+    // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice?
+    goal === "nice";
+
+    // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean?
+    goal === "mean";
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

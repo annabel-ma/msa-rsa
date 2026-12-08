@@ -1,0 +1,121 @@
+# score: 7.0
+<START_SCRATCHPAD>
+The scenario involves a speaker (Ann) who tasted Diana's cookie and must choose a word to describe it. The underlying model has several causal layers:
+
+**Actual feeling:** Ann's true assessment of the cookie is captured as a number of hearts on a 1-to-5 scale, where 1 heart means terrible and 5 hearts means amazing. This represents how good she genuinely thought the cookie was. In this case, it is conditioned to be 3 hearts.
+
+**Goals:** Before choosing a word, Ann has internal goals that shape her communication. She may prioritize being honest (telling Diana the truth about the cookie), being nice (saying something that makes Diana feel good), or being mean (saying something that makes Diana feel bad). These goals are drawn from a categorical distribution with roughly equal prior probability across the three options. The relative weight of each goal varies by person and situation.
+
+**Utterance selection:** Given her actual feeling (hearts) and her dominant goal, Ann selects one of five possible words: "terrible," "bad," "okay," "good," or "amazing." Each word maps to a range of hearts values — for instance, "terrible" corresponds most naturally to 1 heart and "amazing" to 5 hearts. The `literal_meaning` function captures how well each word describes a given hearts level (e.g., `literal_meaning({word: 'good', hearts: 3})` gives a value between 0 and 1 indicating how aptly "good" describes 3 hearts).
+
+When Ann's goal is honesty, she chooses a word in proportion to how literally accurate it is for her true feeling — words whose literal meaning score is higher for her actual hearts value are more likely to be chosen. When her goal is niceness, she shifts toward words that would make the hearer feel better than the truth warrants — she upweights words that are more positive than her true feeling justifies. When her goal is meanness, she shifts toward words that are harsher than warranted.
+
+**Observation:** We observe that Ann said "good." A listener (or us) reasons backward: given that Ann felt 3 hearts, which goals would have made "good" a plausible choice? If honesty were the goal, "good" is moderately fitting for 3 hearts. If niceness were the goal, "good" might also fit because it flatters slightly above the midpoint. If meanness were the goal, "good" would be an unlikely choice since it doesn't align with making someone feel bad. The listener infers the posterior over goals by computing the likelihood of saying "good" under each goal hypothesis, weighted by the prior over goals.
+
+**Key relationships:**
+- Ann's hearts value is the ground truth about her experience.
+- Ann's goal determines her utterance strategy (honest, nice, or mean).
+- Ann's utterance is drawn from a distribution that depends on both her hearts and her goal, mediated by the `literal_meaning` scores of each candidate word at her hearts level, adjusted by the goal's directional bias.
+- Observing the utterance allows inference about which goal was active.
+
+<START_CONCEPT_TRACE>
+- hearts
+- goalPrior
+- literalMeanings
+- speaker_said
+  - depends on: hearts, goalPrior, literalMeanings
+</END_CONCEPT_TRACE>
+
+Wait, let me reconsider the concept trace. The functions called in the parse are `hearts`, `speaker_said`, and the queries reference `goal`. Let me restructure:
+
+<START_CONCEPT_TRACE>
+- hearts
+- goalPrior
+- speaker_said
+  - depends on: hearts, goalPrior, literalMeanings
+- goal
+  - depends on: goalPrior
+</END_CONCEPT_TRACE>
+
+Hmm, but `goal` should depend on things defined before it. Let me think about ordering more carefully. The concept trace should list concepts in dependency order, with named concepts appearing before their dependents.
+
+<START_CONCEPT_TRACE>
+- hearts
+- goalPrior
+- speaker_said
+  - depends on: hearts, goalPrior
+- goal
+  - depends on: goalPrior
+</END_CONCEPT_TRACE>
+
+Actually, looking at the examples more carefully, the concept trace lists the functions/variables that appear in the code, and their dependencies. Let me align with the style of the examples:
+
+<START_CONCEPT_TRACE>
+- hearts
+- goalPrior
+- speaker_said
+  - depends on: hearts, goalPrior
+- goal
+  - depends on: goalPrior
+</END_CONCEPT_TRACE>
+
+But wait — `goal` is queried directly, so it needs to be a variable in the model. And `speaker_said` needs to produce a distribution over words given hearts and goal. The goal itself is sampled from goalPrior. So the dependency structure is: goal depends on goalPrior; speaker_said depends on hearts and goal (and uses literal_meaning internally).
+
+Let me finalize:
+
+<START_CONCEPT_TRACE>
+- hearts
+- goalPrior
+- speaker_said
+  - depends on: hearts, goalPrior
+- goal
+  - depends on: goalPrior
+</END_CONCEPT_TRACE>
+
+Hmm, but `speaker_said` should depend on `goal` not `goalPrior` directly, since the goal is what drives the utterance. But `goal` is defined after... Let me look at the example patterns again.
+
+In the apple example, `speaker` depends on `belief` and `literalListener`, and `state` depends on `statePrior`. The trace lists them in order of definition.
+
+Let me re-examine. The functions in the code will be:
+1. `hearts(speaker)` - returns the hearts value
+2. Some prior for goals
+3. `speaker_said({speaker, hearts})` - returns distribution over words
+4. `goal` - the inferred goal
+
+The `speaker_said` function needs to internally sample a goal and then compute the word distribution. Or alternatively, goal is sampled separately and speaker_said takes it as input. Looking at the condition line: `observe(speaker_said({speaker: 'ann', hearts: 3}), "good")` — this suggests speaker_said takes speaker and hearts as arguments and returns a distribution over words. Inside, it would need to account for the goal.
+
+So the structure is: goal is drawn from goalPrior, and speaker_said depends on both hearts and goal. But the function signature only takes `{speaker, hearts}`. This means goal is drawn inside speaker_said or is a separate mem'd variable.
+
+Looking at the query `goal == 'honest'`, goal must be a variable in the model. So goal is likely a top-level model variable drawn from goalPrior, and speaker_said uses it.
+
+Let me revise:
+
+<START_CONCEPT_TRACE>
+- hearts
+- goalPrior  
+- speaker_said
+  - depends on: hearts, goalPrior
+- goal
+  - depends on: goalPrior
+</END_CONCEPT_TRACE>
+
+This still feels off. Let me just match the pattern from the examples precisely. In the diving example, `beat` depends on `overall_team_score`, and `lost` depends on `beat`. Functions are listed in dependency order.
+
+For our case:
+- `hearts` is a base variable (conditioned)
+- `goalPrior` is a base distribution
+- `goal` is drawn from goalPrior
+- `speaker_said` depends on hearts and goal (uses literal_meaning)
+
+<START_CONCEPT_TRACE>
+- hearts
+- goalPrior
+- goal
+  - depends on: goalPrior
+- speaker_said
+  - depends on: hearts, goal
+</END_CONCEPT_TRACE>
+
+Yes, this looks right. But the function call in the conditions is `speaker_said({speaker: 'ann', hearts: 3})` which doesn't pass goal explicitly. That's fine — goal can be a mem'd variable accessible within the model scope.
+
+<END_SCRATCHPAD>

@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     -------------------------^
+203| }
+
+    at /tmp/tmpib2kcuj4.wppl:7
+
+6| var max = function(f, ar){ 
+7|     return maxWith(f, ar)[1]
+   -----------^
+8| }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Matt's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We draw from a uniform prior over the five heart levels.
+    var matt_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether a person is honest (reports their true feelings without distortion).
+    // Binary property: either they want to be honest or they don't.
+    var honest = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // Given Matt's true hearts and whether he is being honest, what word does he say?
+    // When honest, Matt picks the word whose literal meaning best matches his actual hearts.
+    // When not honest, Matt may inflate or deflate his praise for social reasons.
+    var utterance_from_feeling = function({person, hearts}) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var is_honest = honest(person)
+        if (is_honest) {
+            // Honest speaker: choose the word that best describes his feeling.
+            // Use the literal_meaning function to score each word against his hearts.
+            var scores = map(function(word) {
+                return literal_meaning({word: word, hearts: hearts})
+            }, words)
+            // Pick the word with the highest match score; break ties uniformly.
+            var max_score = max(scores)
+            var best_words = filter(function(w) {
+                return literal_meaning({word: w, hearts: hearts}) === max_score
+            }, words)
+            return uniformDraw(best_words)
+        } else {
+            // Dishonest speaker: may shift the rating up or down.
+            // Model as choosing among all words with some bias toward exaggeration.
+            // Give higher probability to words that are more positive than the truth.
+            var raw_shift = hearts + uniformDraw([-1, 0, 1])
+            var shifted_hearts = Math.max(Math.min(raw_shift, 5), 1)
+            var scores = map(function(word) {
+                return literal_meaning({word: word, hearts: shifted_hearts})
+            }, words)
+            var max_score = max(scores)
+            var best_words = filter(function(w) {
+                return literal_meaning({word: w, hearts: shifted_hearts}) === max_score
+            }, words)
+            return uniformDraw(best_words)
+        }
+    }
+
+    // The pragmatic speaker model for Matt: returns a distribution over what Matt would say.
+    var speaker_matt = cache(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = matt_hearts('matt')
+            var utterance = utterance_from_feeling({person: 'matt', hearts: hearts})
+            factor(1)
+            return utterance
+        }})
+    })
+
+    // CONDITIONS
+    // Matt wanted to be honest.
+    condition(honest('matt'))
+    // "Your dance was amazing," Matt said to Larry.
+    observe(speaker_matt(), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's dance?
+    return {
+        query1: matt_hearts('matt')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,105 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmph7x_v0ax.wppl:100
+
+ 99|     var probs = map(function(s) { return s / total }, raw_scores)
+100|     return categorical({vs: utterance_options, ps: probs})
+     -----------^
+101|   })
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: maps each utterance to its implied heart level (1-5)
+var utterance_heart_level = function(utt) {
+  var utts = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var hearts = [1, 2, 3, 4, 5]
+  return utts[hearts.indexOf(utt)]
+}
+
+var model = function() {
+  // Mika's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior is uniform over all five levels.
+  var mika_felt_about_poem = mem(function({person, author}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal strengths for honesty, niceness, and meanness, drawn independently.
+  // Each is a continuous weight between 0 and 1 reflecting how much that goal matters.
+  var goal_strengths = mem(function({person}) {
+    return {
+      honesty: beta(2, 2),   // centered around 0.5, varies widely
+      niceness: beta(2, 2),
+      meanness: beta(2, 2)
+    }
+  })
+
+  // The five possible utterances Mika could choose from.
+  var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Mika chooses an utterance based on her true feeling and her communicative goals.
+  // Probability of each utterance is determined by a weighted combination of:
+  //   (1) Honesty utility: closeness of utterance's implied heart level to true feeling
+  //   (2) Niceness utility: whether saying this makes the author feel better than truth
+  //   (3) Meanness utility: whether saying this makes the author feel worse than truth
+  var mika_said = mem(function({person, author}) {
+    var felt = mika_felt_about_poem({person: person, author: author})
+    var goals = goal_strengths({person: person})
+
+    // Compute raw positive scores for each utterance option
+    var raw_scores = map(function(utt) {
+      var target = utterance_heart_level(utt)
+
+      // Honesty utility: how close the utterance is to the true feeling (Gaussian kernel)
+      var honesty_util = Math.exp(-Math.pow(target - felt, 2) / 2)
+
+      // Niceness utility: higher when the utterance implies a better rating than truth
+      var niceness_util = Math.max(0, target - felt) / 4
+
+      // Meanness utility: higher when the utterance implies a worse rating than truth
+      var meanness_util = Math.max(0, felt - target) / 4
+
+      // Weighted combination plus small baseline for uniform exploration
+      return goals.honesty * honesty_util +
+             goals.niceness * niceness_util +
+             goals.meanness * meanness_util +
+             0.01
+    }, utterance_options)
+
+    // Normalize scores into probabilities and draw via categorical
+    var total = sum(raw_scores)
+    var probs = map(function(s) { return s / total }, raw_scores)
+    return categorical({vs: utterance_options, ps: probs})
+  })
+
+  // Mika wanted to be nice: her niceness goal strength is high relative to other goals.
+  var wanted_to_be_nice = function(person) {
+    var goals = goal_strengths({person: person})
+    return goals.niceness > goals.honesty && goals.niceness > goals.meanness
+  }
+
+  // CONDITIONS
+  // Mika wanted to be nice.
+  condition(wanted_to_be_nice('mika'))
+  // "Your poem was bad," Mika said to Hailey.
+  observe(mika_said({person: 'mika', author: 'hailey'}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's poem?
+  return {
+    query1: mika_felt_about_poem({person: 'mika', author: 'hailey'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

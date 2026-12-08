@@ -1,0 +1,116 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Prior over Nathan's true feeling about the movie (1 heart = worst, 5 hearts = best)
+var nathan_hearts = function(person) {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over Nathan's communicative goal
+var goalPrior = function() {
+  return uniformDraw(['honest', 'nice', 'mean'])
+}
+
+// Speaker model: how Nathan chooses an utterance given his true feeling and goal
+// Returns a distribution over utterances
+var speakerModel = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var base_scores = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words)
+
+  // Adjust scores based on goal:
+  // honest: use literal meaning directly
+  // nice: boost positive words (good, amazing), suppress negative ones (terrible, bad)
+  // mean: boost negative words (terrible, bad), suppress positive ones (good, amazing)
+  var adjusted_scores = mapIndexed(function(i, score) {
+    if (goal == 'honest') {
+      return Math.max(score, 0.001)
+    } else if (goal == 'nice') {
+      // Nice speaker shifts toward more positive language
+      var bonus = i >= 3 ? 0.3 : (i <= 1 ? -0.3 : 0)
+      return Math.max(score + bonus, 0.001)
+    } else {
+      // Mean speaker shifts toward more negative language
+      var bonus = i <= 1 ? 0.3 : (i >= 3 ? -0.3 : 0)
+      return Math.max(score + bonus, 0.001)
+    }
+  }, base_scores)
+
+  // Normalize to get probabilities
+  var total = sum(adjusted_scores)
+  var probs = map(function(s) { return s / total }, adjusted_scores)
+
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Draw Nathan's true feeling and communicative goal
+  var hearts = nathan_hearts('nathan')
+  var goal = goalPrior()
+
+  // CONDITIONS
+  // Nathan actually felt that Patrick's movie deserved 5 out of 5 hearts.
+  condition(nathan_hearts('nathan') == 5)
+
+  // "Your movie was okay," Nathan said to Patrick.
+  observe(Infer({model: function() {
+    var utterance = speakerModel(hearts, goal)
+    return utterance
+  }}), 'okay')
+
+  // QUERIES
+  // Query 1: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Nathan said, how likely do you think it is that Nathan's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

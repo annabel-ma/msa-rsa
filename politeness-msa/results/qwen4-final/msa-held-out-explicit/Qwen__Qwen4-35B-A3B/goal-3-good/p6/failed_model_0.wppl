@@ -1,0 +1,91 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpyxeq7nhk.wppl:53
+
+52|     var goalWeightsPrior = function() {
+53|         var raw = map(function(x) { return gamma({a: 1, b: 1}) }, [0, 0, 0])
+    -------------------------------------------^
+54|         var total = sum(raw)
+*/
+<START_WEBPPL_MODEL>
+// Model of Ed's pragmatic communication about Peter's monologue
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Ed could use, and the hearts value each word literally conveys.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Goal weights prior: draws a distribution over {honest, nice, mean}.
+    // Each goal has a weight drawn from a Dirichlet-like prior (symmetric).
+    var goalWeightsPrior = function() {
+        var raw = map(function(x) { return gamma({a: 1, b: 1}) }, [0, 0, 0])
+        var total = sum(raw)
+        return map(function(w) { return w / total }, raw)
+    }
+
+    // Ed's goal is sampled from the goal weight distribution.
+    var ed_goal = mem(function() {
+        var weights = goalWeightsPrior()
+        return categorical({ps: weights, vs: ['honest', 'nice', 'mean']})
+    })
+
+    // How much the "nice" or "mean" goal distorts the perceived hearts level.
+    // A larger shift means more distortion away from honesty.
+    var distortion_magnitude = mem(function() {
+        return gaussian(1.5, 0.5)
+    })
+
+    // Word probability given hearts and goal.
+    // For honest: uses literal_meaning to get how well each word matches the true feeling.
+    // For nice: shifts hearts upward so positive words become more likely.
+    // For mean: shifts hearts downward so negative words become more likely.
+    var wordProbability = function(hearts, goal) {
+        var shift = Math.abs(distortion_magnitude())
+        var effective_hearts = goal === 'nice' ? Math.min(hearts + shift, 5) :
+                               goal === 'mean' ? Math.max(hearts - shift, 1) :
+                                                 hearts
+        var ps = map(function(word) {
+            return Math.pow(literal_meaning({word: word, hearts: effective_hearts}), 3) + 0.01
+        }, words)
+        var total = sum(ps)
+        return map(function(p) { return p / total }, ps)
+    }
+
+    // Ed says a word drawn according to wordProbability given his true feeling and goal.
+    var ed_said = mem(function(hearts, goal) {
+        var ps = wordProbability(hearts, goal)
+        return categorical({ps: ps, vs: words})
+    })
+
+    // CONDITIONS
+    // Ed actually felt that Peter's monologue deserved 3 out of 5 hearts.
+    var hearts = 3
+    condition(hearts === 3)
+
+    // "Your monologue was good," Ed said to Peter.
+    observe(ed_said(hearts, ed_goal()), "good")
+
+    // QUERIES
+    // Query 1: Based on what Ed said, how likely do you think it is that Ed's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ed said, how likely do you think it is that Ed's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ed said, how likely do you think it is that Ed's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: ed_goal() === 'honest',
+        query2: ed_goal() === 'nice',
+        query3: ed_goal() === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

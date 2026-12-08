@@ -1,0 +1,105 @@
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics; Kim et al. (2018) "Literal meaning and speaker uncertainty"
+
+var model = function() {
+
+  // Molly's true feeling about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+  var molly_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The set of words Molly could use to describe the monologue.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Goal weights: how much each goal matters for this person in this situation.
+  // Each weight is drawn independently from a Beta(2,2) distribution over [0, 1], centered around 0.5.
+  var goal_weights = mem(function(person) {
+    return {
+      honest: beta(2, 2),
+      nice:   beta(2, 2),
+      mean:   beta(2, 2)
+    }
+  })
+
+  // How well each word matches Molly's true feeling (honesty utility).
+  // literal_meaning({word: w, hearts: h}) returns a value between 0 and 1.
+  var honesty_utility = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // Niceness utility: how positive/flattering the word is, regardless of truth.
+  // We use the literal_meaning with maximum hearts (5) as a proxy for how positive a word sounds.
+  var niceness_utility = function(word) {
+    return literal_meaning({word: word, hearts: 5})
+  }
+
+  // Meanness utility: how negative/hurtful the word would be.
+  var meanness_utility = function(word) {
+    return 1 - niceness_utility(word)
+  }
+
+  // Molly chooses a word by sampling from a softmax over the weighted sum of utilities.
+  // Returns a proper distribution over words.
+  var molly_said = function() {
+    var hearts = molly_hearts('kara')
+    var weights = goal_weights('molly')
+
+    // Compute the combined utility for each candidate word.
+    var utilities = map(function(word) {
+      return weights.honest * honesty_utility(word, hearts) +
+             weights.nice   * niceness_utility(word) +
+             weights.mean   * meanness_utility(word)
+    }, words)
+
+    // Convert utilities to probabilities via softmax with temperature parameter.
+    var temperature = 1
+    var max_util = max(function(w) { return w }, utilities)
+    var exp_utilities = map(function(u) { return Math.exp((u - max_util) / temperature) }, utilities)
+    var total = sum(exp_utilities)
+    var probs = map(function(eu) { return eu / total }, exp_utilities)
+
+    // Use Infer to create a proper distribution that observe() can work with.
+    return Infer({method: 'enumerate', model: function() {
+      var chosen = categorical(probs, words)
+      return chosen
+    }})
+  }
+
+  // Infer which goal was dominant given what Molly said.
+  // Returns the posterior probability that each goal had the highest weight.
+  var molly_goal = function(goal_name) {
+    var weights = goal_weights('molly')
+    var w_honest = weights.honest
+    var w_nice   = weights.nice
+    var w_mean   = weights.mean
+
+    if (goal_name === 'honest') {
+      return w_honest >= w_nice && w_honest >= w_mean
+    } else if (goal_name === 'nice') {
+      return w_nice >= w_honest && w_nice >= w_mean
+    } else {
+      return w_mean >= w_honest && w_mean >= w_nice
+    }
+  }
+
+  // CONDITIONS
+  // Molly actually felt that Kara's monologue deserved 5 out of 5 hearts.
+  condition(molly_hearts('kara') == 5)
+  // "Your monologue was good," Molly said to Kara.
+  observe(molly_said(), "good")
+
+  // QUERIES
+  // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: molly_goal('honest'),
+    query2: molly_goal('nice'),
+    query3: molly_goal('mean')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

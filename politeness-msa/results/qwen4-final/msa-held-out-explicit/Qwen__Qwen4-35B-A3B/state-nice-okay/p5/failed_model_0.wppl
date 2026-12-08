@@ -1,0 +1,88 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 84: Did you mean var mean_score = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:276:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsInnerStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:268:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:263:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Possible utterances and their corresponding heart levels
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Heather's actual feeling about Grace's song, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Uniform prior since we have no information about the song's quality.
+    var actual_feeling_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goals that vary by person and situation.
+    // Each goal has a weight determining how much it influences word choice.
+    var goal_weights = mem(function(speaker) {
+        return {
+            honesty: gaussian(0.5, 0.2),   // How much they want to tell the truth
+            niceness: gaussian(0.3, 0.2),   // How much they want to make the person feel good
+            meanness: gaussian(0.0, 0.1)    // How much they want to make the person feel bad
+        }
+    })
+
+    // Whether a given communicative goal was active/dominant for this speaker.
+    var wanted_to_be_nice = function(speaker) {
+        return goal_weights(speaker).niceness > goal_weights(speaker).honesty &&
+               goal_weights(speaker).niceness > goal_weights(speaker).meanness
+    }
+
+    // Heather chooses what to say based on her true feeling and communicative goals.
+    // The probability of each utterance depends on:
+    //   - Honesty: how well the word matches her true feeling (via literal_meaning)
+    //   - Niceness: how positive the word is (makes listener feel good)
+    //   - Meanness: how negative the word is (makes listener feel bad)
+    var said = function({speaker, listener}) {
+        var feeling = actual_feeling_hearts(speaker)
+        var weights = goal_weights(speaker)
+        var scores = map(function(utt) {
+            var utt_h = utterance_hearts[utt]
+            // How accurately this word describes the true feeling (honesty component)
+            var honest_score = literal_meaning({word: utt, hearts: feeling})
+            // How positive this word is for the listener (niceness component)
+            var nice_score = (utt_h - 1) / 4
+            // How negative this word is for the listener (meanness component)
+            mean_score = (5 - utt_h) / 4
+            return weights.honesty * honest_score +
+                   weights.niceness * nice_score +
+                   weights.meanness * mean_score
+        }, utterances)
+        return categorical({vs: utterances, ps: scores})
+    }
+
+    // CONDITIONS
+    // Heather wanted to be nice.
+    condition(wanted_to_be_nice('heather'))
+    // "Your song was okay," Heather said to Grace.
+    observe(said({speaker: 'heather', listener: 'grace'}), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's song?
+    return {
+        query1: actual_feeling_hearts('heather')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

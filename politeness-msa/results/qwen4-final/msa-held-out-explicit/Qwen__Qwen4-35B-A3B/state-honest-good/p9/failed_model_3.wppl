@@ -1,0 +1,111 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp5vy3mkga.wppl:122
+
+121|     // "Your cake was good," Justine said to Kelly.
+122|     observe(justine_said, "good")
+     ----^
+123|
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act framework applied to politeness/honesty in communication.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible words Justine could use
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Justine's actual feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is slightly centered around moderate since most baked goods are neither excellent nor terrible.
+    var justine_hearts_prior = mem(function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // Communicative goal weights for Justine. These vary by person and situation.
+    // Each weight is drawn from a gaussian truncated to [0,1].
+    var honesty_weight = mem(function() {
+        return Math.max(0, Math.min(1, gaussian(0.5, 0.25)))
+    })
+
+    var niceness_weight = mem(function() {
+        return Math.max(0, Math.min(1, gaussian(0.5, 0.25)))
+    })
+
+    var meanness_weight = mem(function() {
+        return Math.max(0, Math.min(1, gaussian(0.5, 0.25)))
+    })
+
+    // Justine wanted to be honest: her honesty weight is high relative to other goals.
+    var wanted_to_be_honest = function(person) {
+        return honesty_weight() > niceness_weight() && honesty_weight() > meanness_weight()
+    }
+
+    // Justine's word choice depends on her true feeling and her communicative goals.
+    // For each candidate word, compute a utility combining:
+    //   - Honesty: how literally accurate the word is (literal_meaning)
+    //   - Niceness: how positively the word makes Kelly feel (prefer words better than truth)
+    //   - Meanness: how negatively the word makes Kelly feel (prefer words worse than truth)
+    // Then pick the word with highest weighted utility plus noise via softmax.
+    var justine_word_choice = mem(function() {
+        var hearts = justine_hearts_prior()
+        var h_wt = honesty_weight()
+        var n_wt = niceness_weight()
+        var m_wt = meanness_weight()
+
+        // Compute utilities for each word under each goal
+        var utilities = map(function(word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+
+            // Honesty utility: how well the word matches the true feeling
+            var honesty_util = lm
+
+            // Niceness utility: prefer words that make Kelly feel better than the truth
+            var niceness_util = (1 - lm) * (hearts / 5)
+
+            // Meanness utility: prefer words that make Kelly feel worse than the truth
+            var meanness_util = lm * ((5 - hearts) / 5)
+
+            // Combined utility is the weighted sum of all three goals
+            return h_wt * honesty_util + n_wt * niceness_util + m_wt * meanness_util
+        }, words)
+
+        // Choose word via softmax with temperature to allow some stochasticity
+        var temp = 0.3
+        var max_util = max(function(w) {return w}, utilities)
+        var exp_utilities = map(function(u) {return Math.exp((u - max_util) / temp)}, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) {return e / total}, exp_utilities)
+
+        return categorical({vs: words, ps: probs})
+    })
+
+    // justine_said is a function that returns the chosen word (for use with observe)
+    var justine_said = function() {
+        return justine_word_choice()
+    }
+
+    // CONDITIONS
+    // Justine wanted to be honest.
+    condition(wanted_to_be_honest('justine'))
+    // "Your cake was good," Justine said to Kelly.
+    observe(justine_said, "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Justine actually felt about Kelly's cake?
+    return {
+        query1: justine_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

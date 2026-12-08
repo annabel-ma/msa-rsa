@@ -1,0 +1,117 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kara's true feeling about the poem (1 heart = worst, 5 hearts = best)
+    var karas_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior distribution over Kara's communicative goal when responding to Molly's question
+    var kara_goal_prior = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+    })
+
+    // Given Kara's goal and true feeling, compute probability distribution over utterances
+    // Returns a distribution object (so observe can call .score on it)
+    var kara_said = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = karas_hearts()
+            var goal = kara_goal_prior()
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var heart_index = hearts - 1
+
+            if (goal === 'honest') {
+                // Honest: say the word that best matches true feeling, with some noise
+                var probs = mapIndexed(function(i, w) {
+                    var distance = Math.abs(i - heart_index)
+                    return distance === 0 ? 0.7 : distance === 1 ? 0.2 : 0.033
+                }, words)
+                var total = sum(probs)
+                return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+            } else if (goal === 'nice') {
+                // Nice: tend toward positive words regardless of true feeling
+                var probs = mapIndexed(function(i, w) {
+                    var base_weight = i >= 3 ? 0.8 : 0.05
+                    var bonus = (heart_index >= 3 && i >= 3) ? 0.15 : 0
+                    return base_weight + bonus
+                }, words)
+                var total = sum(probs)
+                return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+            } else {
+                // Mean: tend toward negative words regardless of true feeling
+                var probs = mapIndexed(function(i, w) {
+                    var base_weight = i <= 1 ? 0.8 : 0.05
+                    var bonus = (heart_index <= 1 && i <= 1) ? 0.15 : 0
+                    return base_weight + bonus
+                }, words)
+                var total = sum(probs)
+                return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+            }
+        }})
+    }
+
+    // CONDITIONS
+    // Kara actually felt that Molly's poem deserved 5 out of 5 hearts.
+    condition(karas_hearts() == 5)
+
+    // "Your poem was terrible," Kara said to Molly.
+    observe(kara_said(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kara_goal_prior() === 'honest',
+        query2: kara_goal_prior() === 'nice',
+        query3: kara_goal_prior() === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,131 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, Nathan performed a tap dance and asked Patrick for feedback. Patrick had actually seen the performance and formed a genuine feeling about it on a 1-to-5 heart scale (1 = worst, 5 = best). When speaking to Nathan, Patrick has a communicative goal that influences what he says: he can aim to be honest (report his true feelings), nice (spare Nathan's feelings by being more positive than he feels), or mean (deliberately downplay the performance beyond what he feels).
+
+Patrick's actual feeling is drawn from some distribution over hearts. His goal is chosen based on social context — there are prior probabilities over each goal type. Given his actual feeling and his goal, Patrick selects an utterance from {terrible, bad, okay, good, amazing}. An honest speaker picks the word whose literal meaning best matches his true feeling (using the `literal_meaning` function which maps hearts to word appropriateness). A nice speaker tends to pick a more positive word than his true feeling warrants. A mean speaker tends to pick a more negative word than his true feeling warrants.
+
+The listener (Nathan) would reason backwards from the utterance to infer Patrick's goal, considering how likely each goal is given the observed word and the space of possible true feelings.
+
+Key causal structure:
+- Patrick's actual feeling (hearts) is drawn independently.
+- Patrick's goal (honest/nice/mean) is drawn from a prior.
+- Patrick's utterance depends on both his actual feeling and his goal.
+- The evidence tells us the actual feeling was 3 hearts and the utterance was "bad."
+- We want to infer the goal from these observations.
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+- goalPrior
+- utteranceDistribution
+  - depends on: heartsPrior, goalPrior, literal_meaning
+- said
+  - depends on: utteranceDistribution
+- hearts
+  - depends on: heartsPrior
+- goal
+  - depends on: goalPrior
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: prior over hearts (1-5), uniform
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+};
+
+// Prior over goals
+var goalPrior = function() {
+  return categorical([0.6, 0.3, 0.1], ["honest", "nice", "mean"]);
+};
+
+// Given hearts and goal, compute distribution over utterances
+var utteranceDistribution = function(hearts, goal) {
+  var words = ["terrible", "bad", "okay", "good", "amazing"];
+  // Map hearts to expected valence positions: 1->terrible, 5->amazing
+  // For each word, compute how well it fits the true feeling
+  var fitScores = map(function(w) {
+    // literal_meaning returns how well a word describes a feeling at given hearts
+    return literal_meaning({word: w, hearts: hearts});
+  }, words);
+
+  // Adjust based on goal
+  var adjustedScores;
+  if (goal === "honest") {
+    // Honest: use literal meaning directly
+    adjustedScores = fitScores;
+  } else if (goal === "nice") {
+    // Nice: boost words that are more positive than the true feeling
+    // Shift toward better words
+    adjustedScores = mapIndexed(function(i, score) {
+      // i=0 is terrible, i=4 is amazing
+      // If the word index is higher than what hearts suggests, boost it
+      var expectedIndex = hearts - 1; // 0-based
+      var shift = i - expectedIndex;
+      if (shift > 0) {
+        // Word is more positive than feeling - boost
+        return score * Math.exp(1.5 * shift);
+      } else {
+        return score;
+      }
+    }, words);
+  } else {
+    // Mean: boost words that are more negative than the true feeling
+    adjustedScores = mapIndexed(function(i, score) {
+      var expectedIndex = hearts - 1;
+      var shift = expectedIndex - i;
+      if (shift > 0) {
+        // Word is more negative than feeling - boost
+        return score * Math.exp(1.5 * shift);
+      } else {
+        return score;
+      }
+    }, words);
+  }
+
+  // Normalize to probabilities using softmax
+  var maxScore = max(function(x){return x;}, adjustedScores);
+  var expScores = map(function(s) { return Math.exp(s - maxScore); }, adjustedScores);
+  var sumExp = sum(expScores);
+  var probs = map(function(e) { return e / sumExp; }, expScores);
+
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // Draw Patrick's actual feeling
+  var hearts = mem(heartsPrior());
+
+  // Draw Patrick's goal
+  var goal = mem(goalPrior());
+
+  // Determine what Patrick said based on hearts and goal
+  var dist = utteranceDistribution(hearts, goal);
+  var said = sample(dist);
+
+  // CONDITIONS
+  // Patrick actually felt that Nathan's dance deserved 3 out of 5 hearts.
+  condition(hearts === 3);
+  // "Your dance was bad," Patrick said to Nathan.
+  observe(dist, "bad");
+
+  // QUERIES
+  // Return all variables for inference
+  return {goal: goal, hearts: hearts, said: said};
+};
+
+var samples = Infer({method: 'enumerate', model: model});
+
+// Query 1: How likely do you think it is that Patrick's goal was to be honest?
+var prob_honest = samples.filter(function(s) { return s.goal === "honest"; }).length / samples.length;
+probability("Query 1: Goal was honest", prob_honest);
+
+// Query 2: How likely do you think it is that Patrick's goal was to be nice?
+var prob_nice = samples.filter(function(s) { return s.goal === "nice"; }).length / samples.length;
+probability("Query 2: Goal was nice", prob_nice);
+
+// Query 3: How likely do you think it is that Patrick's goal was to be mean?
+var prob_mean = samples.filter(function(s) { return s.goal === "mean"; }).length / samples.length;
+probability("Query 3: Goal was mean", prob_mean);
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,202 @@
+# score: 6.0
+<START_SCRATCHPAD>
+The model describes a social communication scenario where Molly is asked by Kara for feedback on Kara's painting. The underlying causal structure involves Molly's private assessment of the painting, her social goals in responding, and the utterance she produces.
+
+Molly has a private feeling about the painting, represented as a number of hearts from 1 (terrible) to 5 (amazing). This is drawn from some prior distribution over how people might feel about someone else's artwork — perhaps uniformly or with a slight positive bias, since most people try not to be harshly negative by default.
+
+Molly then has several social goals that influence what she says: being honest (reporting her true opinion), being nice (making Kara feel good), and being mean (making Kara feel bad). Each of these goals has an associated weight that varies by person and situation. In this case, we are told Molly wanted to be mean, which means the "meanness" goal is activated or high.
+
+Given her hearts rating and her goals, Molly selects a word from the set {terrible, bad, okay, good, amazing}. A pragmatic speaker model determines her choice: each candidate word has a utility that depends on how well it matches her true feeling (honesty component) and how much it would make Kara feel good or bad (niceness/meanness components). The weights on these goals determine the trade-off. When meanness is prioritized, Molly is more likely to choose words that understate the quality of the painting relative to her true feelings.
+
+Kara observes Molly's utterance but does not know Molly's internal state or goals directly. A pragmatic listener (or observer) reasons backward: given that Molly said "bad," what hearts rating is most likely? The listener considers that if Molly wanted to be mean, she might have said something worse than she truly felt, so "bad" could correspond to a range of true feelings from low to moderate hearts.
+
+Key relationships:
+- Molly's true feeling (hearts) is drawn independently of her goals.
+- Molly's goals (honesty, niceness, meanness weights) are drawn; here we condition on meanness being high.
+- Molly's utterance depends on both her hearts and her goals through a pragmatic speaker model using literal_meaning to evaluate honesty, and a separate mechanism for niceness/meanness effects.
+- The query asks us to infer Molly's hearts given the observed utterance and the known goal.
+
+<START_CONCEPT_TRACE>
+- molly_hearts_prior
+- molly_goals
+- molly_wanted_to_be_mean
+- speaker_utility
+  - depends on: molly_hearts_prior, molly_goals, literal_meaning
+- molly_said_to_kara
+  - depends on: molly_hearts_prior, molly_goals, speaker_utility
+- molly_hearts_about_painting
+  - depends on: molly_hearts_prior, molly_goals, molly_said_to_kara
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: prior over Molly's true feeling (1-5 hearts)
+var molly_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+};
+
+// Helper: Molly's goals — returns {honesty, niceness, meanness} weights
+var molly_goals = function() {
+  var honesty = Gaussian({mu: 0.5, sigma: 0.2});
+  var niceness = Gaussian({mu: 0.5, sigma: 0.2});
+  var meanness = Gaussian({mu: 0.2, sigma: 0.2});
+  return {honesty: honesty, niceness: niceness, meanness: meanness}
+};
+
+// Condition: Molly wanted to be mean
+var molly_wanted_to_be_mean = function() {
+  var goals = molly_goals();
+  return goals.meanness > 0.5
+};
+
+// Speaker utility: given hearts and goals, compute log-probability of saying each word
+var speaker_utility = function(hearts, goals, word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var word_index = words.indexOf(word); // 0=terrible, 4=amazing
+  var hearts_index = hearts - 1; // 0-based
+  
+  // Honesty: how well the word matches true feeling
+  var honesty_score = literal_meaning({word: word, hearts: hearts});
+  
+  // Niceness: higher words make the person feel better
+  // Meanness: lower words make the person feel worse
+  var niceness_score = (word_index + 1) / 5; // proportion of positivity in the word
+  var meanness_score = 1 - niceness_score;
+  
+  // Combined utility
+  var total_weight = goals.honesty + goals.niceness + goals.meanness;
+  var utility = (goals.honesty * honesty_score + 
+                 goals.niceness * niceness_score + 
+                 goals.meanness * meanness_score) / total_weight;
+  
+  return utility
+};
+
+// What Molly said — a distribution over words given hearts and goals
+var molly_said_to_kara = function() {
+  var hearts = molly_hearts_prior();
+  var goals = molly_goals();
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var utilities = map(function(w) { return speaker_utility(hearts, goals, w); }, words);
+  // Convert utilities to probabilities via softmax-like approach
+  var max_u = max(function(x){return x}, utilities);
+  var exp_utilities = map(function(u) { return Math.exp(u * 5); }, utilities);
+  var sum_exp = sum(exp_utilities);
+  var probs = map(function(e) { return e / sum_exp; }, exp_utilities);
+  return categorical(probs, words)
+};
+
+// Query: Infer Molly's actual hearts
+var molly_hearts_about_painting = function() {
+  var hearts = molly_hearts_prior();
+  return hearts
+};
+
+// Model
+var model = function() {
+  var hearts = mem(molly_hearts_prior());
+  var goals = mem(molly_goals());
+  
+  // Condition: Molly wanted to be mean
+  condition(goals.meanness > 0.5);
+  
+  // Observe: Molly said "bad"
+  observe(speaker_utility_distribution(hearts, goals), "bad");
+  
+  return {hearts: hearts}
+};
+
+// We need a proper distribution function for observation
+var speaker_utility_distribution = function(hearts, goals) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var utilities = map(function(w) { return speaker_utility(hearts, goals, w); }, words);
+  var exp_utilities = map(function(u) { return Math.exp(u * 5); }, utilities);
+  var sum_exp = sum(exp_utilities);
+  var probs = map(function(e) { return e / sum_exp; }, exp_utilities);
+  return categorical(probs, words)
+};
+
+var model = function() {
+  var hearts = mem(molly_hearts_prior());
+  var goals = mem(molly_goals());
+  
+  // Condition: Molly wanted to be mean
+  condition(goals.meanness > 0.5);
+  
+  // Observe: Molly said "bad"
+  observe(speaker_utility_distribution(hearts, goals), "bad");
+  
+  return {hearts: hearts}
+};
+
+Infer({method: 'enumerate', model: model})
+```
+
+Wait, I have duplicate `model` definitions and the `speaker_utility_distribution` is defined after first use. Let me fix this properly:
+
+```javascript
+// Prior over Molly's true feeling (1-5 hearts)
+var molly_hearts_prior = cache(function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+});
+
+// Molly's goals — returns {honesty, niceness, meanness} weights
+var molly_goals = cache(function() {
+  var honesty = Gaussian({mu: 0.5, sigma: 0.2});
+  var niceness = Gaussian({mu: 0.5, sigma: 0.2});
+  var meanness = Gaussian({mu: 0.2, sigma: 0.2});
+  return {honesty: honesty, niceness: niceness, meanness: meanness}
+});
+
+// Speaker utility: given hearts and goals, compute score for saying each word
+var speaker_utility = function(hearts, goals, word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var word_index = words.indexOf(word);
+  
+  // Honesty: how well the word matches true feeling
+  var honesty_score = literal_meaning({word: word, hearts: hearts});
+  
+  // Niceness: higher words make the person feel better
+  var niceness_score = (word_index + 1) / 5;
+  // Meanness: lower words make the person feel worse
+  var meanness_score = 1 - niceness_score;
+  
+  // Combined utility normalized by total weight
+  var total_weight = goals.honesty + goals.niceness + goals.meanness;
+  var utility = (goals.honesty * honesty_score + 
+                 goals.niceness * niceness_score + 
+                 goals.meanness * meanness_score) / total_weight;
+  
+  return utility
+};
+
+// Distribution over what Molly could say given hearts and goals
+var speaker_distribution = function(hearts, goals) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var utilities = map(function(w) { return speaker_utility(hearts, goals, w); }, words);
+  // Softmax with temperature to convert utilities to probabilities
+  var scaled = map(function(u) { return u * 10; }, utilities);
+  var max_scaled = max(function(x) { return x; }, scaled);
+  var shifted = map(function(u) { return Math.exp(u - max_scaled); }, scaled);
+  var sum_shifted = sum(shifted);
+  var probs = map(function(s) { return s / sum_shifted; }, shifted);
+  return categorical(probs, words)
+};
+
+var model = function() {
+  var hearts = mem(molly_hearts_prior());
+  var goals = mem(molly_goals());
+  
+  // Condition: Molly wanted to be mean
+  condition(goals.meanness > 0.5);
+  
+  // Observe: Molly said "bad"
+  observe(speaker_distribution(hearts, goals), "bad");
+  
+  return {hearts: hearts}
+};
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

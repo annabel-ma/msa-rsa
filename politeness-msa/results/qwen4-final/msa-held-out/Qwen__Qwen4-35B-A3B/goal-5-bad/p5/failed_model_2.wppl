@@ -1,0 +1,78 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp1qo1jhx5.wppl:85
+
+84|     // "Your movie was bad," Sean said to Chris.
+85|     observe(sean_said_given_eff(eff), "bad")
+    ----^
+86|
+*/
+<START_WEBPPL_MODEL>
+// Sean's true feeling about Chris's movie, on a scale from 1 heart (worst) to 5 hearts (best).
+var sean_hearts = mem(function(who) {
+    return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+})
+
+// Sean's communicative goal: honest, nice, or mean.
+var sean_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+})
+
+// The set of words Sean could use.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given the goal and true hearts, compute effective hearts that drive word choice.
+// An honest speaker uses true hearts directly.
+// A nice speaker shifts upward (wants to make Chris feel good).
+// A mean speaker shifts downward (wants to hurt Chris's feelings).
+var effective_hearts = function(goal, hearts) {
+    var bonus_nice = uniformDraw([1, 2])       // nice speaker adds 1-2 hearts
+    var penalty_mean = uniformDraw([1, 2])     // mean speaker subtracts 1-2 hearts
+    return goal == 'nice' ? Math.min(hearts + bonus_nice, 5) :
+           goal == 'mean' ? Math.max(hearts - penalty_mean, 1) :
+                            hearts              // honest: no shift
+}
+
+// Given effective hearts, draw an utterance using literal_meaning to get word probabilities.
+var sean_said_given_eff = function(eff) {
+    var probs = map(function(w) {
+        return literal_meaning({word: w, hearts: eff})
+    }, words)
+    var total = sum(probs)
+    var norm_probs = map(function(p) { return p / total }, probs)
+    return categorical({vs: words, ps: norm_probs})
+}
+
+var model = function() {
+    var hearts = sean_hearts('chris_movie')
+    var goal = sean_goal()
+    var eff = effective_hearts(goal, hearts)
+
+    // CONDITIONS
+    // Sean actually felt that Chris's movie deserved 5 out of 5 hearts.
+    condition(sean_hearts('chris_movie') == 5)
+    // "Your movie was bad," Sean said to Chris.
+    observe(sean_said_given_eff(eff), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

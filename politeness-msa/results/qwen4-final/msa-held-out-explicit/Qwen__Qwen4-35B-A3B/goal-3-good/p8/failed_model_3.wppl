@@ -1,0 +1,89 @@
+/* ERROR:
+TypeError: t is not a function
+    at original-msa-replication/node_modules/webppl/src/util.js:44
+
+43|       while (t) {
+44|         t = t()
+    ------------^
+45|       }
+
+    at /tmp/tmpum04u80n.wppl:79
+
+78|         // Guard against any zero or NaN probabilities
+79|         var safeProbs = map(function(p) { return (isNaN(p) || p <= 0) ? 0.0001 : p }, probs)
+    ------------------------^
+80|         var safeTotal = sum(safeProbs)
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // Colin actually felt that Greg's app deserved some number of hearts (1=worst to 5=best).
+    var colins_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each communicative goal matters to Colin in this situation.
+    // Higher weight means the goal more strongly influences word choice.
+    var goal_weights = mem(function() {
+        return {
+            honest: gamma({shape: 2, scale: 0.5}),
+            nice: gamma({shape: 2, scale: 0.5}),
+            mean: gamma({shape: 2, scale: 0.5})
+        }
+    })
+
+    // Possible utterances Colin could use
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Colin's pragmatic word choice: softmax over combined goal utilities.
+    // literal_meaning returns how well a word describes a feeling of a given heart level (0 to 1).
+    var colin_said = cache(function() {
+        var hearts = colins_hearts()
+        var weights = goal_weights()
+        var utilities = map(function(utt) {
+            var lm = literal_meaning({word: utt, hearts: hearts})
+            // Honest: wants words that accurately reflect his feeling (high lm = good)
+            // Nice: wants words that make Greg feel good (low lm = makes him feel better by understating? No—nice means positive spin, so high lm helps Greg feel good)
+            // Mean: wants words that make Greg feel bad (low lm hurts Greg)
+            // Actually: nice = wants Greg to feel good, so Colin picks words with HIGH literal meaning (positive words)
+            //           mean = wants Greg to feel bad, so Colin picks words with LOW literal meaning (negative words)
+            return weights.honest * lm + weights.nice * lm - weights.mean * (1 - lm)
+        }, utterances)
+        var maxU = max(function(u) { return u }, utilities)
+        var expUtilities = map(function(u) { return Math.exp(u - maxU) }, utilities)
+        var total = sum(expUtilities)
+        var probs = map(function(eu) { return eu / total }, expUtilities)
+        // Guard against any zero or NaN probabilities
+        var safeProbs = map(function(p) { return (isNaN(p) || p <= 0) ? 0.0001 : p }, probs)
+        var safeTotal = sum(safeProbs)
+        var normalizedProbs = map(function(p) { return p / safeTotal }, safeProbs)
+        return categorical({vs: utterances, ps: normalizedProbs})
+    })
+
+    // Which goal dominates Colin's communication (highest weight wins).
+    var colin_goal = mem(function() {
+        var weights = goal_weights()
+        return argMax(function(goal) { return weights[goal] }, ['honest', 'nice', 'mean'])
+    })
+
+    // CONDITIONS
+    // Colin actually felt that Greg's app deserved 3 out of 5 hearts.
+    condition(colins_hearts() == 3)
+    // "Your app was good," Colin said to Greg.
+    observe(colin_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: colin_goal() == "honest",
+        query2: colin_goal() == "nice",
+        query3: colin_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,91 @@
+/* ERROR:
+Error: Parameter "alpha" should be of type "vector (0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmp6mm_driw.wppl:51
+
+50|     var goal_weights = mem(function() {
+51|       return dirichlet([1, 1, 1])
+    -------------^
+52|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Sean's true feeling about the app, on a hearts scale from 1 (worst) to 5 (best).
+    var sean_hearts = mem(function(person) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.3, 0.25]})
+    })
+
+    // Sean's communicative goals: honest, nice, mean.
+    // Weights drawn from a Dirichlet distribution over the simplex (sum to 1).
+    // Each weight represents how much that goal influenced the utterance choice.
+    var goal_weights = mem(function() {
+      return dirichlet([1, 1, 1])
+    })
+
+    // The five possible utterances Sean could use to describe the app.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Sean's true feeling (hearts) and goal weights, compute a score for each candidate utterance.
+    // The honest component rewards words whose literal meaning matches the true feeling.
+    // The nice component rewards words whose literal meaning exceeds the true feeling (making Chris feel better).
+    // The mean component rewards words whose literal meaning falls below the true feeling (making Chris feel worse).
+    var utterance_scores = function(hearts, weights) {
+      return map(function(utt) {
+        var lm = literal_meaning({word: utt, hearts: hearts})
+        var honest_component = Math.exp(-Math.pow(lm - hearts / 5, 2) * 8)
+        var nice_component = lm > hearts / 5 ? lm : 0
+        var mean_component = lm < hearts / 5 ? (1 - lm) : 0
+        return weights[0] * honest_component +
+               weights[1] * nice_component +
+               weights[2] * mean_component
+      }, utterances)
+    }
+
+    // Sean selects an utterance via a softmax over the scores computed above.
+    // Temperature controls stochasticity in the selection.
+    var speaker_utterance = mem(function(params) {
+      var person = params.person
+      var hearts = params.hearts
+      var weights = goal_weights()
+      var scores = utterance_scores(hearts, weights)
+      var temperature = 0.3
+      var scaled = map(function(s) { return s / temperature }, scores)
+      return categoricalFromLogWeights(scaled, utterances)
+    })
+
+    // Compute the posterior probability that each goal was the dominant one
+    // (i.e., had the highest weight among honest, nice, and mean).
+    var goal_probability = function(goal_index) {
+      var weights = goal_weights()
+      return weights[goal_index] >= weights[0] &&
+             weights[goal_index] >= weights[1] &&
+             weights[goal_index] >= weights[2]
+    }
+
+    // CONDITIONS
+    // Sean actually felt that Chris's app deserved 4 out of 5 hearts.
+    condition(sean_hearts('sean') == 4)
+    // "Your app was bad," Sean said to Chris.
+    observe(speaker_utterance({person: 'sean', hearts: 4}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: goal_probability(0),
+      query2: goal_probability(1),
+      query3: goal_probability(2)
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

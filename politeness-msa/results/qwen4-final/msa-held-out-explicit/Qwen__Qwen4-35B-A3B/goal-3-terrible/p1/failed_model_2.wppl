@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp2jr1k5s3.wppl:101
+
+100|   // "Your solo was terrible," Jake said to Kevin.
+101|   observe(speaker({hearts: hearts, honest_weight: state.honest_weight, nice_weight: state.nice_weight, mean_weight: state.mean_weight}), "terrible")
+     --^
+102|
+*/
+<START_WEBPPL_MODEL>
+// Prior over hearts rating (1-5 scale)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over each goal weight (positive values; higher = stronger influence on word choice)
+var honestWeightPrior = function() {
+  gamma({shape: 2, scale: 2})
+}
+
+var niceWeightPrior = function() {
+  gamma({shape: 2, scale: 2})
+}
+
+var meanWeightPrior = function() {
+  gamma({shape: 2, scale: 2})
+}
+
+// Words Jake could say, ordered from most negative to most positive
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Speaker model: given true hearts and goal weights, choose an utterance via softmax
+// over weighted goal contributions.
+// - Honesty pushes toward the word whose literal meaning best matches the hearts rating.
+// - Niceness pushes toward positive-sounding words regardless of true rating.
+// - Meanness pushes toward negative-sounding words regardless of true rating.
+var speaker = cache(function({hearts, honest_weight, nice_weight, mean_weight}) {
+  var log_probs = map(function(word) {
+    // How well this word honestly describes the feeling (0 to 1)
+    var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+    // Position-based scores for niceness and meanness (0 to 1 across word spectrum)
+    var idx = _.indexOf(words, word)
+    var nice_score = idx / (words.length - 1)   // 0 for terrible, 1 for amazing
+    var mean_score = 1 - nice_score              // 1 for terrible, 0 for amazing
+
+    // Combined utility: weighted sum of goal contributions
+    return honest_weight * honesty_score +
+           nice_weight * nice_score +
+           mean_weight * mean_score
+  }, words)
+
+  // Softmax over utilities to get word probabilities
+  categorical({vs: words, ps: map(function(lp) { return Math.exp(lp) }, log_probs)})
+})
+
+var model = function() {
+  // Draw latent variables
+  var hearts = heartsPrior()
+  var state = {
+    hearts: hearts,
+    honest_weight: honestWeightPrior(),
+    nice_weight: niceWeightPrior(),
+    mean_weight: meanWeightPrior()
+  }
+
+  // CONDITIONS
+  // Jake actually felt that Kevin's solo deserved 3 out of 5 hearts.
+  condition(hearts === 3)
+  // "Your solo was terrible," Jake said to Kevin.
+  observe(speaker({hearts: hearts, honest_weight: state.honest_weight, nice_weight: state.nice_weight, mean_weight: state.mean_weight}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: state.honest_weight,
+    query2: state.nice_weight,
+    query3: state.mean_weight
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

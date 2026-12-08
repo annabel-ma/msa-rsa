@@ -1,0 +1,85 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmph0lazmtf.wppl:96
+
+95|     // "Your presentation was bad," Colin said to Greg.
+96|     observe(colin_said({hearts: colin_felt_hearts('colin'), nice: wanted_to_be_nice('colin')}), "bad")
+    ----^
+97|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Colin's true feeling about the presentation, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We assume a uniform prior over the five levels since we have no information about the presentation quality.
+    var colin_felt_hearts = mem(function(athlete) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Colin wanted to be nice. We give a moderate prior toward wanting to be nice,
+    // since social contexts often involve niceness motivation.
+    var wanted_to_be_nice = mem(function(person) {
+      return flip(0.6)
+    })
+
+    // The set of words Colin could use to describe the presentation.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Colin's true feeling and whether he wanted to be nice, compute the distribution over words.
+    // If Colin wants to be nice, he inflates his rating: each word gets a boost proportional to how positive it is.
+    // If Colin does not want to be nice, he reports more honestly based on literal meaning.
+    var word_choice_distribution = function({hearts, nice}) {
+      // Compute literal meaning scores for each word given the true feeling.
+      var literal_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+      }, words)
+
+      // If Colin wants to be nice, add a bonus that shifts probability toward more positive words.
+      // The bonus is larger for more positive words (index 0=terrible, 1=bad, 2=okay, 3=good, 4=amazing).
+      var nice_bonus = mapIndexed(function(i, w) {
+        // Bonus increases linearly with positivity index, scaled by niceness strength.
+        return i * 0.15
+      }, words)
+
+      // Combine literal scores with niceness bonus.
+      var combined_scores = mapIndexed(function(i, score) {
+        return nice ? score + nice_bonus[i] : score
+      }, literal_scores)
+
+      // Normalize to get probabilities.
+      var total = sum(combined_scores)
+      var probs = map(function(s) { return s / total }, combined_scores)
+
+      return categorical({vs: words, ps: probs})
+    }
+
+    // Colin's utterance to Greg depends on his true feeling and niceness motivation.
+    var colin_said = function({hearts, nice}) {
+      return word_choice_distribution({hearts: hearts, nice: nice})
+    }
+
+    // CONDITIONS
+    // Colin wanted to be nice.
+    condition(wanted_to_be_nice('colin'))
+    // "Your presentation was bad," Colin said to Greg.
+    observe(colin_said({hearts: colin_felt_hearts('colin'), nice: wanted_to_be_nice('colin')}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Colin actually felt about Greg's presentation?
+    return {
+      query1: colin_felt_hearts('colin')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,125 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 133: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 5385,
+  lineNumber: 133,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+// Adapted for the cookie-tasting scenario with honesty/niceness/meanness goals.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // George's true feeling about the cookie on a 1-to-5 heart scale (1 = worst, 5 = best).
+    // Prior is uniform over the five levels since we have no prior information about the cookie quality.
+    var george_feeling_prior = mem(function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+    })
+
+    // The set of possible utterances George could use to describe the cookie.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // George's communicative goals: weights on being honest, nice, and mean.
+    // These vary from person to person and situation to situation.
+    // Each weight is drawn uniformly from a discrete set of values on [0, 1].
+    var goal_values = [0, 0.25, 0.5, 0.75, 1.0]
+    var george_goals = mem(function() {
+        return {
+            honesty: uniformDraw(goal_values),
+            niceness: uniformDraw(goal_values),
+            meanness: uniformDraw(goal_values)
+        }
+    })
+
+    // Whether George wanted to be honest: his honesty weight is the highest among the three goals.
+    var wanted_to_be_honest = function(person) {
+        var goals = george_goals()
+        return goals.honesty >= goals.niceness && goals.honesty >= goals.meanness
+    }
+
+    // Given George's true feeling (hearts) and his goals, compute the distribution over what he could say.
+    // He balances three goals:
+    //   - Honesty: how literally accurate the word is (using literal_meaning).
+    //   - Niceness: how positive the word is (makes Henry feel good).
+    //   - Meanness: how negative this word is (makes Henry feel bad).
+    // The utility of each word is a weighted sum of these goal scores.
+    // Returns a distribution so that observe() can call .score() on it.
+    var george_said_to_henry = function() {
+        var hearts = george_feeling_prior()
+        var goals = george_goals()
+
+        // Compute utility for each candidate word based on George's goals.
+        var utilities = mapIndexed(function(i, word) {
+            // How well this word describes George's true feeling (honesty component).
+            var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+            // How positive this word is as a rating (niceness component):
+            // higher-rated words are "nicer" to hear about someone's work.
+            var niceness_score = literal_meaning({word: word, hearts: 5})
+
+            // How negative this word is (meanness component):
+            // lower-rated words are "meaner" to hear about someone's work.
+            var meanness_score = literal_meaning({word: word, hearts: 1})
+
+            // Weighted combination of goals determines the utility of saying this word.
+            var utility = goals.honesty * honesty_score +
+                          goals.niceness * niceness_score +
+                          goals.meanness * meanness_score
+
+            return utility
+        }, words)
+
+        // Convert utilities to probabilities via softmax (add small epsilon to avoid zeros).
+        var max_utility = max(function(u) { return u }, utilities)
+        var exp_utilities = map(function(u) { return Math.exp(u - max_utility) + 0.001 }, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(eu) { return eu / total }, exp_utilities)
+
+        return categorical({vs: words, ps: probs})
+    }
+
+    // George's true feeling (the variable we want to infer).
+    var george_feeling = george_feeling_prior()
+
+    // CONDITIONS
+    // George wanted to be honest.
+    condition(wanted_to_be_honest('george'))
+    // "Your cookie was amazing," George said to Henry.
+    observe(george_said_to_henry(), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's cookie?
+    return {
+        query1: george_feeling
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**Key fixes:**
+
+1. **Replaced `Infer` + `factor` with `categorical`:** Instead of building an inner inference model with `factor(utility)` (which gave zero probability to most words), I now compute utilities directly, convert them to proper probabilities via a softmax transformation (`exp(u - max_u) + ε`, normalized), and return a `categorical` distribution. This guarantees every word has nonzero probability, so `observe(..., "amazing")` never zeroes out all particles.
+
+2. **Removed the intermediate `george_utterance_distribution` wrapper:** `george_said_to_henry` now directly computes and returns the distribution, avoiding unnecessary nesting.
+
+3. **Kept the same causal structure:** George's feeling → George's goals → utility-weighted word choice → observed utterance. The conditioning on `wanted_to_be_honest` ensures honesty is George's dominant goal, making "amazing" strong evidence for high hearts.
+<END_WEBPPL_MODEL>

@@ -1,0 +1,72 @@
+<START_WEBPPL_MODEL>
+// Helper: the set of words Molly could use and their "hearts" meaning (1=terrible to 5=amazing)
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var word_hearts = [1, 2, 3, 4, 5]
+
+// The prior over Molly's communicative goal. Most people lean toward honesty or niceness; meanness is rarer.
+var molly_goal_prior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+}
+
+// Given true hearts and a goal, compute the target hearts Molly aims to convey.
+// Honest: targets true hearts. Nice: boosts by ~2 hearts (capped at 5). Mean: reduces by ~2 hearts (floored at 1).
+var molly_target_hearts = function({hearts, goal}) {
+    var target = goal == 'honest' ? hearts :
+                 goal == 'nice' ? Math.min(hearts + 2, 5) :
+                                 Math.max(hearts - 2, 1)
+    return target
+}
+
+// Given a target hearts value, choose a word probabilistically based on how well each word matches that sentiment.
+// Uses literal_meaning to get the probability of each word for the target hearts level.
+var molly_said_distribution = function({target_hearts}) {
+    // Get the probability of each word given the target hearts
+    var probs = map(function(w) {
+        return literal_meaning({word: w, hearts: target_hearts})
+    }, words)
+    // Normalize probabilities so they sum to 1
+    var total = sum(probs)
+    var normalized_probs = map(function(p) { return p / total }, probs)
+    return categorical({vs: words, ps: normalized_probs})
+}
+
+var model = function() {
+    // Molly's true feeling about the solo (1-5 hearts scale)
+    var molly_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Molly's communicative goal
+    var molly_goal = mem(function() {
+        return molly_goal_prior()
+    })
+
+    // The target hearts Molly aims to convey given her true feeling and goal
+    var target_hearts = molly_target_hearts({hearts: molly_hearts(), goal: molly_goal()})
+
+    // The word Molly says, drawn from a distribution based on target hearts
+    var molly_said = Infer({method: 'enumerate', model: function() {
+        return molly_said_distribution({target_hearts: target_hearts})
+    }})
+
+    // CONDITIONS
+    // Molly actually felt that Kara's solo deserved 1 out of 5 hearts.
+    condition(molly_hearts() == 1)
+    // "Your solo was good," Molly said to Kara.
+    observe(molly_said, "good")
+
+    // QUERIES
+    // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: molly_goal() == 'honest',
+        query2: molly_goal() == 'nice',
+        query3: molly_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

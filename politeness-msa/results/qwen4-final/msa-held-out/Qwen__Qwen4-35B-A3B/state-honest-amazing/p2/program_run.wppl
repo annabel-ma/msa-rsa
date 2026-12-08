@@ -1,0 +1,116 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding, Chapter 3 (pragmatics of white lies / honesty)
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible words George could use to describe the cookie
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Prior over George's true feeling about the cookie: uniform over 1–5 hearts
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Whether a given person wants to be honest (dispositional tendency)
+    var wantedToBeHonest = function(person) {
+        return flip(0.8) // most people generally want to be honest
+    }
+
+    // Literal meaning: for each heart level, how well does each word describe it?
+    // Uses the provided literal_meaning helper which returns a value between 0 and 1.
+    var literalMeanings = function(h) {
+        return map(function(w) {
+            return literal_meaning({word: w, hearts: h})
+        }, words)
+    }
+
+    // Speaker model: given true hearts and whether they are honest,
+    // produces a DISTRIBUTION over utterances (via Infer).
+    // An honest speaker picks a word in proportion to its literal fit,
+    // with a small uniform noise component so even honest speakers may
+    // occasionally pick a slightly off word.
+    var speaker = function(h, honest) {
+        return Infer({method: 'enumerate', model: function() {
+            var lm = literalMeanings(h)
+            if (honest) {
+                // Honest speaker: mostly literal, with some uniform noise
+                var probs = map(function(p) {
+                    return 0.9 * p + 0.1 * 0.2 // 90% literal weight, 10% uniform noise
+                }, lm)
+                var total = sum(probs)
+                categorical(map(function(p) { return p / total }, probs), words)
+            } else {
+                // Dishonest speaker: more random / inverted
+                categorical([0.2, 0.2, 0.2, 0.2, 0.2], words)
+            }
+        }})
+    }
+
+    // VARIABLES IN THE MODEL
+
+    // George's true feeling about the cookie (1–5 hearts)
+    var hearts = heartsPrior()
+
+    // George's dispositional tendency toward honesty (drawn once via mem)
+    var george_honest = mem(function() { return wantedToBeHonest('george') })()
+
+    // CONDITIONS
+    // George wanted to be honest.
+    condition(george_honest)
+    // "Your cookie was amazing," George said to Henry.
+    observe(speaker(hearts, george_honest), 'amazing')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think George actually felt about Henry's cookie?
+    return {
+        query1: hearts
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,85 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 93: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3180,
+  lineNumber: 93,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: sample Molly's true feeling about the cake on a scale of 1 heart (worst) to 5 hearts (best).
+var molly_hearts = function() {
+  return uniformDraw([1, 2, 3, 4, 5]);
+}
+
+// Helper: Molly's dominant communicative goal — nice, honest, or mean.
+var molly_goal = function() {
+  return categorical({ps: [0.4, 0.4, 0.2], vs: ['nice', 'honest', 'mean']});
+}
+
+// Helper: the word Molly says, chosen pragmatically based on her true feeling and communicative goal.
+// Uses literal_meaning for accuracy and adds a bonus for words aligned with her goal.
+var molly_said = function() {
+  var hearts = molly_hearts();
+  var goal = molly_goal();
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var logProbs = map(function(word) {
+    // How literally accurate is this word for her true feeling? (returns value between 0 and 1)
+    var accuracy = literal_meaning({word: word, hearts: hearts});
+    // Base log-probability from accuracy; floor prevents -Infinity
+    var baseLogP = Math.log(accuracy + 0.01);
+    // Goal modulation: how much does this word align with Molly's goal?
+    var wordPositivity = _.indexOf(words, word) / 4; // 0 (terrible) to 1 (amazing)
+    var goalBonus = goal === 'nice' ? 2.0 * wordPositivity :
+                    goal === 'mean' ? 2.0 * (1 - wordPositivity) :
+                    0; // honest: no bonus
+    return baseLogP + goalBonus;
+  }, words);
+  return softmax(logProbs, words);
+};
+
+var model = function() {
+  // Draw Molly's true feeling and communicative goal
+  var hearts = molly_hearts();
+  var goal = molly_goal();
+
+  // CONDITIONS
+  // Molly wanted to be nice.
+  condition(goal === 'nice')
+
+  // "Your cake was good," Molly said to Kara.
+  observe(molly_said(), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Molly actually felt about Kara's cake?
+  return {
+    query1: hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+```
+
+**Key design decisions:**
+
+- **`molly_hearts`**: Uniform prior over 1–5 hearts, reflecting no prior knowledge of Molly's taste.
+- **`molly_goal`**: Categorical over three goals. The prior gives "nice" and "honest" equal weight (0.4 each), with "mean" slightly less likely (0.2).
+- **`molly_said`**: A pragmatic speaker model using `literal_meaning` for accuracy plus a goal-dependent bonus. When Molly wants to be **nice**, positive words get up to +2.0 bonus; when **mean**, negative words get the bonus; when **honest**, no bonus applies. This means a nice Molly might say "good" even if she only felt 2–3 hearts, while an honest Molly saying "good" more reliably indicates ~4 hearts.
+- **Inference**: Rejection sampling works here since the model has few random choices and one observation. The posterior over `hearts` given "nice" + "good" will be shifted upward from uniform but won't concentrate entirely on 4–5, because a nice speaker inflates their language.
+<END_WEBPPL_MODEL>

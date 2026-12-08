@@ -1,0 +1,71 @@
+/* ERROR:
+ReferenceError: logPs is not defined
+    at /tmp/tmplbg3nkqn.wppl:75
+
+74| 
+75|         return categorical({vs: words, logPs: logPs})
+    ----------------------------------------------^
+76|     }
+*/
+<START_WEBPPL_MODEL>
+// Model of Diana's communicative goals and utterance choice
+
+var model = function() {
+    // Diana's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    var diana_hearts = mem(function(what) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Given Diana's true feeling (hearts) and her goal, she picks a word.
+    // Returns a distribution over possible words.
+    var diana_said_what = function({speaker, hearts}) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var goal = categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+
+        if (goal == 'nice') {
+            // Nice speaker: weight words by how positive they are (high literal_meaning score)
+            var logPs = map(function(w) {
+                return Math.log(Math.pow(literal_meaning({word: w, hearts: hearts}), 2) + 0.01)
+            }, words)
+        } else if (goal == 'mean') {
+            // Mean speaker: weight words by how negative they are (low literal_meaning score)
+            var logPs = map(function(w) {
+                return Math.log(Math.pow(1 - literal_meaning({word: w, hearts: hearts}), 2) + 0.01)
+            }, words)
+        } else {
+            // Honest: pick the word whose literal meaning best matches the hearts level, with some noise
+            var logPs = map(function(w) {
+                var lm = literal_meaning({word: w, hearts: hearts})
+                var expectedHearts = 1 + lm * 4
+                var dist = Math.abs(expectedHearts - hearts)
+                return Math.log(Math.exp(-dist) + 0.01)
+            }, words)
+        }
+
+        return categorical({vs: words, logPs: logPs})
+    }
+
+    // CONDITIONS
+    // Diana actually felt that Ann's dance deserved 4 out of 5 hearts.
+    condition(diana_hearts('dance') == 4)
+    // "Your dance was terrible," Diana said to Ann.
+    observe(diana_said_what({speaker: 'diana', hearts: 4}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var diana_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+    })
+    return {
+        query1: diana_goal() == "honest",
+        query2: diana_goal() == "nice",
+        query3: diana_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

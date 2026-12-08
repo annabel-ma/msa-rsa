@@ -1,0 +1,155 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Victoria composed a song, and Jasmine heard it. How Jasmine actually felt about the song is captured by a continuous valence from 0 (worst) to 1 (best), drawn from a broad prior reflecting that people's reactions to songs vary widely.
+
+Jasmine has a dispositional tendency toward meanness, modeled as a Bernoulli random variable with some base rate (e.g., around 0.3). We condition on Jasmine wanting to be mean in this scenario.
+
+Given how Jasmine truly felt (the hearts/valence) and whether she wanted to be mean, Jasmine chooses what word to say. She can say one of five words: "terrible," "bad," "okay," "good," or "amazing." The literal meaning of each word maps to a range of true feelings — for instance, "terrible" literally means roughly 0–0.2 on the valence scale, while "amazing" means roughly 0.8–1.0. A cooperative speaker would pick the word whose literal meaning best matches her true feeling. However, if Jasmine wants to be mean, she may deliberately choose a word more negative than her true feeling warrants. This is modeled as a pragmatic choice: Jasmine weighs the literal appropriateness of each word against a bonus for being mean (i.e., choosing a more negative-sounding word than warranted). The probability of saying each word depends on both the literal meaning match and the meanness motivation.
+
+We observe that Jasmine said "terrible." From this, we want to infer how Jasmine actually felt. If she was being mean, her true feeling might have been higher than what "terrible" suggests — perhaps she thought the song was okay or even good but chose to say terrible to hurt Victoria's feelings. The inference jointly reasons over her true feeling and her utterance choice, conditioned on her wanting to be mean and having said "terrible."
+
+- hearts_felt: the true feeling (continuous 0–1, mapped to 1–5 hearts)
+- wanted_to_be_mean: whether Jasmine had a disposition to be mean in this interaction
+- jasmine_said: the word Jasmine chose to say, depending on hearts_felt and wanted_to_be_mean
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts_felt
+- wanted_to_be_mean
+- jasmine_said
+  - depends on: hearts_felt, wanted_to_be_mean
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: map continuous valence (0-1) to hearts (1-5)
+var valenceToHearts = function(v) {
+  return Math.floor(v * 5) + 1;
+};
+
+// Literal meaning of each word given a true valence
+var wordLiteralMeaning = function(word, v) {
+  // Use the provided literal_meaning helper which takes hearts (1-5)
+  var hearts = valenceToHearts(v);
+  return literal_meaning({word: word, hearts: hearts});
+};
+
+// Model of what Jasmine says given her true feeling and meanness disposition
+var jasmineSaidModel = function() {
+  var v = mem('v');
+  var mean = mem('mean');
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+  // For each word, compute a utility: literal match plus meanness bonus
+  var utilities = map(function(w) {
+    var lm = wordLiteralMeaning(w, v);
+    // Meanness bonus: prefer more negative words when wanting to be mean
+    // Negativity of word: terrible=1.0, bad=0.75, okay=0.5, good=0.25, amazing=0.0
+    var negativity = {'terrible': 1.0, 'bad': 0.75, 'okay': 0.5, 'good': 0.25, 'amazing': 0.0}[w];
+    var meannessBonus = mean ? 2.0 * negativity : 0.0;
+    return lm + meannessBonus;
+  }, words);
+
+  // Softmax-style choice
+  var maxU = max(function(i) { return i; }, utilities);
+  var expUtils = map(function(u) { return Math.exp(3.0 * u); }, utilities);
+  var sumExp = sum(expUtils);
+  var probs = map(function(e) { return e / sumExp; }, expUtils);
+
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // True feeling: continuous 0-1
+  var v = mem('v', Beta(2, 2)());
+
+  // Disposition to be mean
+  var mean = mem('mean', flip(0.3));
+
+  // What Jasmine says
+  var said = Infer({method: 'enumerate', model: function() {
+    return jasmineSaidModel();
+  }});
+
+  return {v: v, said: said};
+};
+
+// CONDITIONS
+// Jasmine wanted to be mean.
+condition(model().mean === true);
+// "Your song was terrible," Jasmine said to Victoria.
+observe(jasmineSaidModel, 'terrible');
+
+// QUERIES
+// Query 1: On a scale from 1 to 5 hearts, how do you think Jasmine actually felt?
+Infer({method: 'rejection', model: model, trace: undefined});
+var posterior = Infer({method: 'MCMC', samples: 500, model: function() {
+  var v = sample('v', Beta(2, 2)());
+  factor(scoreV(v));
+  return v;
+}});
+
+// Actually let me restructure properly:
+
+var scoreV = function(v) {
+  var mean = true; // conditioned
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var utilities = map(function(w) {
+    var lm = wordLiteralMeaning(w, v);
+    var negativity = {'terrible': 1.0, 'bad': 0.75, 'okay': 0.5, 'good': 0.25, 'amazing': 0.0}[w];
+    var meannessBonus = 2.0 * negativity;
+    return lm + meannessBonus;
+  }, words);
+  var maxU = max(function(i) { return i; }, utilities);
+  var expUtils = map(function(u) { return Math.exp(3.0 * u); }, utilities);
+  var sumExp = sum(expUtils);
+  var probs = map(function(e) { return e / sumExp; }, expUtils);
+  var dist = categorical(probs, words);
+  return dist.score('terrible');
+};
+
+var model2 = function() {
+  var v = sample('v', Beta(2, 2)());
+  factor(scoreV(v));
+  return {hearts: valenceToHearts(v)};
+};
+
+var result = Infer({method: 'rejection', samples: 2000, model: model2});
+result;
+```
+
+Hmm, let me rewrite this cleanly:
+
+```webppl
+// Map continuous valence (0-1) to integer hearts (1-5)
+var valenceToHearts = function(v) {
+  return Math.min(5, Math.max(1, Math.floor(v * 5) + 1));
+};
+
+// Log-probability that Jasmine says "terrible" given true valence v and meanness=true
+var logProbSaidTerrible = function(v) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var negativity = [1.0, 0.75, 0.5, 0.25, 0.0];
+  var hearts = valenceToHearts(v);
+  var utilities = mapIndexed(function(i, w) {
+    var lm = literal_meaning({word: w, hearts: hearts});
+    var meannessBonus = 2.0 * negativity[i];
+    return lm + meannessBonus;
+  }, words);
+  var maxU = max(function(i) { return i; }, utilities);
+  var expUtils = map(function(u) { return Math.exp(3.0 * (u - maxU)); }, utilities);
+  var sumExp = sum(expUtils);
+  var probs = map(function(e) { return e / sumExp; }, expUtils);
+  var dist = categorical(probs, words);
+  return dist.score('terrible');
+};
+
+var model = function() {
+  var v = sample('v', Beta(2, 2)());
+  factor(logProbSaidTerrible(v));
+  return {hearts: valenceToHearts(v)};
+};
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Jasmine actually felt?
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,91 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpcgvnkpx4.wppl:97
+
+96|   // "Your monologue was amazing," Rebecca said to Cheryl.
+97|   observe(rebecca_said_to_cheryl(), "amazing")
+    --^
+98|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Rebecca's true evaluation of Cheryl's monologue on a 1-5 heart scale (1=worst, 5=best).
+    var rebecca_hearts = mem(function(target) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior over Rebecca's communicative goals: honest, nice, or mean.
+    var rebecca_goal_prior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    }
+
+    // Rebecca's actual goal for this interaction.
+    var rebecca_goal = mem(function() {
+      return rebecca_goal_prior()
+    })
+
+    // Given Rebecca's true feeling (hearts) and her goal, compute the distribution over utterances.
+    // Uses literal_meaning to measure how well each word matches the true feeling, then adjusts based on goal.
+    var rebecca_utterance_distribution = function(hearts, goal) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var base_probs = map(function(word) {
+        return Math.pow(literal_meaning({word: word, hearts: hearts}), 3) + 0.01
+      }, words)
+
+      // Adjust probabilities based on goal
+      var adjusted_probs = mapIndexed(function(i, p) {
+        if (goal == 'honest') {
+          // Honest speaker: use literal meaning directly, no adjustment
+          return p
+        } else if (goal == 'nice') {
+          // Nice speaker: inflate positive words (indices 3='good', 4='amazing')
+          return i >= 3 ? p * 8 : p * 0.1
+        } else {
+          // Mean speaker: inflate negative words (indices 0='terrible', 1='bad')
+          return i <= 1 ? p * 8 : p * 0.1
+        }
+      }, base_probs)
+
+      // Normalize to get proper probability distribution
+      var total = sum(adjusted_probs)
+      return categorical({vs: words, ps: map(function(p) { return p / total }, adjusted_probs)})
+    }
+
+    // What Rebecca actually said to Cheryl, drawn from the utterance distribution.
+    var rebecca_said_to_cheryl = function() {
+      var hearts = rebecca_hearts('cheryl_monologue')
+      var goal = rebecca_goal()
+      return rebecca_utterance_distribution(hearts, goal)
+    }
+
+  // CONDITIONS
+  // Rebecca actually felt that Cheryl's monologue deserved 2 out of 5 hearts.
+  condition(rebecca_hearts('cheryl_monologue') == 2)
+  // "Your monologue was amazing," Rebecca said to Cheryl.
+  observe(rebecca_said_to_cheryl(), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var goal = rebecca_goal()
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

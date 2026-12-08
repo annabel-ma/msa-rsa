@@ -1,0 +1,82 @@
+/* ERROR:
+query1 is missing or not a number
+*/
+<START_WEBPPL_MODEL>
+
+// seans_hearts: Sean's true feeling about the movie on a scale of 1 heart (worst) to 5 hearts (best).
+var seans_hearts = mem(function(person) {
+  return uniformDraw([1, 2, 3, 4, 5]) // 1=terrible, 2=bad, 3=okay, 4=good, 5=amazing
+})
+
+// sean_goal: Sean's communicative goal when speaking to Chris.
+var sean_goal = mem(function(person) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// The set of possible utterances Sean could use.
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Map each utterance word to its corresponding hearts level (1–5).
+var utterance_to_hearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+// speaker: Returns a distribution over what Sean would say given his true hearts and goal.
+// An honest speaker uses literal_meaning to match their true feeling.
+// A nice speaker shifts toward positive utterances (especially if true feeling is already high).
+// A mean speaker shifts toward negative utterances (especially if true feeling is already low).
+var speaker = function({hearts}) {
+  var goal = sean_goal('sean')
+  return Infer({method: 'enumerate', model: function() {
+    var utt = uniformDraw(utterance_options)
+    var lm = literal_meaning({word: utt, hearts: hearts})
+    if (goal == 'honest') {
+      // Honest speakers say what matches their true feeling; weight by literal meaning.
+      factor(lm)
+    } else if (goal == 'nice') {
+      // Nice speakers prefer positive words; boost positive utterances, penalize negative ones.
+      var target_utt_hearts = Math.max(hearts, 3) // Nice speakers aim for at least 'okay'
+      var target_lm = literal_meaning({word: utt, hearts: target_utt_hearts})
+      factor(target_lm)
+    } else {
+      // Mean speakers prefer negative words; boost negative utterances, penalize positive ones.
+      var target_utt_hearts = Math.min(hearts, 3) // Mean speakers aim for at most 'okay'
+      var target_lm = literal_meaning({word: utt, hearts: target_utt_hearts})
+      factor(target_lm)
+    }
+    return utt
+  }})
+}
+
+var model = function() {
+  // Draw Sean's true feeling and goal
+  var hearts = seans_hearts('sean')
+  var goal = sean_goal('sean')
+
+  // CONDITIONS
+  // Sean actually felt that Chris's movie deserved 5 out of 5 hearts.
+  condition(seans_hearts('sean') == 5)
+  // "Your movie was amazing," Sean said to Chris.
+  observe(speaker({hearts: seans_hearts('sean')}), 'amazing')
+
+  // QUERIES
+  // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: Infer({method: 'enumerate', model: function() { return sean_goal('sean') == 'honest' }}),
+    query2: Infer({method: 'enumerate', model: function() { return sean_goal('sean') == 'nice' }}),
+    query3: Infer({method: 'enumerate', model: function() { return sean_goal('sean') == 'mean' }})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

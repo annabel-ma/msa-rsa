@@ -1,0 +1,71 @@
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act framework for politeness and indirect speech acts.
+
+var model = function() {
+    // Prior over Chris's true hearts rating for Sean's monologue (1=worst to 5=best).
+    // School play monologues are typically mediocre, so we use a broad prior centered around middle values.
+    var chris_hearts = mem(function() {
+        return categorical([0.1, 0.2, 0.4, 0.2, 0.1], [1, 2, 3, 4, 5])
+    })
+
+    // Prior over Chris's communicative goal when responding to Sean's question.
+    // Most people default to honesty; niceness is also common; meanness is rare.
+    var chris_goal = mem(function() {
+        return categorical([0.6, 0.25, 0.15], ['honest', 'nice', 'mean'])
+    })
+
+    // The set of possible utterances Chris could use, ordered from worst to best.
+    var word_options = function() {
+        return ['terrible', 'bad', 'okay', 'good', 'amazing']
+    }
+
+    // Returns the probability that Chris says each word given their true hearts and goal.
+    // Uses literal_meaning to get how well each word describes the true feeling,
+    // then adjusts based on the goal direction (honest=match truth, nice=upward bias, mean=downward bias).
+    var chris_said_probs = function(hearts, goal) {
+        var words = word_options()
+        var literalScores = map(function(w) {
+            return literal_meaning({word: w, hearts: hearts})
+        }, words)
+
+        var adjustedScores = mapIndexed(function(i, w) {
+            var wordHeart = i + 1
+            var diff = wordHeart - hearts
+            var goalBonus = goal === 'honest' ? Math.max(1.0 - Math.abs(diff) * 0.3, 0.01) :
+                            goal === 'nice'   ? Math.max(1.0 + diff * 0.3, 0.01) :
+                            /* mean */          Math.max(1.0 - diff * 0.3, 0.01)
+            return Math.max(literalScores[i] * goalBonus, 0.01)
+        }, words)
+
+        var total = sum(adjustedScores)
+        return map(function(s) { return s / total }, adjustedScores)
+    }
+
+    // CONDITIONS
+    // Chris actually felt that Sean's monologue deserved 2 out of 5 hearts.
+    condition(chris_hearts() == 2)
+
+    // "Your monologue was okay," Chris said to Sean.
+    // Draw which word Chris said using factor() instead of observe() on a distribution.
+    var hearts = chris_hearts()
+    var goal = chris_goal()
+    var words = word_options()
+    var probs = chris_said_probs(hearts, goal)
+    var said_word = categorical(probs, words)
+    factor(said_word === 'okay' ? 0 : -Infinity)
+
+    // QUERIES
+    // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

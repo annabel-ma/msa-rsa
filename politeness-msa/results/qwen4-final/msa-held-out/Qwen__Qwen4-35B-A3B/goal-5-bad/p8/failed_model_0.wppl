@@ -1,0 +1,128 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpuvdtiodz.wppl:132
+
+131|   // "Your app was bad," Fiona said to Yvonne.
+132|   observe(fiona_said('fiona'), "bad")
+     --^
+133|
+*/
+<START_WEBPPL_MODEL>
+
+// Fiona's true internal feeling about the app, on a scale of 1 heart (worst) to 5 hearts (best).
+var fiona_hearts = mem(function(who) {
+  // Prior: uniform over 1-5 hearts before any information.
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+})
+
+// The set of possible utterances Fiona could use.
+var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// Given a true feeling (hearts) and a communicative goal, returns a distribution over utterances.
+// Uses literal_meaning as the base signal, then modulates by goal.
+var utteranceDistribution = function(hearts, goal) {
+  // Get the literal meaning of each word for this heart level.
+  var meanings = map(function(utt) {
+    return literal_meaning({word: utt, hearts: hearts})
+  }, utterances)
+
+  if (goal === "honest") {
+    // Honest speaker: speak in proportion to how literally accurate each word is.
+    // Add a small floor so every word has some chance (avoids zero probability).
+    var honest_probs = map(function(m) { return m * m + 0.001 }, meanings)
+    var total_honest = sum(honest_probs)
+    return categorical({vs: utterances, ps: map(function(p) { return p / total_honest }, honest_probs)})
+  }
+
+  if (goal === "nice") {
+    // Nice speaker: wants to say something positive or at least not hurtful.
+    // Shift weight toward more positive words regardless of true feeling.
+    // When true feeling is very negative, still tries to soften.
+    // When true feeling is positive, affirms with positive words.
+    var nice_probs = mapIndexed(function(i, m) {
+      // i=0: terrible, i=1: bad, i=2: okay, i=3: good, i=4: amazing
+      // A nice speaker boosts positive words and suppresses negative ones.
+      var positivity_bonus = [0.01, 0.02, 0.1, 0.3, 0.4][i]
+      // If the true feeling is low, even nice speakers might acknowledge it somewhat,
+      // but they still prefer neutral/positive framing.
+      var negativity_penalty = [-0.3, -0.2, 0.0, 0.0, 0.0][i]
+      var adjusted = Math.max(m + positivity_bonus + negativity_penalty, 0.001)
+      return adjusted
+    }, meanings)
+    var total_nice = sum(nice_probs)
+    return categorical({vs: utterances, ps: map(function(p) { return p / total_nice }, nice_probs)})
+  }
+
+  if (goal === "mean") {
+    // Mean speaker: wants to distort or misrepresent their true opinion.
+    // Inverts the relationship: says things opposite to what they truly feel.
+    // When true feeling is high (e.g., 5 hearts), mean speaker says negative things.
+    // When true feeling is low, mean speaker says positive things.
+    var mean_probs = mapIndexed(function(i, m) {
+      // i=0: terrible, i=1: bad, i=2: okay, i=3: good, i=4: amazing
+      // For a mean speaker, invert: high hearts -> say negative words, low hearts -> say positive words.
+      // We model this by using the inverse mapping: what would the literal meaning be
+      // if the hearts were inverted?
+      var inverted_hearts = 6 - hearts  // 5->1, 4->2, 3->3, 2->4, 1->5
+      var inverted_meaning = literal_meaning({word: utterances[i], hearts: inverted_hearts})
+      // Mix some inversion with a small amount of randomness.
+      return inverted_meaning * inverted_meaning + 0.001
+    }, meanings)
+    var total_mean = sum(mean_probs)
+    return categorical({vs: utterances, ps: map(function(p) { return p / total_mean }, mean_probs)})
+  }
+}
+
+// Fiona's prior over communicative goals.
+var goalPrior = function(who) {
+  return categorical({vs: ["honest", "nice", "mean"], ps: [1/3, 1/3, 1/3]})
+}
+
+// Fiona's goal, drawn from the prior.
+var fiona_goal = mem(function(who) {
+  return goalPrior(who)
+})
+
+// Returns the distribution over what Fiona would say given her goal and true feeling.
+var fiona_said = function(who) {
+  var hearts = fiona_hearts(who)
+  var goal = fiona_goal(who)
+  return utteranceDistribution(hearts, goal)
+}
+
+var model = function() {
+  // BACKGROUND: Fiona looked at Yvonne's app and has an internal feeling (1-5 hearts).
+  // Fiona also has a communicative goal that influences what she says.
+  var _fiona_hearts = fiona_hearts('fiona')
+  var _fiona_goal = fiona_goal('fiona')
+
+  // CONDITIONS
+  // Fiona actually felt that Yvonne's app deserved 5 out of 5 hearts.
+  condition(fiona_hearts('fiona') == 5)
+  // "Your app was bad," Fiona said to Yvonne.
+  observe(fiona_said('fiona'), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Fiona said, how likely do you think it is that Fiona's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: fiona_goal('fiona') == "honest",
+    query2: fiona_goal('fiona') == "nice",
+    query3: fiona_goal('fiona') == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

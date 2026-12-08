@@ -1,0 +1,92 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpjap3823s.wppl:100
+
+ 99|   // "Your poem was bad," Mika said to Hailey.
+100|   observe(said_by_mika, 'bad')
+     --^
+101|
+*/
+<START_WEBPPL_MODEL>
+
+// Mika's prior over how many hearts the poem deserved (1=worst to 5=best)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Whether Mika wanted to be nice (binary social motivation)
+var nicePrior = function() {
+  return flip(0.5)
+}
+
+// Helper: define wanted_to_be_nice as a general function
+var wanted_to_be_nice = function(person) {
+  return nicePrior()
+}
+
+// The words Mika could use
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// What Mika actually said depends on her true feeling and whether she wanted to be nice.
+// A non-nice speaker says the word that best matches their true feeling.
+// A nice speaker shifts upward (more positive), making negative words less likely for any given feeling.
+var said_by_mika = function() {
+  var hearts = heartsPrior()
+  var nice = nicePrior()
+
+  // Compute how well each word literally describes the true feeling (0 to 1 scale)
+  // literal_meaning takes a word from its known vocabulary and a hearts value (1-5)
+  var literal_scores = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, utterances)
+
+  // Niceness shift: boost more positive words if Mika wants to be nice
+  var say_probs = mapIndexed(function(i, ls) {
+    var base_prob = Math.pow(ls, 4) // sharp peak around the matching word
+    if (!nice) {
+      return base_prob
+    } else {
+      // Nice speakers shift toward more positive words: boost higher-index words
+      var niceness_boost = i >= 3 ? 3.0 : (i == 2 ? 1.5 : (i == 1 ? 0.3 : 0.05))
+      return base_prob * niceness_boost
+    }
+  }, utterances)
+
+  // Normalize probabilities
+  var total = sum(say_probs)
+  var normalized_probs = map(function(p) { return p / total }, say_probs)
+
+  return categorical({vs: utterances, ps: normalized_probs})
+}
+
+var model = function() {
+  // Mika's true feeling about the poem (1-5 hearts)
+  var hearts_about_poem = mem(function() { return heartsPrior() })()
+
+  // CONDITIONS
+  // Mika wanted to be nice.
+  condition(wanted_to_be_nice('mika'))
+
+  // "Your poem was bad," Mika said to Hailey.
+  observe(said_by_mika, 'bad')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's poem?
+  return {
+    query1: hearts_about_poem
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

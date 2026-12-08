@@ -1,0 +1,88 @@
+<START_SCRATCHPAD>
+Lucy played a cello solo at a concert. The true quality of the solo can be described on a scale from 1 heart (worst) to 5 hearts (best). This represents how good the performance objectively was.
+
+Sarah heard the solo and formed her own feeling about it, also on a 1-to-5 heart scale. Her felt evaluation is influenced by the actual quality of the solo but may differ due to personal taste, mood, or other subjective factors.
+
+When Sarah speaks to Lucy, she chooses a word from the set {terrible, bad, okay, good, amazing}. Each word corresponds to a degree of positivity. The choice depends on two things: (1) what Sarah actually felt (her hearts), and (2) her communicative goals—specifically, how much she values honesty versus niceness versus meanness.
+
+Honesty level is a continuous value between 0 and 1 representing how much Sarah prioritizes truth-telling. A higher honesty level means she is more likely to pick a word that accurately reflects her true feeling. Niceness level and meanness level are similarly continuous values representing other competing goals.
+
+Given her hearts and her goal weights, Sarah's utterance is modeled pragmatically: she weighs each possible word by how well it matches her true feeling (via literal meaning) scaled by her honesty, adjusted by whether being nice or mean would push her toward different words. The result is a probability distribution over the five possible utterances.
+
+Lucy hears Sarah's utterance and, knowing Sarah's general tendency toward honesty (but not her exact feeling), reasons backward to infer what Sarah likely felt.
+
+<START_CONCEPT_TRACE>
+- solo_quality
+- sarah_hearts
+  - depends on: solo_quality
+- honesty_level
+- niceness_level
+- meanness_level
+- sarah_said_to_lucy
+  - depends on: sarah_hearts, honesty_level, niceness_level, meanness_level
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+Now let me write the WebPPL model:
+
+```webppl
+var solo_quality = function() {
+  // The true quality of the solo, 1-5 hearts, drawn from a prior
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+var sarah_hearts = function(solo_q) {
+  // Sarah's felt evaluation, influenced by actual quality but with noise
+  // Model as the solo quality plus some random variation
+  var noise = uniformDraw([-1, 0, 1]);
+  var raw = solo_q + noise;
+  if (raw < 1) return 1;
+  if (raw > 5) return 5;
+  return raw;
+};
+
+var sarah_said_to_lucy = function(hearts, honesty, niceness, meanness) {
+  // Returns a distribution over utterances given Sarah's feelings and goals
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var word_values = [1, 2, 3, 4, 5];
+  
+  // For each word, compute utility based on goals
+  var log_probs = map(function(wv) {
+    var literal_match = literal_meaning({word: wv, hearts: hearts});
+    // Honesty: prefer words that match true feeling
+    var honest_utility = literal_match * honesty;
+    // Niceness: prefer positive words
+    var nice_utility = (wv / 5) * niceness;
+    // Meanness: prefer negative words
+    mean_utility = ((5 - wv) / 5) * meanness;
+    return honest_utility + nice_utility + mean_utility;
+  }, word_values);
+  
+  // Convert to probabilities via softmax
+  var max_log = max(function(x){return x}, log_probs);
+  var exp_vals = map(function(lp) { return Math.exp(lp - max_log); }, log_probs);
+  var sum_exp = sum(exp_vals);
+  var probs = map(function(ev) { return ev / sum_exp; }, exp_vals);
+  
+  return categorical(probs, words);
+};
+
+var model = function() {
+  var sq = mem(solo_quality());
+  var hearts = mem(sarah_hearts(sq));
+  var honesty = mem(Beta(5, 5).sample());
+  var niceness = mem(Beta(3, 5).sample());
+  var meanness = mem(Beta(1, 8).sample());
+  
+  condition(honesty >= 0.5);
+  
+  observe(sarah_said_to_lucy(hearts, honesty, niceness, meanness), "good");
+  
+  return {
+    hearts: hearts
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

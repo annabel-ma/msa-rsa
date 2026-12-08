@@ -1,0 +1,140 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Based on Frank & Goodman (2012) and Potts, Levy & Goodman (2016) on speaker goals in language use.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Molly's true feeling about the monologue is represented as hearts from 1 to 5.
+    var molly_hearts = mem(function() {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Molly's three communicative goals are drawn independently from Beta(2,2),
+    // centered around 0.5 with moderate spread. Each is between 0 and 1.
+    var molly_honest = mem(function() {
+        return beta({a: 2, b: 2})
+    })
+
+    var molly_nice = mem(function() {
+        return beta({a: 2, b: 2})
+    })
+
+    var molly_mean = mem(function() {
+        return beta({a: 2, b: 2})
+    })
+
+    // The set of possible words Molly could say.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute the utility of saying each word given Molly's hearts and goals.
+    // Utility has three components weighted by goal strengths:
+    //   - Honesty: how literally well the word describes her true feeling
+    //   - Niceness: how much the word makes Kara feel better than the truth
+    //   - Meanness: how much the word would make Kara feel worse than the truth
+    var computeUtilities = function(hearts, honest, nice_goal, mean_goal) {
+        // A word's implied quality: average literal meaning across all heart levels (0-1 scale)
+        var impliedQuality = function(w) {
+            return mean(map(function(h) {
+                return literal_meaning({word: w, hearts: h})
+            }, [1, 2, 3, 4, 5]))
+        }
+
+        // Actual quality normalized to 0-1 scale
+        var actualQualityNormalized = (hearts - 1) / 4
+
+        return map(function(w) {
+            // How literally well this word describes the true feeling (0-1 scale)
+            var honestyComponent = literal_meaning({word: w, hearts: hearts})
+
+            // What the word implies about quality on a 0-1 scale
+            var iq = impliedQuality(w)
+
+            // Niceness: how much the word would make Kara feel better (word implies higher quality than truth)
+            var nicenessComponent = Math.max(0, iq - actualQualityNormalized)
+
+            // Meanness: how much the word would make Kara feel worse (word implies lower quality than truth)
+            var meannessComponent = Math.max(0, actualQualityNormalized - iq)
+
+            // Combined utility: weighted sum of components
+            return honest * honestyComponent + nice_goal * nicenessComponent + mean_goal * meannessComponent
+        }, words)
+    }
+
+    // Molly chooses a word via a softmax over utilities.
+    // Uses Infer to create a proper distribution object so observe() works correctly.
+    var molly_said = function({hearts, honest, nice, mean}) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            var utilities = computeUtilities(hearts, honest, nice, mean)
+            var idx = _.indexOf(words, word)
+            var util = utilities[idx]
+            // Softmax-style factor: temperature controls randomness
+            var temperature = 1.0
+            factor(util / temperature)
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Molly actually felt that Kara's monologue deserved 1 out of 5 hearts.
+    condition(molly_hearts() == 1)
+    // "Your monologue was bad," Molly said to Kara.
+    observe(molly_said({hearts: molly_hearts(), honest: molly_honest(), nice: molly_nice(), mean: molly_mean()}), 'bad')
+
+    // QUERIES
+    // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: molly_honest(),
+        query2: molly_nice(),
+        query3: molly_mean()
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

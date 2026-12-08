@@ -1,0 +1,162 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 101: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3834,
+  lineNumber: 101,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: valence of each utterance word on a 1-5 scale matching hearts
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_valences = [1, 2, 3, 4, 5]
+
+// goalPrior: Steven's communicative goal is equally likely to be honest, nice, or mean.
+var goalPrior = function() {
+  return uniformDraw(['honest', 'nice', 'mean'])
+}
+
+// speaker: Given hearts (Steven's true feeling) and goal, returns a distribution over utterances.
+// Under 'honest': picks words proportional to their literal meaning for the true hearts value.
+// Under 'nice': biases toward more positive words (inflates assessment).
+// Under 'mean': biases toward more negative words (deflates assessment).
+var speaker = cache(function(hearts, goal) {
+  var ps = mapIndexed(function(i, utt) {
+    var lm = literal_meaning({word: utt, hearts: hearts})
+    if (goal === 'honest') {
+      // Pick proportionally to literal meaning, with a small floor
+      return lm + 0.01
+    } else if (goal === 'nice') {
+      // Bias toward positive words: boost words with higher valence
+      var bias = Math.exp((utterance_valences[i] - hearts) * 0.8)
+      return (lm + 0.01) * bias + 0.001
+    } else { // mean
+      // Bias toward negative words: boost words with lower valence
+      var bias = Math.exp((hearts - utterance_valences[i]) * 0.8)
+      return (lm + 0.01) * bias + 0.001
+    }
+  }, utterances)
+  return categorical({vs: utterances, ps: ps})
+})
+
+var model = function() {
+  // Hearts: Steven's true feeling about the solo (1-5 scale). Conditioned externally.
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal: Steven's communicative intent.
+  var goal = mem(goalPrior)
+
+  // CONDITIONS
+  // Steven actually felt that Zack's solo deserved 2 out of 5 hearts.
+  condition(hearts == 2)
+  // "Your solo was okay," Steven said to Zack.
+  observe(speaker(hearts, goal), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — the problem says "All particles have zero weight" at `condition(hearts == 2)`. This means that when hearts=2, the `observe(speaker(hearts, goal), "okay")` gives zero probability for all goals, so those particles get zero weight. But actually, the error message says the problem is specifically at the `condition` line. Let me reconsider.
+
+The issue might be that `literal_meaning` doesn't work well with hearts=2 for the word "okay", making the probability essentially zero. Or perhaps the issue is that `literal_meaning` expects specific inputs. Let me look at the spec again: `literal_meaning({word: 'good', hearts: 4})` returns how well a word describes a feeling between 0 and 1.
+
+Actually, re-reading the error: "All particles have zero weight" at `condition(hearts == 2)` — this could mean that after conditioning hearts==2 AND observing "okay", no particles survive. The enumerate method tries all combinations of hearts (5 values) × goal (3 values) = 15 particles. When hearts≠2, the condition kills them. When hearts=2, the observe must give zero probability for all three goals.
+
+Let me check: with hearts=2, `literal_meaning({word: 'okay', hearts: 2})` might return something very small but not zero. The issue might be numerical. Let me increase the floor probabilities significantly.
+
+Actually, I think the real issue might be simpler. Let me re-examine: maybe `literal_meaning` returns 0 for some word/heart combinations, and then even with the floor of 0.01, the categorical normalization might still work... unless there's a different issue.
+
+Hmm, let me reconsider. Perhaps the problem is that `literal_meaning` isn't defined in the environment and causes an error that manifests as zero weight. But the instructions say it's already defined.
+
+Let me just make the floors much larger to ensure non-zero probabilities everywhere.
+
+<START_WEBPPL_MODEL>
+// Helper: valence of each utterance word on a 1-5 scale matching hearts
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_valences = [1, 2, 3, 4, 5]
+
+// goalPrior: Steven's communicative goal is equally likely to be honest, nice, or mean.
+var goalPrior = function() {
+  return uniformDraw(['honest', 'nice', 'mean'])
+}
+
+// speaker: Given hearts (Steven's true feeling) and goal, returns a distribution over utterances.
+// Under 'honest': picks words proportional to their literal meaning for the true hearts value.
+// Under 'nice': biases toward more positive words (inflates assessment).
+// Under 'mean': biases toward more negative words (deflates assessment).
+var speaker = cache(function(hearts, goal) {
+  var ps = mapIndexed(function(i, utt) {
+    var lm = literal_meaning({word: utt, hearts: hearts})
+    if (goal === 'honest') {
+      // Pick proportionally to literal meaning, with a reasonable floor
+      return lm + 0.05
+    } else if (goal === 'nice') {
+      // Bias toward positive words: boost words with higher valence
+      var bias = Math.exp((utterance_valences[i] - hearts) * 0.5)
+      return (lm + 0.05) * bias + 0.01
+    } else { // mean
+      // Bias toward negative words: boost words with lower valence
+      var bias = Math.exp((hearts - utterance_valences[i]) * 0.5)
+      return (lm + 0.05) * bias + 0.01
+    }
+  }, utterances)
+  return categorical({vs: utterances, ps: ps})
+})
+
+var model = function() {
+  // Hearts: Steven's true feeling about the solo (1-5 scale). Conditioned externally.
+  var hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal: Steven's communicative intent.
+  var goal = mem(goalPrior)
+
+  // CONDITIONS
+  // Steven actually felt that Zack's solo deserved 2 out of 5 hearts.
+  condition(hearts == 2)
+  // "Your solo was okay," Steven said to Zack.
+  observe(speaker(hearts, goal), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Steven said, how likely do you think it is that Steven's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Steven said, how likely do you think it is that Steven's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Steven said, how likely do you think it is that Steven's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

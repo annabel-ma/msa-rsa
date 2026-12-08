@@ -1,0 +1,119 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of words Diana could use to describe the cake
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Helper: get the index of a word in the words array
+    var indexOfWord = function(word, arr) {
+        return argMax(function(i) { return arr[i] == word ? 1 : 0 }, _.range(arr.length))
+    }
+
+    // Diana's actual feeling about the cake, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: no strong information about what kind of cake Ann made, so all levels equally likely.
+    var dianas_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goals: how much Diana cares about being honest, nice, or mean.
+    // These vary from person to person and situation to situation.
+    var goal_weights = mem(function(person) {
+        var honest_weight = gamma({shape: 2, scale: 0.5})
+        var nice_weight = gamma({shape: 2, scale: 0.5})
+        var mean_weight = gamma({shape: 2, scale: 0.5})
+        return {honest: honest_weight, nice: nice_weight, mean: mean_weight}
+    })
+
+    // Whether honesty is the dominant goal for a given person.
+    var wanted_to_be_honest = function(person) {
+        var w = goal_weights(person)
+        return w.honest > w.nice && w.honest > w.mean
+    }
+
+    // Utility of saying a given word, given the speaker's true feeling and goal weights.
+    var word_utility = function(word, hearts, weights) {
+        var word_index = indexOfWord(word, words)
+        var honesty_utility = literal_meaning({word: word, hearts: hearts})
+        var niceness_utility = word_index / 4
+        var meanness_utility = (4 - word_index) / 4
+        return weights.honest * honesty_utility +
+               weights.nice * niceness_utility +
+               weights.mean * meanness_utility
+    }
+
+    // Distribution over which word Diana would say, given her true feeling and goal weights.
+    var diana_word_choice_distribution = function(hearts, weights) {
+        var utilities = map(function(w) { return word_utility(w, hearts, weights) }, words)
+        var ps = map(function(u) { return u + 0.001 }, utilities)
+        return categorical({vs: words, ps: ps})
+    }
+
+    // What Diana actually said, as a distribution over possible utterances.
+    // Wrapped in Infer so observe() can work with it.
+    var diana_said = function() {
+        return Infer({model: function() {
+            var hearts = dianas_hearts()
+            var weights = goal_weights('diana')
+            return diana_word_choice_distribution(hearts, weights)
+        }})
+    }
+
+    // CONDITIONS
+    // Diana wanted to be honest.
+    condition(wanted_to_be_honest('diana'))
+    // "Your cake was okay," Diana said to Ann.
+    observe(diana_said(), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Diana actually felt about Ann's cake?
+    return {
+        query1: dianas_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

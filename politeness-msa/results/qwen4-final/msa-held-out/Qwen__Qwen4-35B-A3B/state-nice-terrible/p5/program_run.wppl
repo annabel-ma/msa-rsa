@@ -1,0 +1,103 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Model: Chris's true feeling about Sean's poem, and what they said
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+var model = function() {
+  // Poem quality on a 1-5 heart scale (latent, uniform prior)
+  var poem_quality = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Chris's true feeling about the poem depends on the poem's quality.
+  // Better poems lead to more hearts; we add some noise around the quality.
+  var chris_felt_about_poem = mem(function({person, about}) {
+    var quality = poem_quality()
+    // True feeling is the poem quality plus some noise (Gaussian, rounded to nearest heart)
+    var raw_feeling = gaussian(quality, 0.7)
+    // Clamp to 1-5 range
+    return Math.min(Math.max(Math.round(raw_feeling), 1), 5)
+  })
+
+  // Whether Chris wants to be nice (binary, roughly equal prior)
+  var wanted_to_be_nice = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // Chris's utterance choice given their true feeling and niceness motivation.
+  // Returns a distribution over words.
+  // When nice, shift probabilities toward more positive words (higher index).
+  var chris_said = function({speaker, about}) {
+    var feeling = chris_felt_about_poem({person: speaker, about: about})
+    var nice = wanted_to_be_nice(speaker)
+    return Infer({method: 'enumerate', model: function() {
+      var word = uniformDraw(words)
+      var base_logit = Math.log(literal_meaning({word: word, hearts: feeling}) + 1e-10)
+      // If nice, boost positive words (index > 2) and reduce negative words (index < 2)
+      var idx = _.indexOf(words, word)
+      var shift = nice ? (idx - 2) * 0.5 : 0
+      factor(base_logit + shift)
+      return word
+    }})
+  }
+
+  // CONDITIONS
+  // Chris wanted to be nice.
+  condition(wanted_to_be_nice('chris'))
+  // "Your poem was terrible," Chris said to Sean.
+  observe(chris_said({speaker: 'chris', about: 'poem'}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's poem?
+  return {
+    query1: chris_felt_about_poem({person: 'chris', about: 'poem'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

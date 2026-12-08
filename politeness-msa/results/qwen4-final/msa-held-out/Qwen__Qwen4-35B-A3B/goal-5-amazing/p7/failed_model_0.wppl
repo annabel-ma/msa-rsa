@@ -1,0 +1,99 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 63: Did you mean var goalWeights = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: map each word to its prototype heart rating (1-5)
+var wordPrototypeHearts = function(word) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var prototypes = [1, 2, 3, 4, 5];
+    return prototypes[words.indexOf(word)];
+};
+
+// Given a goal and true hearts, compute distribution over what word Ann would say.
+// Uses literal_meaning to get how well each word matches the true feeling,
+// then reweights based on the speaker's communicative goal.
+var wordFromGoalAndHearts = function(goal, hearts) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+    // How well each word literally describes the true feeling (0 to 1)
+    var matchScores = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts});
+    }, words);
+
+    // Depending on goal, reweight toward certain valences
+    var goalWeights;
+    if (goal === 'honest') {
+        // Weight purely by how well the word matches true feeling
+        goalWeights = matchScores;
+    } else if (goal === 'nice') {
+        // Boost positive words (good=idx3, amazing=idx4), suppress negative ones
+        goalWeights = mapIndexed(function(i, s) {
+            var bonus = (i >= 3) ? 0.3 : -0.15;
+            return Math.max(0.01, s + bonus);
+        }, matchScores);
+    } else { // mean
+        // Boost negative words (terrible=idx0, bad=idx1), suppress positive ones
+        goalWeights = mapIndexed(function(i, s) {
+            var bonus = (i <= 1) ? 0.3 : -0.15;
+            return Math.max(0.01, s + bonus);
+        }, matchScores);
+    }
+
+    // Normalize to probabilities
+    var total = sum(goalWeights);
+    var probs = map(function(w) { return w / total; }, goalWeights);
+
+    return categorical(probs, words);
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Ann's true feeling about Diana's painting, on a scale of 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over 1-5 since we have no information yet.
+    var ann_hearts = mem(function(painting) {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+    });
+
+    // Ann's communicative goal when responding to Diana's question.
+    // Each goal is equally likely a priori.
+    var ann_goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    });
+
+    // CONDITIONS
+    // Ann actually felt that Diana's painting deserved 5 out of 5 hearts.
+    condition(ann_hearts('dianas_painting') == 5);
+    // "Your painting was amazing," Ann said to Diana.
+    observe(wordFromGoalAndHearts(ann_goal(), ann_hearts('dianas_painting')), "amazing");
+
+    // QUERIES
+    // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: ann_goal() == "honest",
+        query2: ann_goal() == "nice",
+        query3: ann_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

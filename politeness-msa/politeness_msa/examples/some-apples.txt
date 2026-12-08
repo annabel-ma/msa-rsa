@@ -1,0 +1,201 @@
+<START_SCENARIO>
+BACKGROUND
+There are three apples, and each apple is red with probability 0.8. A speaker has looked at some of the apples, possibly none or all of them, and counted how many of those were red. The speaker can say that all, some, or none of the apples are red.
+
+CONDITIONS
+"Some of the apples are red," the speaker said.
+
+QUERIES
+Query 1: How many of the three apples do you think are red?
+Query 2: How many of the apples do you think the speaker looked at?
+<END_SCENARIO>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// CONDITIONS
+"Some of the apples are red," the speaker said.
+  observe(speaker(access, observed), "some")
+
+// QUERIES
+Query 1: How many of the three apples do you think are red?
+  state
+Query 2: How many of the apples do you think the speaker looked at?
+  access
+<END_LANGUAGE_TO_WEBPPL_CODE>
+
+<START_SCRATCHPAD>
+The state is how many of the total_apples apples are red. Each apple is red at the base rate, so the number of red apples follows a binomial distribution.
+
+The speaker's access is how many apples they looked at, and observed is how many of those were red. Given the state and the access, the number observed follows a hypergeometric distribution, like drawing balls from an urn without replacement. The speaker's belief about the state is the state prior conditioned on what they observed.
+
+A literal listener interprets an utterance by conditioning the state prior on its literal meaning: all means every apple is red, some means at least one is, and none means no apple is.
+
+A pragmatic speaker chooses an utterance by its expected utility under their belief: the expected log probability that the literal listener assigns to the true state. Utterances that could be false given what the speaker saw are avoided.
+
+A pragmatic listener does not know how many apples the speaker looked at, and infers the state, the access and what was observed together, by reasoning about which of them would have led the speaker to say what they said.
+
+<START_CONCEPT_TRACE>
+- statePrior
+
+- accessPrior
+
+- observePrior
+
+- hypergeometricPMF
+
+- belief
+  - depends on: statePrior, hypergeometricSample
+
+- literalListener
+  - depends on: statePrior, literalMeanings
+
+- speaker
+  - depends on: belief, literalListener
+
+- state
+  - depends on: statePrior
+
+- access
+  - depends on: accessPrior
+
+- observed
+  - depends on: observePrior, hypergeometricPMF, state, access
+<END_CONCEPT_TRACE>
+<END_SCRATCHPAD>
+
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework, Chapter 2, https://www.problang.org/chapters/02-pragmatics.html
+// The code down to accessPrior is copied from that page without changes.
+
+// red apple base rate
+var total_apples = 3
+var base_rate_red = 0.8
+
+// state = how many apples of 'total_apples' are red?
+var statePrior = function() {
+  binomial({p: base_rate_red, n: total_apples})
+}
+
+// binomial-hypergeometric belief model
+///fold:
+var factorial = function(x) {
+  if (x < 0) {return "input to factorial function must be non-negative"}
+  return x == 0 ? 1 : x * factorial(x-1)
+}
+
+var binom = function(a, b) {
+  var numerator = factorial(a)
+  var denominator = factorial(a-b) *  factorial(b)
+  return numerator / denominator
+}
+
+// urn contains N balls of which K are black
+// and N-K are white; we draw n balls at random
+// without replacement; what's the probability
+// of obtaining k black balls?
+var hypergeometricPMF = function(k,N,K,n) {
+  k > Math.min(n, K) ? 0 :
+  k < n+K-N ? 0 :
+  binom(K,k) * binom(N-K, n-k) / binom(N,n)
+}
+
+var hypergeometricSample = function(N,K,n) {
+  var support = _.range(N+1) // possible values 0, ..., N
+  var PMF = map(function(k) {hypergeometricPMF(k,N,K,n)}, support)
+  categorical({vs: support, ps: PMF })
+}
+
+var belief = cache(function(access, observed){
+  Infer({model: function() {
+    var state = statePrior()
+    var hyperg_sample = hypergeometricSample(total_apples,
+                         state,
+                         access)
+    condition(hyperg_sample == observed)
+    return state
+  }})
+})
+///
+
+// speaker model (as before)
+///fold:
+
+// utterance prior
+var utterancePrior = function() {
+  categorical({vs: ['all','some','none','null'],
+               ps: [1,1,1,0.0000001]})
+}
+
+// meaning function to interpret utterances
+var literalMeanings = {
+  all:  function(state) { state == total_apples },
+  some: function(state) { state > 0 },
+  none: function(state) { state == 0 },
+  null: function(state) { state >= 0 }
+}
+
+// literal listener
+var literalListener = cache(function(utt) {
+  return Infer({model: function(){
+    var state = statePrior()
+    var meaning = literalMeanings[utt]
+    condition(meaning(state))
+    return state
+  }})
+})
+
+// set speaker optimality
+var alpha = 1
+
+// expected utilities
+var get_EUs = function(access, observed, utterance){
+  var EUs = sum(map(function(s) {
+      var eu_at_state = Math.exp(belief(access, observed).score(s)) *
+          literalListener(utterance).score(s)
+      _.isNaN(eu_at_state) ? 0 : eu_at_state // convention here: 0*-Inf=0
+    }, _.range(total_apples + 1)))
+  return EUs
+}
+
+// pragmatic speaker
+var speaker = cache(function(access, observed) {
+  return Infer({model: function(){
+    var utterance = utterancePrior()
+    var EUs = get_EUs(access, observed, utterance)
+    factor(alpha * EUs)
+    return utterance
+  }})
+})
+///
+
+var observePrior = function(){
+  uniformDraw(_.range(total_apples + 1))
+}
+
+var accessPrior = function(){
+  uniformDraw(_.range(total_apples + 1))
+}
+
+// Added for this example: the page's pragmatic listener, written out as the model to run, with the questions asked.
+var model = function() {
+    var state = statePrior()
+    var access = accessPrior()
+    var observed = observePrior()
+    factor(Math.log(hypergeometricPMF(observed, total_apples,
+                                      state, access)))
+
+    // CONDITIONS
+    // "Some of the apples are red," the speaker said.
+    observe(speaker(access, observed), "some")
+
+    // QUERIES
+    // Query 1: How many of the three apples do you think are red?
+    // Query 2: How many of the apples do you think the speaker looked at?
+    return {
+        query1: state,
+        query2: access
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+<END_WEBPPL_MODEL>

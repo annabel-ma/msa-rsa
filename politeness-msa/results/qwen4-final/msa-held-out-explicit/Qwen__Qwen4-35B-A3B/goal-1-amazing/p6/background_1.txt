@@ -1,0 +1,94 @@
+# score: 7.0
+<START_SCRATCHPAD>
+
+The scenario involves a speaker (Diana) who tasted Ann's cookie and must choose a word to communicate her assessment. The underlying model has several layers:
+
+**True feeling**: Diana's actual experience of the cookie is represented as a number of hearts from 1 (worst) to 5 (best). In this case, it is conditioned to be 1 heart.
+
+**Goals**: Before choosing what to say, Diana has a set of communicative goals that determine how she balances honesty (telling Ann how good the cookie really was), niceness (making Ann feel good), and meanness (making Ann feel bad). These goal weights vary by person and situation. A primary goal is drawn categorically, and then each goal dimension gets a weight influenced by which goal is primary plus some random variation.
+
+**Word choice**: Given her true feeling (hearts) and her goal weights, Diana chooses among five possible utterances: "terrible," "bad," "okay," "good," or "amazing." Each word has an associated ideal heart level (1 through 5 respectively). The probability of saying each word depends on two factors weighted by the goals:
+- **Honesty**: How literally accurate the word is about the true feeling, measured by how close the word's heart level is to the actual hearts (using `literal_meaning`). Higher closeness means higher probability under honesty.
+- **Niceness/Meanness**: How positive or negative the word makes the listener feel. Nice words are those with high heart levels; mean words are those with low heart levels.
+
+The log-probability of each word is a weighted sum of these three components, normalized via softmax over all five options.
+
+**Listener inference**: Ann hears the word "amazing" and reasons backward about what goals Diana might have had. Since the true feeling was only 1 heart, saying "amazing" is maximally dishonest, so the evidence should strongly shift belief away from honesty and toward niceness or meanness.
+
+Key dependencies:
+- Goal weights depend on the primary goal draw.
+- Word choice depends on both the true feeling and the goal weights.
+- The observed utterance provides evidence about the goals through Bayesian reasoning.
+
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- diana_hearts
+- goal_weights
+- diana_said
+  - depends on: diana_hearts, goal_weights
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// FUNCTIONS
+
+var goalWeights = function() {
+  var primaryGoal = categorical([0.4, 0.4, 0.2], ['honest', 'nice', 'mean']);
+  var honestWeight = primaryGoal === 'honest' ? 0.7 + 0.3 * Math.random() : 0.1 + 0.4 * Math.random();
+  var niceWeight = primaryGoal === 'nice' ? 0.7 + 0.3 * Math.random() : 0.1 + 0.4 * Math.random();
+  var meanWeight = primaryGoal === 'mean' ? 0.7 + 0.3 * Math.random() : 0.0 + 0.3 * Math.random();
+  return {primaryGoal: primaryGoal, honest: honestWeight, nice: niceWeight, mean: meanWeight};
+};
+
+var dianaSaid = function(hearts, weights) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var wordHearts = [1, 2, 3, 4, 5];
+  var logProbs = map(function(w) {
+    var literalFit = literal_meaning({word: w, hearts: hearts});
+    var valence = (w - 1) / 4;
+    return weights.honest * literalFit + weights.nice * valence - weights.mean * (1 - valence);
+  }, wordHearts);
+  var maxLP = max(function(x) {return x}, logProbs);
+  var exps = map(function(lp) {return Math.exp(lp - maxLP)}, logProbs);
+  var totalExp = sum(exps);
+  var probs = map(function(e) {return e / totalExp}, exps);
+  return categorical(probs, words);
+};
+
+// MODEL
+
+var model = function() {
+  var diana_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  var weights = mem(goalWeights);
+
+  var diana_goal = weights.primaryGoal;
+
+  var diana_said = mem(function() {
+    return dianaSaid(diana_hearts(), weights);
+  });
+
+  // CONDITIONS
+  // Diana actually felt that Ann's cookie deserved 1 out of 5 hearts.
+  condition(diana_hearts() == 1);
+  // "Your cookie was amazing," Diana said to Ann.
+  observe(diana_said(), "amazing");
+
+  // QUERIES
+  // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest?
+  var q1 = diana_goal == "honest";
+  // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice?
+  var q2 = diana_goal == "nice";
+  // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean?
+  var q3 = diana_goal == "mean";
+
+  return {q1: q1, q2: q2, q3: q3};
+};
+
+Infer({method: 'importance', samples: 5000}, model);
+```
+<END_SCRATCHPAD>

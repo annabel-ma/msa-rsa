@@ -1,0 +1,131 @@
+/* ERROR:
+ReferenceError: flatten is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmp4of761d4.wppl:104
+
+103|     var infer_goals_given_bad = function() {
+104|         return Infer({method: 'enumerate', model: function() {
+     ---------------^
+105|             var honesty = categorical([0.3, 0.4, 0.3], [0, 0.5, 1]);
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Barbara's actual feeling about the app on a scale from 1 heart (worst) to 5 hearts (best).
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Barbara's three communicative goals, each varying from 0 (not active) to 1 (fully dominant).
+    // These differ from person to person and situation to situation.
+    var honesty_goal = mem(function(person) {
+        return categorical({ps: [0.3, 0.4, 0.3], vs: [0, 0.5, 1]})
+    })
+
+    var niceness_goal = mem(function(person) {
+        return categorical({ps: [0.3, 0.4, 0.3], vs: [0, 0.5, 1]})
+    })
+
+    var meanness_goal = mem(function(person) {
+        return categorical({ps: [0.3, 0.4, 0.3], vs: [0, 0.5, 1]})
+    })
+
+    // Compute the probability distribution over possible words given hearts and goals.
+    var word_distribution = function(hearts_val, honesty, niceness, meanness) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var all_scores = map(function(w) {
+            var h = literal_meaning({word: w, hearts: hearts_val})
+            // Honesty: prefer words that match actual feeling (high h -> high score)
+            var logit_honesty = (h - 0.5) * 6 * honesty
+            // Niceness: prefer words more positive than actual feeling (low h -> high score)
+            var logit_nice = (0.5 - h) * 6 * niceness
+            // Meanness: prefer words more negative than actual feeling (reverse pattern)
+            var logit_mean = (h - 0.5) * (-6) * meanness
+            // Baseline/uniform component (score = 0)
+            return [logit_honesty, logit_nice, logit_mean, 0]
+        }, words)
+        // Softmax within each word's own score vector, giving one weight per word.
+        var word_weights = map(function(scores) {
+            var max_score = max(function(x) { return x }, scores)
+            var exps = map(function(s) { return Math.exp(s - max_score) }, scores)
+            return sum(exps)
+        }, all_scores)
+        // Normalize the per-word weights into a proper distribution over the five words.
+        var total = sum(word_weights)
+        return map(function(wt) { return wt / total }, word_weights)
+    }
+
+    // Speaker model: returns a distribution over what words could be said
+    // given a person's hearts and goals. Wrapped in Infer so observe() works.
+    var speaker_said = function({person}) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts_val = hearts(person)
+            var honesty = honesty_goal(person)
+            var niceness = niceness_goal(person)
+            var meanness = meanness_goal(person)
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var probs = word_distribution(hearts_val, honesty, niceness, meanness)
+            return categorical({vs: words, ps: probs})
+        }})
+    }
+
+    // Nested inference model for querying goal levels given observed utterance "bad"
+    // and known hearts level of 2.
+    var infer_goals_given_bad = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var honesty = categorical([0.3, 0.4, 0.3], [0, 0.5, 1]);
+            var niceness = categorical([0.3, 0.4, 0.3], [0, 0.5, 1]);
+            var meanness = categorical([0.3, 0.4, 0.3], [0, 0.5, 1]);
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+            var actual_hearts = 2;
+            var word_probs = map(function(w) {
+                var h = literal_meaning({word: w, hearts: actual_hearts});
+                var logit_honesty = (h - 0.5) * 6 * honesty;
+                var logit_nice = (0.5 - h) * 6 * niceness;
+                var logit_mean = (h - 0.5) * (-6) * meanness;
+                var scores = [logit_honesty, logit_nice, logit_mean, 0];
+                var max_score = max(function(x) { return x }, scores);
+                var exps = map(function(s) { return Math.exp(s - max_score); }, scores);
+                var sum_exps = sum(exps);
+                return map(function(e) { return e / sum_exps; }, exps);
+            }, words);
+            var flat_probs = flatten(word_probs);
+            var normalized = map(function(p) { return p / sum(flat_probs); }, flat_probs);
+            var chosen_word = categorical(normalized, flatten(words));
+            factor(chosen_word === 'bad' ? 1 : 0);
+            return {honesty: honesty, niceness: niceness, meanness: meanness};
+        }})
+    }
+
+    // CONDITIONS
+    // Barbara actually felt that Stephanie's app deserved 2 out of 5 hearts.
+    condition(hearts('barbara') == 2)
+
+    // "Your app was bad," Barbara said to Stephanie.
+    observe(speaker_said({person: 'barbara'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    var query1_dist = infer_goals_given_bad()
+    // Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    var query2_dist = infer_goals_given_bad()
+    // Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var query3_dist = infer_goals_given_bad()
+
+    return {
+        query1: expectation(query1_dist, function(sample) { return sample.honesty > 0.25 ? 1 : 0 }),
+        query2: expectation(query2_dist, function(sample) { return sample.niceness > 0.25 ? 1 : 0 }),
+        query3: expectation(query3_dist, function(sample) { return sample.meanness > 0.25 ? 1 : 0 })
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

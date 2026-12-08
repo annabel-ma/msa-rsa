@@ -1,0 +1,109 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpkkrcmel3.wppl:116
+
+115|   // "Your review was amazing," Emma said to Wendy.
+116|   observe(speaker_utterance({hearts: hearts('emma'), goal: goal}), "amazing")
+     --^
+117|
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of possible utterances and their heart-levels
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The literal meaning (0-1 scale) of each utterance for a given number of hearts
+var utterance_heart_level = function(utt) {
+  var levels = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  return levels[utt]
+}
+
+// Emma's true feeling about the review (1 to 5 hearts)
+var hearts = mem(function(person) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Prior over goals
+var goalPrior = function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+}
+
+// Speaker utterance model: depends on hearts and goal
+// Returns a distribution over what Emma could say
+var speaker_utterance = cache(function({hearts, goal}) {
+  // Compute how well each utterance matches Emma's true feeling via literal_meaning
+  var match_scores = map(function(utt) {
+    return literal_meaning({word: utt, hearts: hearts})
+  }, utterances)
+
+  if (goal == 'honest') {
+    // Honest speaker says the word that best matches their true feeling
+    // Use softmax-like weighting based on literal meaning match
+    var ps = map(function(score) {
+      return Math.pow(Math.max(score, 0.01), 3)
+    }, match_scores)
+    var total = sum(ps)
+    return categorical({vs: utterances, ps: map(function(p) { return p / total }, ps)})
+  } else if (goal == 'nice') {
+    // Nice speaker inflates: prefers more positive words than warranted
+    // Weight by how positive the word is, with some noise
+    var ps = mapIndexed(function(i, utt) {
+      var positivity = i + 1  // index 0=terrible..4=amazing maps to 1..5
+      // Nice speakers prefer high-positivity words, especially when true feeling is low
+      var inflation_bonus = (6 - hearts) * 0.5  // more bonus when feeling is worse
+      var score = Math.exp((positivity - 3) * 0.8 + inflation_bonus * 0.3)
+      return score
+    }, utterances)
+    var total = sum(ps)
+    return categorical({vs: utterances, ps: map(function(p) { return p / total }, ps)})
+  } else {
+    // Mean speaker: sarcastic or deliberately misleading
+    // A mean speaker might say something overly positive in a sarcastic way
+    // or say something negative. Since the review is Wendy's, being mean
+    // could involve false praise (so Wendy later finds out it was insincere)
+    // or excessive criticism. We model mean as preferring very negative words
+    // OR sarcastically positive ones.
+    var ps = mapIndexed(function(i, utt) {
+      var negativity = 5 - i  // terrible gets highest negativity weight
+      // Mean speakers lean toward negative words but sometimes use sarcasm (positive words)
+      var neg_weight = Math.exp(negativity * 0.6)
+      var sarcasm_weight = Math.exp((i + 1) * 0.3) * 0.3  // small chance of sarcastic positivity
+      return neg_weight + sarcasm_weight
+    }, utterances)
+    var total = sum(ps)
+    return categorical({vs: utterances, ps: map(function(p) { return p / total }, ps)})
+  }
+})
+
+var model = function() {
+  // QUERIES depend on goal
+  var goal = goalPrior()
+
+  // CONDITIONS
+  // Emma actually felt that Wendy's review deserved 2 out of 5 hearts.
+  condition(hearts('emma') == 2)
+
+  // "Your review was amazing," Emma said to Wendy.
+  observe(speaker_utterance({hearts: hearts('emma'), goal: goal}), "amazing")
+
+  // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == 'honest',
+    query2: goal == 'nice',
+    query3: goal == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

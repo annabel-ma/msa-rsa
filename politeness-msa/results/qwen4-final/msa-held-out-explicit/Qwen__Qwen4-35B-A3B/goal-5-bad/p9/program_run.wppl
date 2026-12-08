@@ -1,0 +1,99 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Words available for describing quality of a song
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // James's actual feeling about the song (1 heart = worst, 5 hearts = best)
+    var james_hearts = mem(function() {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+    })
+
+    // Goal prior: before considering context, each goal has some base likelihood
+    var goalPrior = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+    })
+
+    // Given the true feeling and the selected goal, compute probability distribution over words.
+    // Each goal shifts the desired perceived hearts relative to the true feeling:
+    //   Honest: say what you truly feel (shift = 0)
+    //   Nice: inflate positivity (shift = +2)
+    //   Mean: deflate positivity (shift = -2)
+    var chooseWord = function(hearts, goal) {
+        var shift = goal === 'nice' ? 2 : goal === 'mean' ? -2 : 0
+        var desiredHearts = Math.max(1, Math.min(5, hearts + shift))
+        var probs = map(function(word) {
+            var lm = literal_meaning({word: word, hearts: desiredHearts})
+            return lm * lm * lm + 0.001  // Sharpened cubic + floor for exploration
+        }, words)
+        var total = sum(probs)
+        return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+    }
+
+    // Draw both goal and utterance together so they are jointly inferred
+    var goal = goalPrior()
+    var said = chooseWord(james_hearts(), goal)
+
+    // CONDITIONS
+    // James actually felt that Kyle's song deserved 5 out of 5 hearts.
+    condition(james_hearts() == 5)
+    // "Your song was bad," James said to Kyle.
+    condition(said == "bad")
+
+    // QUERIES
+    // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == "honest",
+        query2: goal == "nice",
+        query3: goal == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

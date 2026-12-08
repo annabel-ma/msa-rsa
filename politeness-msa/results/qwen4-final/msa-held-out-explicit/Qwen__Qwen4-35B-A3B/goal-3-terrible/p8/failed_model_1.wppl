@@ -1,0 +1,99 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmppcsevmaj.wppl:106
+
+105|   // "Your presentation was terrible," Wendy said to Emma.
+106|   observe(wendys_speech(), "terrible")
+     --^
+107|
+*/
+<START_WEBPPL_MODEL>
+// Source: Franke & Jäger (2016) Probabilistic Pragmatics / literal_meaning-based RSA model
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The set of possible utterances Wendy could use, ordered from worst to best.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Wendy's true feeling about the presentation on a scale of 1 to 5 hearts.
+  var wendys_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Wendy's goal is drawn from a categorical distribution over honest, nice, and mean.
+  // Each goal has equal prior probability.
+  var wendys_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // Given Wendy's true feeling (hearts) and her active goal, she chooses an utterance.
+  // - If honest: the utterance whose literal meaning best matches her hearts level.
+  // - If nice: the utterance that would make Emma feel best (high hearts).
+  // - If mean: the utterance that would make Emma feel worst (low hearts).
+  // A temperature parameter controls how strongly the goal drives word choice vs. noise.
+  var utterance_from_goal_and_hearts = function(hearts, goal) {
+    var alpha = 5 // speaker optimality / inverse temperature
+
+    // For each candidate utterance, compute its utility under the given goal.
+    var utilities = map(function(utt) {
+      var lm = literal_meaning({word: utt, hearts: hearts})
+      if (goal === 'honest') {
+        // Honest: prefer utterances whose literal meaning matches actual feeling.
+        return alpha * lm
+      } else if (goal === 'nice') {
+        // Nice: prefer utterances that paint a rosier picture than reality.
+        // Utility is higher when the utterance implies better feelings than actual.
+        var implied_hearts = _.findIndex(utterances, function(u) { return u === utt }) + 1
+        return alpha * (implied_hearts / 5)
+      } else {
+        // Mean: prefer utterances that paint a worse picture than reality.
+        var implied_hearts = _.findIndex(utterances, function(u) { return u === utt }) + 1
+        return alpha * (1 - implied_hearts / 5)
+      }
+    }, utterances)
+
+    // Convert utilities to probabilities via softmax.
+    var max_util = max(function(x) { return x }, utilities)
+    var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, utilities)
+    var sum_exp = sum(exp_utilities)
+    var probs = map(function(eu) { return eu / sum_exp }, exp_utilities)
+
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // Wendy's speech is determined by her hearts and goal.
+  var wendys_speech = mem(function() {
+    var hearts = wendys_hearts()
+    var goal = wendys_goal()
+    return utterance_from_goal_and_hearts(hearts, goal)
+  })
+
+  // CONDITIONS
+  // Wendy actually felt that Emma's presentation deserved 3 out of 5 hearts.
+  condition(wendys_hearts() == 3)
+  // "Your presentation was terrible," Wendy said to Emma.
+  observe(wendys_speech(), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: wendys_goal() == 'honest',
+    query2: wendys_goal() == 'nice',
+    query3: wendys_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

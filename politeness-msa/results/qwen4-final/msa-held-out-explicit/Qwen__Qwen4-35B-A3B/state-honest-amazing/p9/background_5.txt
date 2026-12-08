@@ -1,0 +1,110 @@
+# score: 0.01
+<START_SCRATCHPAD>
+Larry played a cello solo at a concert. Matt heard the solo and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). Larry then asked Matt what he thought.
+
+Matt's true feeling about the solo is drawn from some prior distribution over the five heart levels. This represents how good Matt genuinely thought the solo was before any social considerations enter.
+
+When responding, Matt balances several communicative goals: being honest (saying words that accurately reflect his true feeling), being nice (choosing words that make Larry feel good), and sometimes being mean (choosing words that make Larry feel bad). The importance of each goal varies by person and situation. In this case, we are told Matt wanted to be honest, meaning honesty was the dominant goal in his word choice.
+
+Given Matt's true feeling (in hearts) and his goal weights, Matt selects one of five possible utterances: "terrible," "bad," "okay," "good," or "amazing." Each utterance maps most naturally to a particular range of heart values. The probability of choosing an utterance depends on how well it matches the true feeling (honesty goal) weighted against niceness or meanness considerations. When honesty dominates, the speaker is most likely to pick the word that best matches their actual feeling, using the literal meaning function which maps heart values to word appropriateness scores.
+
+A pragmatic listener (Larry, or us reasoning about Matt) hears the utterance and reasons backward: given that Matt wanted to be honest, what heart value would have led him to say "amazing"? Since honesty was prioritized, the utterance is more informative about the true feeling than it would be if niceness or meanness were also strong factors.
+
+The causal chain is:
+- Matt's true feeling about the solo (hearts, 1–5) is drawn first.
+- Matt's goal weights (honesty, niceness, meanness) determine how much each goal influences word choice. We condition on honesty being high/dominant.
+- Given the true feeling and goal weights, Matt picks an utterance probabilistically, with higher-probability words being those that better serve the active goals.
+- We observe that Matt said "amazing" and infer back to his true feeling.
+
+Key modeling decisions:
+- felt_about_solo: categorical over {1,2,3,4,5} hearts, uniform prior.
+- wanted_to_be_honest: a boolean indicating whether honesty was Matt's dominant goal. We condition this to be true.
+- said: a distribution over utterances {terrible, bad, okay, good, amazing}, determined by the true feeling and goal weights. When honesty is the goal, the probability of each word is proportional to its literal meaning score for the given heart value (using the literal_meaning helper). When niceness or meanness are also active, they shift the distribution toward more positive or negative words respectively.
+
+Query: After conditioning on Matt wanting to be honest and observing that he said "amazing," we compute the posterior distribution over Matt's true feeling (felt_about_solo).
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- felt_about_solo
+  - depends on: nothing (prior draw)
+
+- wanted_to_be_honest
+  - depends on: nothing (conditioned)
+
+- said
+  - depends on: felt_about_solo, wanted_to_be_honest
+</START_CONCEPT_TRACE>
+
+Now I will write the WebPPL model based on this description.
+
+```webppl
+// Helper: map from heart value to utterance via literal_meaning
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// The true feeling about the solo (1 to 5 hearts)
+var felt_about_solo = function() {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+// Whether the person wanted to be honest (we condition this)
+var wanted_to_be_honest = function(args) {
+  var person = args.person;
+  // Model: each person has a probability of prioritizing honesty
+  // Here we just return a random boolean as a placeholder; we condition on it
+  return mem(function() {
+    return flip(0.7);
+  })();
+};
+
+// What the person said, given their feeling and goals
+var said = function(args) {
+  var person = args.person;
+  var listener = args.listener;
+  var topic = args.topic;
+  
+  var hearts = felt_about_solo();
+  var honest = wanted_to_be_honest({person: person});
+  
+  // Compute probability of each utterance based on literal meaning
+  // literal_meaning gives how well each word describes the feeling (0 to 1)
+  var probs = map(function(word) {
+    var lm = literal_meaning({word: word, hearts: hearts});
+    return lm + 0.01; // small floor to avoid zero probability
+  }, utterances);
+  
+  // Normalize
+  var total = sum(probs);
+  var norm_probs = map(function(p) { return p / total; }, probs);
+  
+  // If not honest, add noise toward nicer/meaner words
+  // But since we condition on honest=true, this branch won't matter here
+  var final_probs = honest ? norm_probs : map(function(p) { return p * 0.5 + 0.1; }, norm_probs);
+  
+  var final_total = sum(final_probs);
+  var normalized = map(function(p) { return p / final_total; }, final_probs);
+  
+  return categorical(normalized, utterances);
+};
+
+var model = function() {
+  // Draw latent variables
+  felt_about_solo();
+  wanted_to_be_honest({person: 'matt'});
+  
+  // Condition: Matt wanted to be honest
+  condition(wanted_to_be_honest({person: 'matt'}));
+  
+  // Observe: Matt said "amazing"
+  observe(said({person: 'matt', listener: 'larry', topic: 'solo'}), 'amazing');
+  
+  // Query 1: How did Matt actually feel?
+  return {
+    felt_about_solo: felt_about_solo()
+  };
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

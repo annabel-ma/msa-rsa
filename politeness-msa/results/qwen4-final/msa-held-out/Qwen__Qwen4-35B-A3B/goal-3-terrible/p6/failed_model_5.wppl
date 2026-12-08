@@ -1,0 +1,89 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmptkcoch09.wppl:96
+
+95|     // "Your painting was terrible," Jake said to Kevin.
+96|     observe(jakes_speech('jake'), "terrible")
+    ----^
+97|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Jake's actual feeling about the painting on a scale from 1 heart (worst) to 5 hearts (best).
+    var jakes_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Jake's communicative goal: honest (truthful), nice (polite/exaggerate positively), or mean (harsh/understate).
+    var jakes_goal = mem(function(person) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // Helper: get the goal adjustment for a given word and goal.
+    var goal_adjustment_for = function(word, goal) {
+        if (goal == 'nice') {
+            // Bias toward positive words (good, amazing)
+            return ({'terrible': -3, 'bad': -1.5, 'okay': 0, 'good': 1.5, 'amazing': 3})[word]
+        } else if (goal == 'mean') {
+            // Bias toward negative words (terrible, bad)
+            return ({'terrible': 3, 'bad': 1.5, 'okay': 0, 'good': -1.5, 'amazing': -3})[word]
+        } else {
+            // 'honest' goal has no adjustment
+            return 0
+        }
+    }
+
+    // Jake's speech: he picks a word based on his hearts and goal.
+    // For each candidate word, compute how well it matches his true feeling (via literal_meaning),
+    // then adjust by his goal bias toward positive or negative words.
+    // Returns a categorical distribution directly so observe() can use .score().
+    var jakes_speech = function(person) {
+        var hearts = jakes_hearts(person)
+        var goal = jakes_goal(person)
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var log_probs = map(function(word) {
+            // How well does this word describe the true feeling? (0 to 1)
+            var match = literal_meaning({word: word, hearts: hearts})
+            // Base log-probability of saying this word given the match quality
+            var base_log_prob = Math.log(Math.max(match, 0.01))
+            // Goal-based adjustment: shift toward positive or negative words
+            var adj = goal_adjustment_for(word, goal)
+            return base_log_prob + adj
+        }, words)
+        // Normalize log_probs into probabilities using softmax
+        var max_lp = max(function(x) { return x }, log_probs)
+        var shifted = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs)
+        var total = sum(shifted)
+        var probs = map(function(s) { return s / total }, shifted)
+        return categorical({vs: words, ps: probs})
+    }
+
+    // CONDITIONS
+    // Jake actually felt that Kevin's painting deserved 3 out of 5 hearts.
+    condition(jakes_hearts('jake') == 3)
+    // "Your painting was terrible," Jake said to Kevin.
+    observe(jakes_speech('jake'), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: jakes_goal('jake') == 'honest',
+        query2: jakes_goal('jake') == 'nice',
+        query3: jakes_goal('jake') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

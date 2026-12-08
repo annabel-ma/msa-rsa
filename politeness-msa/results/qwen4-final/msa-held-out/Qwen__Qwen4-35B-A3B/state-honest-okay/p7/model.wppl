@@ -1,0 +1,61 @@
+<START_WEBPPL_MODEL>
+// Helper: honest function - returns whether a person is honest (binary trait)
+var honest = function(person) {
+  // Prior probability of being honest is around 0.7 for most people
+  return flip(0.7)
+}
+
+// Helper: the set of words a speaker can use to describe a performance
+var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+// Speaker precision controls how sharply they pick the best-matching word
+var alpha = 3
+
+// Literal listener: given an utterance, what feeling does it literally suggest?
+// Returns a distribution over feeling levels (1-5 hearts) conditioned on the word's literal meaning.
+var literalListener = cache(function(word) {
+  return Infer({method: 'enumerate', model: function() {
+    var feeling = categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.3, 0.25, 0.15]})
+    factor(Math.log(literal_meaning({word: word, hearts: feeling}) + 0.001) * alpha)
+    return feeling
+  }})
+})
+
+// Pragmatic speaker: given a true feeling, chooses a word to say.
+// An honest speaker picks words proportional to how well each word describes their feeling.
+var speaker_hailey = cache(function(feeling) {
+  return Infer({method: 'enumerate', model: function() {
+    var utterance = uniformDraw(utterances)
+    factor(alpha * (literalListener(utterance).score(feeling)))
+    return utterance
+  }})
+})
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Hailey's true feeling about the recital performance on a scale from 1 heart (worst) to 5 hearts (best).
+  // We use a prior that reflects that recital performances are generally expected to be at least somewhat decent.
+  var haileys_feeling = mem(function() {
+    // Prior over feeling levels: slightly favor middle-to-good range
+    var ps = [0.1, 0.2, 0.3, 0.25, 0.15]
+    return categorical({vs: [1, 2, 3, 4, 5], ps: ps})
+  })
+
+  // CONDITIONS
+  // Hailey wanted to be honest.
+  condition(honest('hailey'))
+  // "Your recital performance was okay," Hailey said to Mika.
+  observe(speaker_hailey(haileys_feeling()), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Hailey actually felt about Mika's recital performance?
+  return {
+    query1: haileys_feeling()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

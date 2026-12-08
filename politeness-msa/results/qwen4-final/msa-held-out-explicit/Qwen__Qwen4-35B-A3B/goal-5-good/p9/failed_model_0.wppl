@@ -1,0 +1,97 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 84: Did you mean var total = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Kyle's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+var kyle_hearts = cache(function(person) {
+  return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+})
+
+// Kyle's dominant communicative goal: honest, nice, or mean.
+var kyle_goal = cache(function(person) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+})
+
+// How much each goal influences word choice (drawn per situation).
+var goal_weight_honest = cache(function() { return gaussian(5, 2) })
+var goal_weight_nice   = cache(function() { return gaussian(0, 2) })
+var goal_weight_mean   = cache(function() { return gaussian(0, 2) })
+
+// The five possible utterances and their typical heart ratings.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var utterance_hearts = [1, 2, 3, 4, 5]
+
+// Kyle chooses what to say based on his true feeling and his dominant goal.
+// Each goal contributes a weighted pull toward words that match its preference.
+var kyle_said = cache(function(person) {
+  var hearts = kyle_hearts(person)
+  var goal = kyle_goal(person)
+  var wH = Math.max(goal_weight_honest(), 0)
+  var wN = Math.max(goal_weight_nice(), 0)
+  var wM = Math.max(goal_weight_mean(), 0)
+
+  // Compute log-probabilities for each candidate utterance.
+  var log_probs = mapIndexed(function(i, utt) {
+    var lm = literal_meaning({word: utt, hearts: hearts})
+    var honest_score = wH * lm
+
+    // Nice goal: prefer positive words regardless of true feeling.
+    var nice_target = Math.max(lm, 0.7)
+    var nice_score = wN * nice_target
+
+    // Mean goal: prefer negative words regardless of true feeling.
+    var mean_target = Math.max(1 - lm, 0.3)
+    var mean_score = wM * mean_target
+
+    var total = 0
+    if (goal === 'honest') {
+      total = honest_score + 0.3 * nice_score + 0.3 * mean_score
+    } else if (goal === 'nice') {
+      total = 0.3 * honest_score + nice_score + 0.3 * mean_score
+    } else {
+      total = 0.3 * honest_score + 0.3 * nice_score + mean_score
+    }
+    return total
+  }, utterances)
+
+  return categorical({vs: utterances, ps: map(function(lp) { return Math.exp(lp) }, log_probs)})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Kyle actually felt that James's dance deserved 5 out of 5 hearts.
+  condition(kyle_hearts('kyle') == 5)
+  // "Your dance was good," Kyle said to James.
+  observe(kyle_said('kyle'), "good")
+
+  // QUERIES
+  // Query 1: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: kyle_goal('kyle') == 'honest',
+    query2: kyle_goal('kyle') == 'nice',
+    query3: kyle_goal('kyle') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

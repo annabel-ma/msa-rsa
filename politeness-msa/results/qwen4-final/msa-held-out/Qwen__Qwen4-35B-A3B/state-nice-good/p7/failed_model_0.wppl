@@ -1,0 +1,89 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 85: Did you mean var niceness_bonus = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The true quality of Grace's poem, on a 1-to-5 heart scale (1=worst, 5=best).
+    var poem_quality = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Heather wants to be nice in giving feedback.
+    var wanted_to_be_nice = mem(function(athlete) {
+      return flip(0.5)
+    })
+
+    // Heather's actual feeling about the poem, influenced by its true quality but with individual variation.
+    var actual_feeling = mem(function({poem_q}) {
+      // Prior over feelings given the poem's quality; better poems tend to produce better feelings.
+      var prior_probs = [
+        Math.exp(-Math.abs(1 - poem_q)),
+        Math.exp(-Math.abs(2 - poem_q)),
+        Math.exp(-Math.abs(3 - poem_q)),
+        Math.exp(-Math.abs(4 - poem_q)),
+        Math.exp(-Math.abs(5 - poem_q))
+      ]
+      var total = sum(prior_probs)
+      var normalized = map(function(p) { return p / total }, prior_probs)
+      return categorical({vs: [1, 2, 3, 4, 5], ps: normalized})
+    })
+
+    // Available utterances for describing the poem.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // What Heather says, depending on her actual feeling and whether she wants to be nice.
+    // If she wants to be nice, she shifts toward more positive words.
+    var what_heather_said = mem(function({feeling, nice}) {
+      return Infer({method: 'enumerate', model: function() {
+        var utt = categorical({vs: utterances, ps: [1, 1, 1, 1, 1]})
+        // Literal meaning: how well each word describes her actual feeling (0 to 1).
+        var lm = literal_meaning({word: utt, hearts: feeling})
+        // Niceness bonus: extra weight on positive words when wanting to be nice.
+        var niceness_bonus = nice ? 0 : -10
+        if (utt === 'good') { niceness_bonus = nice ? 2 : 0 }
+        if (utt === 'amazing') { niceness_bonus = nice ? 1.5 : 0 }
+        if (utt === 'okay') { niceness_bonus = nice ? 0.5 : 0 }
+        if (utt === 'bad') { niceness_bonus = nice ? -1 : 0 }
+        if (utt === 'terrible') { niceness_bonus = nice ? -2 : 0 }
+        factor(lm + niceness_bonus)
+        return utt
+      }})
+    })
+
+  // CONDITIONS
+  // Heather wanted to be nice.
+  condition(wanted_to_be_nice('heather'))
+  // "Your poem was good," Heather said to Grace.
+  observe(what_heather_said({feeling: actual_feeling({poem_q: poem_quality()}), nice: wanted_to_be_nice('heather')}), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's poem?
+  return {
+    query1: actual_feeling({poem_q: poem_quality()})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

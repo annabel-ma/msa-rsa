@@ -1,0 +1,74 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Possible utterances and their implied hearts values (1=terrible to 5=amazing)
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Chris's true feeling about Sean's cake on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: uniform over possible heart ratings.
+    var chris_hearts = mem(function(person) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // How much each goal matters to Chris in this situation.
+    // Each goal weight is drawn independently from a discrete set of levels.
+    var goal_weights = mem(function(person) {
+        return {
+            honest_weight: uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9]),
+            nice_weight: uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9]),
+            mean_weight: uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9])
+        }
+    })
+
+    // Chris's dominant goal: whichever goal weight is highest.
+    var chris_goal = function() {
+        var weights = goal_weights('chris')
+        return argMax(function(goal) { return weights[goal] }, ['honest', 'nice', 'mean'])
+    }
+
+    // Utility of saying a given utterance, combining three goals:
+    // - Honesty: how well the word describes Chris's true feeling (via literal_meaning)
+    // - Niceness: how much the word inflates the rating above the truth (makes Sean feel good)
+    // - Meanness: how much the word deflates the rating below the truth (makes Sean feel bad)
+    var utterance_utility = function(utterance, hearts, weights) {
+        var implied_hearts = utterance_hearts[utterance]
+        var honesty_score = literal_meaning({word: utterance, hearts: hearts})
+        var niceness_score = Math.max(0, implied_hearts - hearts) / 4
+        var meanness_score = Math.max(0, hearts - implied_hearts) / 4
+        return weights.honest_weight * honesty_score +
+               weights.nice_weight * niceness_score +
+               weights.mean_weight * meanness_score
+    }
+
+    // Chris chooses an utterance by sampling proportional to its utility given their true feeling and goal weights.
+    var chris_said_to_sean = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var utt = uniformDraw(utterances)
+            factor(utterance_utility(utt, chris_hearts('chris'), goal_weights('chris')))
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Chris actually felt that Sean's cake deserved 1 out of 5 hearts.
+    condition(chris_hearts('chris') == 1)
+    // "Your cake was amazing," Chris said to Sean.
+    observe(chris_said_to_sean(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: chris_goal() == 'honest',
+        query2: chris_goal() == 'nice',
+        query3: chris_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,63 @@
+<START_WEBPPL_MODEL>
+// Prior over Kevin's true feeling about the review (1 to 5 hearts)
+var heartsPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Utterances Kevin could use
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Niceness bias for each utterance (higher = more positive/nice-sounding)
+var nicenessBias = function(utterance) {
+    var biases = {'terrible': -2.0, 'bad': -1.0, 'okay': 0.0, 'good': 1.0, 'amazing': 2.0}
+    return biases[utterance]
+}
+
+// Literal listener: how well does an utterance describe a given heart level?
+var literalListener = cache(function(utterance) {
+    return Infer({method: 'enumerate', model: function() {
+        var h = heartsPrior()
+        factor(literal_meaning({word: utterance, hearts: h}))
+        return h
+    }})
+})
+
+// Pragmatic speaker: Kevin chooses an utterance based on his true feeling,
+// balancing informativeness (alpha) against social niceness (beta)
+var alpha = 1
+var beta = 1
+
+var kevin_says = function(hearts, wanted_to_be_nice) {
+    return Infer({method: 'enumerate', model: function() {
+        var utt = categorical([1/5, 1/5, 1/5, 1/5, 1/5], utterances)
+        var niceness_weight = wanted_to_be_nice ? beta : 0
+        factor(alpha * literalListener(utt).score(hearts) + niceness_weight * nicenessBias(utt))
+        return utt
+    }})
+}
+
+var model = function() {
+    // Kevin's true feeling about the review (1 to 5 hearts)
+    var hearts = heartsPrior()
+
+    // Whether Kevin wants to be socially considerate toward Jake
+    var wanted_to_be_nice = mem(function() { return flip(0.7) })
+
+    // CONDITIONS
+    // Kevin wanted to be nice.
+    condition(wanted_to_be_nice())
+
+    // "Your review was terrible," Kevin said to Jake.
+    observe(kevin_says(hearts, wanted_to_be_nice()), 'terrible')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's review?
+    return {
+        query1: hearts
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

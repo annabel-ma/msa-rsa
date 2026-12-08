@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp5mr8z9be.wppl:100
+
+ 99|   // "Your dance was good," Victoria said to Jasmine.
+100|   observe(victoria_says_fn(), "good")
+     --^
+101|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map hearts (1-5) to a word using literal_meaning, with goal-based adjustments.
+
+// The five possible utterances Victoria could use.
+var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+// Given Victoria's true hearts and her communicative goal, compute the distribution over what she says.
+// An honest speaker picks proportional to literal meaning of each word for her true feeling.
+// A nice speaker inflates the perceived hearts upward (toward 5), shifting toward positive words.
+// A mean speaker deflates the perceived hearts downward (toward 1), shifting toward negative words.
+var victoria_utterance_distribution = function({hearts, goal}) {
+  // Adjusted hearts depending on goal:
+  // Honest: uses true hearts. Nice: shifts up by 2 hearts (capped at 5). Mean: shifts down by 2 hearts (floored at 1).
+  var adjusted_hearts = goal == "nice" ? Math.min(hearts + 2, 5) :
+                        goal == "mean" ? Math.max(hearts - 2, 1) :
+                        hearts
+
+  // Compute how well each word describes the adjusted feeling.
+  var ps = map(function(word) {
+    return literal_meaning({word: word, hearts: adjusted_hearts})
+  }, words)
+
+  // Normalize to ensure valid probabilities.
+  var total = sum(ps)
+  var normalized_ps = map(function(p) { return p / total }, ps)
+
+  // Return a categorical distribution over words.
+  return categorical({vs: words, ps: normalized_ps})
+}
+
+// Given hearts and goal, sample what Victoria says.
+var victoria_says = function() {
+  return Infer({method: 'enumerate', model: function() {
+    return victoria_utterance_distribution({hearts: victoria_hearts('h'), goal: victoria_goal('g')})
+  }})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Victoria watched Jasmine's tap dance performance and formed a private feeling about it.
+  // Her feeling is captured as a number of hearts from 1 (worst) to 5 (best).
+  var victoria_hearts = mem(function(_) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Victoria has a communicative goal that shapes what she says.
+  // Each goal is equally likely a priori.
+  var victoria_goal = mem(function(_) {
+    return uniformDraw(["honest", "nice", "mean"])
+  })
+
+  // Define victoria_says as a function that depends on the sampled hearts and goal.
+  var victoria_says_fn = function() {
+    return victoria_utterance_distribution({hearts: victoria_hearts('_'), goal: victoria_goal('_')})
+  }
+
+  // CONDITIONS
+  // Victoria actually felt that Jasmine's dance deserved 2 out of 5 hearts.
+  condition(victoria_hearts('_') == 2)
+  // "Your dance was good," Victoria said to Jasmine.
+  observe(victoria_says_fn(), "good")
+
+  // QUERIES
+  // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: victoria_goal('_') == "honest",
+    query2: victoria_goal('_') == "nice",
+    query3: victoria_goal('_') == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

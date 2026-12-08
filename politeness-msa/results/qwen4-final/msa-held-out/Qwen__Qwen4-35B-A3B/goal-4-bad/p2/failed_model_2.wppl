@@ -1,0 +1,109 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpan64lcxy.wppl:115
+
+114|   // "Your cake was bad," Frank said to Albert.
+115|   observe(speaker_said({speaker: 'frank', listener: 'albert', hearts: frank_hearts('frank')}), "bad")
+     --^
+116|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // The set of possible utterances Frank could use to describe the cake.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Frank's true feeling about the cake, on a 1–5 heart scale.
+  // Prior: roughly uniform since we have no information before conditioning.
+  var frank_hearts = mem(function(person) {
+    var heart_levels = [1, 2, 3, 4, 5]
+    var heart_probs = [1/5, 1/5, 1/5, 1/5, 1/5]
+    return categorical({vs: heart_levels, ps: heart_probs})
+  })
+
+  // Frank's communicative goal: drawn from a uniform prior over honest, nice, mean.
+  var frank_goal = mem(function(person) {
+    var goals = ['honest', 'nice', 'mean']
+    var goal_probs = [1/3, 1/3, 1/3]
+    return categorical({vs: goals, ps: goal_probs})
+  })
+
+  // How well each word describes a feeling at a given number of hearts (0–1 scale).
+  // Uses the provided literal_meaning helper which maps hearts to word appropriateness.
+  var literal_meaning_score = function({word, hearts}) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // Compute the distribution over utterances given Frank's goal and his true feeling.
+  // Each goal type modulates the literal meaning scores differently, with baseline noise
+  // so that every word has nonzero probability under every goal.
+  var utterance_distribution = function({goal, hearts}) {
+    // Base scores from how well each word literally matches the feeling.
+    var base_scores = map(function(w) { return literal_meaning_score({word: w, hearts: hearts}) }, utterances)
+
+    // Noise floor so no word is impossible under any goal.
+    var noise = 0.05
+
+    // Goal-dependent modulation applied to each word's score.
+    // Words are ordered: terrible(0), bad(1), okay(2), good(3), amazing(4)
+    var modulated_scores = mapIndexed(function(i, s) {
+      if (goal == 'honest') {
+        // Honest speaker: follow the literal meaning closely, add small noise.
+        return s + noise
+      } else if (goal == 'nice') {
+        // Nice speaker: boost positive words (indices 3,4), suppress negative words (indices 0,1).
+        var boost = i >= 3 ? 0.4 : (i <= 1 ? -0.3 : 0.0)
+        return Math.max(s + boost + noise, 0.01)
+      } else {
+        // Mean speaker: boost negative words (indices 0,1), suppress positive words (indices 3,4).
+        var boost = i <= 1 ? 0.4 : (i >= 3 ? -0.3 : 0.0)
+        return Math.max(s + boost + noise, 0.01)
+      }
+    }, base_scores)
+
+    // Normalize to get a proper probability distribution.
+    // Use explicit addition instead of sum to avoid potential issues.
+    var total = modulated_scores[0] + modulated_scores[1] + modulated_scores[2] + modulated_scores[3] + modulated_scores[4]
+    var probs = map(function(s) { return s / total }, modulated_scores)
+
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // The speaker model: returns a distribution over what Frank would say
+  // given his goal and his true feeling (in hearts).
+  var speaker_said = function({speaker, listener, hearts}) {
+    var goal = frank_goal(speaker)
+    return utterance_distribution({goal: goal, hearts: hearts})
+  }
+
+  // CONDITIONS
+  // Frank actually felt that Albert's cake deserved 4 out of 5 hearts.
+  condition(frank_hearts('frank') == 4)
+  // "Your cake was bad," Frank said to Albert.
+  observe(speaker_said({speaker: 'frank', listener: 'albert', hearts: frank_hearts('frank')}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Frank said, how likely do you think it is that Frank's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Frank said, how likely do you think it is that Frank's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Frank said, how likely do you think it is that Frank's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: frank_goal('frank') == 'honest',
+    query2: frank_goal('frank') == 'nice',
+    query3: frank_goal('frank') == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

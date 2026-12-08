@@ -1,0 +1,81 @@
+/* ERROR:
+TypeError: t is not a function
+    at original-msa-replication/node_modules/webppl/src/util.js:44
+
+43|       while (t) {
+44|         t = t()
+    ------------^
+45|       }
+
+    at /tmp/tmp4i1bgubr.wppl:88
+
+87|     // "Your song was bad," James said to Kyle.
+88|     observe(james_said({goal: 'james_goal', hearts: 'james_felt_hearts'}), "bad")
+    ------------^
+89|
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by Frank et al. on signal selection in communication, and Potts & Frank (2008) on literal implicatures.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // James's true feeling about Kyle's song, measured in hearts from 1 (worst) to 5 (best).
+    // Prior is uniform over the five heart levels before hearing the song.
+    var james_felt_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // James's communicative goal when responding to Kyle.
+    // Prior reflects that people are roughly equally likely to aim for honesty or niceness,
+    // with meanness being somewhat less common as a default goal.
+    var james_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+    })
+
+    // The set of utterances James could use to describe the song.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given James's goal and his true feeling (hearts), produce a distribution over utterances.
+    // - Honest: uses literal_meaning to map true hearts to the most appropriate word.
+    // - Nice: inflates the perceived hearts upward (toward 5) before mapping, so James says something more positive than he feels.
+    // - Mean: deflates the perceived hearts downward (toward 1) before mapping, so James says something more negative than he feels.
+    // Takes string names 'james_goal' and 'james_felt_hearts' to look up values from the model scope.
+    var james_said = function({goal, hearts}) {
+        var goal_name = eval(goal)
+        var felt_hearts = eval(hearts)(eval(hearts))
+        return Infer({method: 'enumerate', model: function() {
+            // Determine effective hearts based on goal
+            var eh = goal_name === 'honest' ? felt_hearts :
+                     goal_name === 'nice' ? Math.min(felt_hearts + categorical({vs: [0, 1, 2], ps: [0.3, 0.4, 0.3]}), 5) :
+                                           Math.max(felt_hearts - categorical({vs: [0, 1, 2], ps: [0.3, 0.4, 0.3]}), 1)
+            // Map effective hearts to an utterance using literal_meaning.
+            var scores = map(function(utt) {
+                return literal_meaning({word: utt, hearts: eh})
+            }, utterances)
+            var utt = categorical({vs: utterances, ps: map(function(s) { return s + 0.001 }, scores)})
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // James actually felt that Kyle's song deserved 5 out of 5 hearts.
+    condition(james_felt_hearts('kyle') == 5)
+    // "Your song was bad," James said to Kyle.
+    observe(james_said({goal: 'james_goal', hearts: 'james_felt_hearts'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: james_goal() == "honest",
+        query2: james_goal() == "nice",
+        query3: james_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

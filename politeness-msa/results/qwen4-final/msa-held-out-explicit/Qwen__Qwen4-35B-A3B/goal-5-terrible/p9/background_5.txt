@@ -1,0 +1,216 @@
+# score: 5.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Zack) has watched a movie created by someone else (Steven) and is asked for their opinion. The underlying model involves inferring the speaker's internal goals based on what they said, given what they actually felt.
+
+First, we establish the ground truth of the speaker's feeling. Zack's actual evaluation of the movie is represented as a discrete value from 1 to 5 hearts, where 5 represents the best possible quality. This value serves as the input for the speaker's decision process.
+
+Next, we consider the speaker's motivations. When communicating an opinion, a person balances three potential goals: being honest (communicating the true quality), being nice (exaggerating or softening the critique to make the listener feel good), and being mean (downplaying the quality to hurt the listener). These goals are not mutually exclusive but compete in intensity. We model these as continuous weights (priorities) between 0 and 1 for each goal, drawn independently for the specific speaker-situation pair.
+
+The speaker then selects an utterance. The available utterances are categorical labels: "terrible", "bad", "okay", "good", and "amazing". Each label corresponds to a description of a certain heart level (e.g., "amazing" describes 5 hearts well, while "terrible" describes 1 heart well). The `literal_meaning` function provides the probability that a specific word accurately describes a specific heart level.
+
+The speaker's choice is probabilistic and depends on which goal dominates. If the "honest" weight is highest, the speaker chooses the word that maximizes the literal meaning match with their actual hearts. If "nice" is dominant, they choose a word that implies a higher heart count than they actually felt (or minimizes the negative impact). If "mean" is dominant, they choose a word implying a lower heart count. We can model this by calculating a score for each possible utterance based on how well it satisfies the active goals (Honesty = literal match; Niceness/Meaness = deviation from truth in specific directions) and sampling the utterance proportional to these scores.
+
+Finally, the listener (or observer) performs inference. They observe the utterance ("terrible") and know the actual feeling (5 hearts, via condition). They must infer the posterior distribution over the speaker's goals. Since saying "terrible" about a "5-heart" movie contradicts honesty and niceness but aligns with meanness, the inference should strongly favor the "mean" goal.
+
+<START_CONCEPT_TRACE>
+- zack_hearts
+- zack_goal_weights
+- utterance_options
+- speaker_said
+- zack_goal
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+```webppl
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+// Helper to map words to their 'ideal' heart values for scoring goals
+// e.g., 'amazing' is ideal for 5 hearts, 'terrible' for 1.
+var wordIdealHearts = function(word) {
+    var mapping = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    };
+    return mapping[word];
+}
+
+// The set of possible utterances
+var utteranceOptions = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Function to determine the speaker's goal based on weights
+// Returns the name of the dominant goal
+var getDominantGoal = function(weights) {
+    // weights is an object {honest: x, nice: y, mean: z}
+    var goals = ['honest', 'nice', 'mean'];
+    var vals = [weights.honest, weights.nice, weights.mean];
+    return argMax(function(g) { return g; }, goals); // Placeholder, need proper max logic
+}
+
+// Better implementation for finding argmax index
+var findMaxIndex = function(arr) {
+    var maxVal = arr[0];
+    var maxIdx = 0;
+    for(var i=1; i<arr.length; i++) {
+        if(arr[i] > maxVal) {
+            maxVal = arr[i];
+            maxIdx = i;
+        }
+    }
+    return maxIdx;
+}
+
+var zack_goal_from_weights = function(weights) {
+    var goals = ['honest', 'nice', 'mean'];
+    var vals = [weights.honest, weights.nice, weights.mean];
+    return goals[findMaxIndex(vals)];
+}
+
+// Model the probability of Zack saying a specific word given his feelings and goals
+var prob_say_word = function(hearts, weights, word) {
+    // 1. Honesty component: How well does the word describe the actual hearts?
+    // literal_meaning takes {word: ..., hearts: ...} and returns 0..1
+    var honesty_score = literal_meaning({word: word, hearts: hearts});
+    
+    // 2. Niceness component: Does the word imply better quality than reality?
+    // Or generally positive sentiment? 
+    // Let's approximate: 'amazing'(5) is nicer than 'terrible'(1).
+    // If actual is 5, saying 'amazing' is nice. Saying 'terrible' is NOT nice.
+    var ideal_nice = 5; 
+    var word_val = wordIdealHearts(word);
+    // Score is high if word_val is close to 5 (positive) regardless of hearts?
+    // Actually, usually 'nice' means lying positively. 
+    // Let's say niceness score is just how positive the word is (0 to 1 scale mapped from 1-5)
+    var nice_score = (word_val - 1) / 4; 
+    
+    // 3. Meanness component: Does the word imply worse quality than reality?
+    // Lying negatively.
+    var mean_score = 1 - nice_score;
+    
+    // Combine scores weighted by goals
+    // We add a small epsilon to avoid zero probabilities
+    var eps = 0.01;
+    var total_score = (weights.honest * (honesty_score + eps)) + 
+                      (weights.nice * (nice_score + eps)) + 
+                      (weights.mean * (mean_score + eps));
+                      
+    return total_score;
+}
+
+var model = function() {
+    // 1. Zack's actual feeling (Conditioned to be 5)
+    // We define the variable structure here, though it will be fixed by condition
+    var zack_hearts('steven'); 
+    
+    // 2. Zack's Goals (Prior)
+    // Draw weights for honesty, niceness, meanness. Uniform 0 to 1.
+    // Using Dirichlet-like behavior might be more realistic (sum to 1), 
+    // but independent uniform allows all to be high/low.
+    // Let's use independent Beta distributions or just Uniform.
+    var w_honest = Beta(2, 2).sample(); // Centered around 0.5
+    var w_nice = Beta(2, 2).sample();
+    var w_mean = Beta(2, 2).sample();
+    var weights = {honest: w_honest, nice: w_nice, mean: w_mean};
+    
+    // Determine the discrete goal label for the query
+    var zack_goal = zack_goal_from_weights(weights);
+    
+    // 3. Zack speaks
+    // He chooses a word. We calculate unnormalized probabilities for each word.
+    var scores = map(function(w) {
+        return prob_say_word(zack_hearts('steven'), weights, w);
+    }, utteranceOptions);
+    
+    // Normalize scores to get probabilities
+    // Simple normalization (softmax or linear)
+    // Linear normalization:
+    var sum_scores = sum(scores);
+    var probs = map(function(s) { return s / sum_scores; }, scores);
+    
+    // Sample the word he actually says
+    var said_word = categorical(probs, utteranceOptions);
+    
+    return {
+        zack_goal: zack_goal,
+        said_word: said_word
+    };
+};
+
+// CONDITIONS
+// Zack actually felt that Steven's movie deserved 5 out of 5 hearts.
+condition(zack_hearts('steven') == 5);
+
+// "Your movie was terrible," Zack said to Steven.
+// We observe the output of the model matching this string.
+observe(model().said_word, "terrible");
+
+// QUERIES
+// Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest?
+Infer({
+    method: 'rejection', 
+    samples: 1000, 
+    trace: true, 
+    model: model
+}, function(samples) {
+    var honest_count = 0;
+    var total = 0;
+    for(var i=0; i<samples.length; i++) {
+        if(samples[i].zack_goal === 'honest') honest_count++;
+        total++;
+    }
+    print("Query 1 (Honest): " + (honest_count / total));
+});
+
+// Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice?
+Infer({
+    method: 'rejection', 
+    samples: 1000, 
+    trace: true, 
+    model: model
+}, function(samples) {
+    var nice_count = 0;
+    var total = 0;
+    for(var i=0; i<samples.length; i++) {
+        if(samples[i].zack_goal === 'nice') nice_count++;
+        total++;
+    }
+    print("Query 2 (Nice): " + (nice_count / total));
+});
+
+// Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean?
+Infer({
+    method: 'rejection', 
+    samples: 1000, 
+    trace: true, 
+    model: model
+}, function(samples) {
+    var mean_count = 0;
+    var total = 0;
+    for(var i=0; i<samples.length; i++) {
+        if(samples[i].zack_goal === 'mean') mean_count++;
+        total++;
+    }
+    print("Query 3 (Mean): " + (mean_count / total));
+});
+```
+<END_SCRATCHPAD>

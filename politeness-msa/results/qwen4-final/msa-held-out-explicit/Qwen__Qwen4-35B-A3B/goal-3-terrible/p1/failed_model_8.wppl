@@ -1,0 +1,103 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmprhldpi45.wppl:108
+
+107|   // Jake actually felt that Kevin's solo deserved 3 out of 5 hearts.
+108|   condition(hearts === 3)
+     --^
+109|   // "Your solo was terrible," Jake said to Kevin.
+*/
+<START_WEBPPL_MODEL>
+// Prior over hearts rating (1-5 scale)
+var heartsPrior = function() {
+  uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Prior over each goal weight (positive values; higher = stronger influence on word choice)
+var honestWeightPrior = function() {
+  gamma({shape: 2, scale: 1})
+}
+
+var niceWeightPrior = function() {
+  gamma({shape: 2, scale: 1})
+}
+
+var meanWeightPrior = function() {
+  gamma({shape: 2, scale: 1})
+}
+
+// Words Jake could say, ordered from most negative to most positive
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Speaker model: given true hearts and goal weights, choose an utterance via softmax
+// over weighted goal contributions.
+var speaker = function({hearts, honest_weight, nice_weight, mean_weight}) {
+  return Infer({method: 'enumerate', model: function() {
+    var raw_scores = map(function(word) {
+      // How well this word honestly describes the feeling (0 to 1)
+      var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+      // Position-based scores for niceness and meanness (0 to 1 across word spectrum)
+      var idx = _.indexOf(words, word)
+      var nice_score = idx / (words.length - 1)   // 0 for terrible, 1 for amazing
+      var mean_score = 1 - nice_score              // 1 for terrible, 0 for amazing
+
+      // Combined utility: weighted sum of goal contributions
+      return honest_weight * honesty_score +
+             nice_weight * nice_score +
+             mean_weight * mean_score
+    }, words)
+
+    // Normalize scores to prevent overflow in exp
+    var max_score = Math.max.apply(null, raw_scores)
+    var shifted = map(function(s) { return s - max_score }, raw_scores)
+    var exps = map(function(s) { return Math.exp(s) + 0.001 }, shifted)
+    var total = sum(exps)
+    var probs = map(function(e) { return e / total }, exps)
+
+    categorical({vs: words, ps: probs})
+  }})
+}
+
+var model = function() {
+  // Draw latent variables using mem so they stay consistent within a sample
+  var hearts = mem(heartsPrior())
+  var honest_weight = mem(honestWeightPrior())
+  var nice_weight = mem(niceWeightPrior())
+  var mean_weight = mem(meanWeightPrior())
+
+  var state = {
+    hearts: hearts,
+    honest_weight: honest_weight,
+    nice_weight: nice_weight,
+    mean_weight: mean_weight
+  }
+
+  // CONDITIONS
+  // Jake actually felt that Kevin's solo deserved 3 out of 5 hearts.
+  condition(hearts === 3)
+  // "Your solo was terrible," Jake said to Kevin.
+  observe(speaker({hearts: hearts, honest_weight: honest_weight, nice_weight: nice_weight, mean_weight: mean_weight}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: state.honest_weight,
+    query2: state.nice_weight,
+    query3: state.mean_weight
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

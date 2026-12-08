@@ -1,0 +1,94 @@
+/* ERROR:
+dist { params: { a: 1, b: 1 } }
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on Frank et al. (2016) and Potts, Keupp & Viglione (2024), using literal_meaning for word-feeling mappings.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+var model = function() {
+
+    // BACKGROUND KNOWLEDGE
+
+    // Robert's true feeling about Oliver's dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: uniform over all possible heart ratings.
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Robert's internal weighting of three communicative goals: being honest (reporting accurately),
+    // being nice (making the listener feel good), and being mean (making the listener feel bad).
+    // These weights vary by person and situation; drawn from a uniform distribution over the simplex
+    // using a stick-breaking construction with Beta(1,1) = Uniform(0,1) splits.
+    var goal_weights = mem(function() {
+        var s1 = beta(1, 1)
+        var s2 = beta(1, 1)
+        return [s1, (1 - s1) * s2, (1 - s1) * (1 - s2)]
+    })
+
+    // For each candidate word, compute how well it serves each of Robert's three goals,
+    // given his true feeling. Returns an array [honesty_utility, niceness_utility, meanness_utility].
+    // Uses literal_meaning to map between words and heart levels.
+    // Honesty: word should match the true hearts.
+    // Niceness: word should imply higher hearts than truth (make listener feel good).
+    // Meanness: word should imply lower hearts than truth (make listener feel bad).
+    var utterance_utility = function(hearts_val, word) {
+        var utility_honest = literal_meaning({word: word, hearts: hearts_val})
+        var utility_nice = literal_meaning({word: word, hearts: Math.min(hearts_val + 2, 5)})
+        var utility_mean = literal_meaning({word: word, hearts: Math.max(hearts_val - 2, 1)})
+        return [utility_honest, utility_nice, utility_mean]
+    }
+
+    // Softmax temperature controlling stochasticity in word choice.
+    var temperature = 2.0
+
+    // The word Robert actually says, chosen stochastically based on his goal weights and
+    // the utilities of each candidate word given his true feeling.
+    // Uses Infer with factor to produce a proper distribution object compatible with observe().
+    var speaker_utterance = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var w = goal_weights()
+            var h = hearts()
+            var word = uniformDraw(words)
+            var u = utterance_utility(h, word)
+            var total_utility = u[0] * w[0] + u[1] * w[1] + u[2] * w[2]
+            factor(total_utility / temperature)
+            return word
+        }})
+    }
+
+    // The dominant goal: whichever of honest, nice, or mean has the highest weight
+    // in Robert's mind for this particular situation.
+    var goal = function() {
+        var w = goal_weights()
+        var max_weight = Math.max(w[0], w[1], w[2])
+        var candidates = []
+        if (w[0] == max_weight) { candidates.push('honest') }
+        if (w[1] == max_weight) { candidates.push('nice') }
+        if (w[2] == max_weight) { candidates.push('mean') }
+        return uniformDraw(candidates)
+    }
+
+    // CONDITIONS
+    // Robert actually felt that Oliver's dance deserved 2 out of 5 hearts.
+    condition(hearts() === 2)
+
+    // "Your dance was bad," Robert said to Oliver.
+    observe(speaker_utterance(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Robert said, how likely do you think it is that Robert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Robert said, how likely do you think it is that Robert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Robert said, how likely do you think it is that Robert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal() === 'honest',
+        query2: goal() === 'nice',
+        query3: goal() === 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

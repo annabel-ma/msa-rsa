@@ -1,0 +1,83 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp_y2elxbf.wppl:94
+
+93|   // "Your recital performance was bad," Stephanie said to Barbara.
+94|   observe(speaker_said({person: 'stephanie', topic: 'recital_performance'}), "bad")
+    --^
+95|
+*/
+<START_WEBPPL_MODEL>
+// Model: Barbara's piano recital — inferring Stephanie's true feeling from her utterance
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // The true quality of the recital performance, on a scale from 0 (terrible) to 1 (amazing).
+  var recital_quality = mem(function() {
+    return uniformDraw([0, 1])
+  })
+
+  // Stephanie's felt hearts rating (1-5) is influenced by the true recital quality, with some perceptual noise.
+  var felt_hearts = mem(function(person) {
+    var quality = recital_quality()
+    // Map quality [0,1] to a continuous hearts value centered around the quality, with noise.
+    var noisy_hearts = gaussian(1 + quality * 4, 0.7)
+    // Clamp to the valid range [1, 5].
+    return Math.min(Math.max(noisy_hearts, 1), 5)
+  })
+
+  // Whether Stephanie wants to be honest. She has a dispositional tendency toward honesty.
+  var wanted_to_be_honest = mem(function(person) {
+    return flip(0.7)
+  })
+
+  // Stephanie chooses what word to say given her felt hearts and honesty level.
+  // An honest speaker uses literal_meaning to pick the word that best matches her feeling.
+  // A dishonest speaker may shift away from the truth.
+  var speaker_said = function({person, topic}) {
+    var hearts = felt_hearts(person)
+    var honest = wanted_to_be_honest(person)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Compute how well each word describes the current feeling using literal_meaning.
+    var rounded_hearts = Math.round(hearts)
+    var word_probs = map(function(word) {
+      return literal_meaning({word: word, hearts: rounded_hearts})
+    }, words)
+    if (honest) {
+      // Honest speaker: choose word proportional to how well it matches her feeling.
+      return categorical({vs: words, ps: word_probs})
+    } else {
+      // Dishonest speaker: shift probabilities away from the true feeling (e.g., soften).
+      var shifted_probs = mapIndexed(function(i, p) {
+        // Shift weight toward higher-rated words (indices 3, 4) when feeling is low.
+        var shift = i >= 3 ? 0.15 : -0.05
+        return Math.max(p + shift, 0.01)
+      }, word_probs)
+      return categorical({vs: words, ps: shifted_probs})
+    }
+  }
+
+  // CONDITIONS
+  // Stephanie wanted to be honest.
+  condition(wanted_to_be_honest('stephanie'))
+  // "Your recital performance was bad," Stephanie said to Barbara.
+  observe(speaker_said({person: 'stephanie', topic: 'recital_performance'}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Stephanie actually felt about Barbara's recital performance?
+  return {
+    query1: felt_hearts('stephanie')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

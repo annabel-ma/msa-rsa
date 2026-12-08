@@ -1,0 +1,93 @@
+/* ERROR:
+Error: The score argument is not a number.
+    at original-msa-replication/node_modules/webppl/src/header.js:103
+
+102|     if (typeof _score !== 'number' || isNaN(_score)) {
+103|       throw new Error('The score argument is not a number.');
+     ------------^
+104|     }
+
+    at /tmp/tmp2y51pj_c.wppl:76
+
+75|     var idx = _.indexOf(utterance_options, utt)
+76|     factor(Math.log(normalized_probs[idx]))
+    ----^
+77|     return utt
+*/
+<START_WEBPPL_MODEL>
+// Model of Tom's utterance about Bill's poem using a goal-weighted speaker model.
+
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// The speaker model: given Tom's true feeling (hearts) and his goal intensities,
+// choose an utterance with probability proportional to the weighted combination of goals.
+var speaker_said = function(hearts, honest_goal, nice_goal, mean_goal) {
+  // For each candidate utterance, compute utility as a weighted sum of goals.
+  // - Honest goal favors utterances that match the true feeling.
+  // - Nice goal favors positive utterances (make Bill feel good).
+  // - Mean goal favors negative utterances (make Bill feel bad).
+  var utilities = map(function(utt) {
+    // Honesty: how well the utterance matches the true feeling
+    var h_util = literal_meaning({word: utt, hearts: hearts})
+    // Niceness: how positive the utterance is (how well it describes a 5-heart experience)
+    var n_util = literal_meaning({word: utt, hearts: 5})
+    // Meanness: how negative the utterance is (how well it describes a 1-heart experience)
+    var m_util = literal_meaning({word: utt, hearts: 1})
+
+    // Weighted utility
+    return honest_goal * h_util + nice_goal * n_util + mean_goal * m_util
+  }, utterance_options)
+
+  // Normalize to get probabilities via softmax
+  var max_logit = max(function(x){return x}, utilities)
+  var probs = map(function(lp) { return Math.exp(lp - max_logit) }, utilities)
+  var prob_sum = sum(probs)
+  // Add a small epsilon to avoid zero probabilities from numerical issues
+  var eps = 1e-10
+  var normalized_probs = map(function(p) { return p / prob_sum + eps }, probs)
+
+  // Use Infer with enumerate to handle edge cases where probabilities may be very small
+  return Infer({method: 'enumerate', model: function() {
+    var utt = uniformDraw(utterance_options)
+    var idx = _.indexOf(utterance_options, utt)
+    factor(Math.log(normalized_probs[idx]))
+    return utt
+  }})
+}
+
+var model = function() {
+  // Tom's actual feeling: 1 to 5 hearts
+  var hearts = uniformDraw([1, 2, 3, 4, 5])
+
+  // Draw goal intensities from exponential distributions (positive values).
+  // Using exponential with rate parameter a (mean = 1/a).
+  var honest_goal = Exponential({a: 0.5})
+  var nice_goal = Exponential({a: 0.5})
+  var mean_goal = Exponential({a: 0.5})
+
+  // CONDITIONS
+  // Tom actually felt that Bill's poem deserved 2 out of 5 hearts.
+  condition(hearts == 2)
+  // "Your poem was amazing," Tom said to Bill.
+  observe(speaker_said(hearts, honest_goal, nice_goal, mean_goal), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Tom said, how likely do you think it is that Tom's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Tom said, how likely do you think it is that Tom's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Tom said, how likely do you think it is that Tom's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  // We infer which goal dominated by comparing goal intensities.
+  var dominant_goal = argMax(function(g) {
+    return g === "honest" ? honest_goal : g === "nice" ? nice_goal : mean_goal
+  }, ["honest", "nice", "mean"])
+
+  return {
+    query1: dominant_goal == "honest",
+    query2: dominant_goal == "nice",
+    query3: dominant_goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

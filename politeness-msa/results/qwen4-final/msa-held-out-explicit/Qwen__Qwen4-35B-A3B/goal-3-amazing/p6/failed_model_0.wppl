@@ -1,0 +1,111 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpm08v3cpw.wppl:64
+
+63|     var goalStrength = mem(function() {
+64|         return gamma({a: 3, b: 2})  // Mean ~1.5, mostly between 0.3 and 3
+    ---------------^
+65|     })
+*/
+<START_WEBPPL_MODEL>
+// Model: Mika's communicative goals and utterance about Hailey's song
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The five possible words Mika could use to describe the song.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Mika's true feeling about the song, on a 1–5 heart scale (1=worst, 5=best).
+    // Prior is uniform over hearts since we have no prior information.
+    var mika_hearts = mem(function(song) {
+        return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Mika's communicative goal: honest (tell it like it is), nice (make them feel good), or mean (make them feel bad).
+    // Varies by person and situation, so roughly uniform prior.
+    var goalPrior = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // How strongly Mika pursues her active goal (shift magnitude varies per situation).
+    // Higher values mean more extreme shifting away from the true feeling.
+    var goalStrength = mem(function() {
+        return gamma({a: 3, b: 2})  // Mean ~1.5, mostly between 0.3 and 3
+    })
+
+    // Given the true hearts and the goal, produce a distribution over the five words.
+    // Under 'honest': pick word whose literal meaning best matches true hearts (with noise).
+    // Under 'nice': shift effective hearts upward (toward 5) before evaluating word fit.
+    // Under 'mean': shift effective hearts downward (toward 1) before evaluating word fit.
+    var utteranceDistribution = function({hearts, goal}) {
+        var strength = goalStrength()
+        var effectiveHearts = goal == 'nice' ? Math.min(5, hearts + strength) :
+                              goal == 'mean' ? Math.max(1, hearts - strength) :
+                                              hearts  // honest: no shift
+
+        // Compute how well each word describes the effective feeling (0 to 1 scale).
+        var scores = map(function(word) {
+            return literal_meaning({word: word, hearts: effectiveHearts})
+        }, words)
+
+        // Convert scores to a probability distribution with temperature for noise.
+        // Temperature controls randomness: lower = more deterministic toward best word.
+        var temperature = 0.3
+        var expScores = map(function(s) {
+            return Math.exp(s / temperature)
+        }, scores)
+        var total = sum(expScores)
+        var probs = map(function(e) { return e / total }, expScores)
+
+        return categorical({vs: words, ps: probs})
+    }
+
+    // The word Mika actually said, drawn from the utterance distribution given true hearts and goal.
+    var mika_said = mem(function(song) {
+        var hearts = mika_hearts(song)
+        var goal = goalPrior()
+        return utteranceDistribution({hearts: hearts, goal: goal})
+    })
+
+    // Infer Mika's goal by reasoning backward: given what she truly felt and what she said,
+    // which goal is most likely? This conditions on both the known hearts and observed utterance.
+    var mika_goal = function(goal) {
+        return Infer({method: 'enumerate', model: function() {
+            var g = goalPrior()
+            condition(g == goal)
+            var hearts = mika_hearts('haileys_song')
+            condition(hearts == 3)
+            observe(mika_said('haileys_song'), 'amazing')
+            return g
+        }})
+    }
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's song deserved 3 out of 5 hearts.
+    condition(mika_hearts('haileys_song') == 3)
+    // "Your song was amazing," Mika said to Hailey.
+    observe(mika_said('haileys_song'), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: mika_goal('honest').probability(true),
+        query2: mika_goal('nice').probability(true),
+        query3: mika_goal('mean').probability(true)
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,76 @@
+<START_WEBPPL_MODEL>
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var sentiments = [0, 0.25, 0.5, 0.75, 1]
+
+// Speaker model: distribution over what Patrick could say given his feeling and goals
+var speaker_said_model = function(h, hw, nw, mw) {
+    var total_weight = hw + nw + mw + 0.001
+
+    // Score each utterance as a weighted combination of three goals
+    var scores = mapIndexed(function(i, utt) {
+        // Honest: how well the word describes the true feeling
+        var honest_score = literal_meaning({word: utt, hearts: h})
+        // Nice: prefer positive words regardless of true feeling
+        var nice_score = sentiments[i]
+        // Mean: prefer negative words regardless of true feeling
+        var mean_score = 1 - sentiments[i]
+        // Weighted combination
+        return (hw * honest_score + nw * nice_score + mw * mean_score) / total_weight
+    }, utterances)
+
+    // Convert scores to probabilities via softmax with temperature
+    var max_score = max(function(x) {return x}, scores)
+    var exp_scores = map(function(s) {return Math.exp(5 * (s - max_score))}, scores)
+    var sum_exp = sum(exp_scores)
+    var probs = map(function(e) {return e / sum_exp}, exp_scores)
+
+    return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+    // Patrick's true feeling about the poem (1-5 hearts scale)
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each goal matters to Patrick in this situation (0-5 scale)
+    var hw = mem(function() { return uniformDraw([0, 1, 2, 3, 4, 5]) })
+    var nw = mem(function() { return uniformDraw([0, 1, 2, 3, 4, 5]) })
+    var mw = mem(function() { return uniformDraw([0, 1, 2, 3, 4, 5]) })
+
+    // Speaker said distribution (uses mem variables from enclosing scope)
+    var speaker_said = function() {
+        return Infer({method: 'enumerate', model: function() {
+            return speaker_said_model(hearts('patrick'), hw(), nw(), mw())
+        }})
+    }
+
+    // CONDITIONS
+    // Patrick actually felt that Nathan's poem deserved 4 out of 5 hearts.
+    condition(hearts('patrick') == 4)
+    // "Your poem was terrible," Patrick said to Nathan.
+    observe(speaker_said(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var dominant_goal = Infer({method: 'enumerate', model: function() {
+        var h = hw()
+        var n = nw()
+        var m = mw()
+        var g = argMax(function(w) { return w }, [h, n, m])
+        return g === h ? 'honest' : (g === n ? 'nice' : 'mean')
+    }})
+
+    return {
+        query1: dominant_goal === 'honest',
+        query2: dominant_goal === 'nice',
+        query3: dominant_goal === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

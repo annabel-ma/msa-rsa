@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpzaavduxn.wppl:94
+
+93|     // "Your monologue was bad," Molly said to Kara.
+94|     observe(word_choice_distribution({hearts: molly_hearts('molly'), goal: molly_goal('molly')}), "bad")
+    ----^
+95|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Molly's true feeling about the monologue: 1 to 5 hearts.
+    // Prior over heart levels: roughly uniform since we don't know the quality of the play.
+    var molly_hearts = mem(function(who) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Molly's communicative goal: honest, nice, or mean.
+    // Most people default to honesty or niceness; meanness is rare.
+    var molly_goal = mem(function(who) {
+        return categorical({ps: [0.4, 0.4, 0.2], vs: ['honest', 'nice', 'mean']})
+    })
+
+    // Given hearts and goal, compute the distribution over words Molly might say.
+    // Words: terrible, bad, okay, good, amazing
+    // literal_meaning maps each word to a score in [0,1] for a given heart level.
+    //
+    // For an honest speaker: pick the word whose literal meaning best matches her true feeling, with noise.
+    // For a nice speaker: shift toward more positive words (use hearts+1 as effective target), with noise.
+    // For a mean speaker: shift toward more negative words (use hearts-1 as effective target), with noise.
+    var word_choice_distribution = function({hearts, goal}) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // Determine the effective hearts level based on goal
+        // Honest: use actual hearts
+        // Nice: inflate by 1 (want to sound more positive than reality)
+        // Mean: deflate by 1 (want to sound more negative than reality)
+        var effective_hearts = goal == 'nice' ? Math.min(hearts + 1, 5) :
+                               goal == 'mean' ? Math.max(hearts - 1, 1) :
+                                               hearts
+
+        // Compute how well each word describes the effective feeling
+        var word_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: effective_hearts})
+        }, words)
+
+        // Convert scores to probabilities using softmax-like approach with temperature
+        // Higher temperature = more noise/imprecision in language
+        var temperature = 0.3
+        var exp_scores = map(function(s) { return Math.exp(s / temperature) }, word_scores)
+        var sum_exp = sum(exp_scores)
+        var probs = map(function(e) { return e / sum_exp }, exp_scores)
+
+        // Return the distribution itself (not a sample from it)
+        return categorical({ps: probs, vs: words})
+    }
+
+    // CONDITIONS
+    // Molly actually felt that Kara's monologue deserved 1 out of 5 hearts.
+    condition(molly_hearts('molly') == 1)
+    // "Your monologue was bad," Molly said to Kara.
+    observe(word_choice_distribution({hearts: molly_hearts('molly'), goal: molly_goal('molly')}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: molly_goal('molly') == 'honest',
+        query2: molly_goal('molly') == 'nice',
+        query3: molly_goal('molly') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

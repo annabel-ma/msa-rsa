@@ -1,0 +1,133 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: the set of possible utterances and heart levels
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var hearts_levels = [1, 2, 3, 4, 5]
+
+// Hailey's true feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+// Prior: each heart level is equally likely before seeing the painting.
+var haileys_feeling = mem(function({speaker}) {
+  return uniformDraw(hearts_levels)
+})
+
+// Goal weights for a speaker: honesty (tell the truth), niceness (make them feel good), meanness (make them feel bad).
+// These vary from person to person and situation to situation.
+var goal_weights = mem(function({speaker}) {
+  var honesty = Math.exp(gaussian(0, 1))
+  var niceness = Math.exp(gaussian(0, 1))
+  var meanness = Math.exp(gaussian(0, 1))
+  // Normalize so they sum to 1 for easier interpretation
+  var total = honesty + niceness + meanness
+  return {honesty: honesty / total, niceness: niceness / total, meanness: meanness / total}
+})
+
+// Whether a given person wanted to be nice (niceness weight is high relative to others).
+var wanted_to_be_nice = function({speaker}) {
+  var weights = goal_weights({speaker: speaker})
+  return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+}
+
+// How much saying a given word would make Mika feel good or bad.
+// Positive words (good, amazing) make Mika feel good; negative words (terrible, bad) make him feel bad.
+// "Okay" is neutral. We model this as a valence score from -1 to 1.
+var utterance_valence = function({utterance}) {
+  var valences = {
+    'terrible': -1.0,
+    'bad': -0.5,
+    'okay': 0.0,
+    'good': 0.5,
+    'amazing': 1.0
+  }
+  return valences[utterance]
+}
+
+// The pragmatic speaker model: given a true feeling and goal weights, choose an utterance.
+// Probability of each utterance is proportional to:
+//   honesty * literal_meaning(word, feeling) + niceness * max(valence, 0) + meanness * max(-valence, 0)
+// This captures the trade-off between being honest, nice, and mean.
+var speaker = function({speaker, listener}) {
+  return Infer({method: 'enumerate', model: function() {
+    var feeling = haileys_feeling({speaker: speaker})
+    var weights = goal_weights({speaker: speaker})
+    var utt = uniformDraw(utterances)
+
+    // Literal meaning: how well the word describes the true feeling (0 to 1)
+    var lit = literal_meaning({word: utt, hearts: feeling})
+
+    // Valence effect: niceness rewards positive words, meanness rewards negative words
+    var val = utterance_valence({utterance: utt})
+    var nice_bonus = weights.niceness * Math.max(val, 0)
+    var mean_bonus = weights.meanness * Math.max(-val, 0)
+
+    // Combined utility
+    var utility = weights.honesty * lit + nice_bonus + mean_bonus
+
+    factor(utility)
+    return utt
+  }})
+}
+
+var model = function() {
+  // Draw the latent variables
+  var feeling = haileys_feeling({speaker: 'hailey'})
+  var weights = goal_weights({speaker: 'hailey'})
+
+  // CONDITIONS
+  // Hailey wanted to be nice.
+  condition(wanted_to_be_nice({speaker: 'hailey'}))
+  // "Your painting was okay," Hailey said to Mika.
+  observe(speaker({speaker: 'hailey', listener: 'mika'}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Hailey actually felt about Mika's painting?
+  return {
+    query1: feeling
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

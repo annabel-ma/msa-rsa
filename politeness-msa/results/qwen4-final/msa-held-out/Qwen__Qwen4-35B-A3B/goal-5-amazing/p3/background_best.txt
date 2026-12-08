@@ -1,0 +1,90 @@
+<START_SCRATCHPAD>
+Grace designed a mobile app and wants to know what people think about it. She approaches Heather, who has just looked at the app, and asks "How was my app?"
+
+Heather's actual feeling about the app is described on a scale from 1 heart (worst) to 5 hearts (best). This represents how many hearts Heather genuinely believes the app deserves based on her experience using it. In this scenario, Heather actually felt the app deserved 5 out of 5 hearts.
+
+When asked for her opinion, Heather must choose both a goal and an utterance. Her goal can be one of three things: honest, nice, or mean. Each goal is equally likely a priori (probability 1/3 each).
+
+Given her goal and her actual feeling (hearts), Heather chooses what word to say. The probability of saying each word depends on both her goal and how well that word matches her true feeling:
+
+- If Heather's goal is to be **honest**, she says the word that best matches her true feeling. The probability of saying a particular word is proportional to how accurately that word describes her feeling, measured by `literal_meaning({word: w, hearts: h})`. Words that more accurately reflect her hearts get higher probability.
+
+- If Heather's goal is to be **nice**, she tends to exaggerate upward. She is more likely to say positive words regardless of her true feeling. The probability of saying each word is influenced by how positive the word is — specifically, words with higher literal_meaning values (more positive words) are more likely. A nice speaker might overstate positivity even if the app was bad, but still gives some probability to less positive words.
+
+- If Heather's goal is to be **mean**, she tends to exaggerate downward. She is more likely to say negative words regardless of her true feeling. The probability of saying each word is influenced by how negative the word is — specifically, words with lower literal_meaning values (more negative words) are more likely. A mean speaker might understate positivity even if the app was great.
+
+The available words are: terrible, bad, okay, good, amazing. These correspond to increasing levels of positivity.
+
+In this scenario, Heather felt 5 hearts (the best possible) but said "amazing." We need to infer which goal (honest, nice, or mean) is most likely given this observation. Since 5 hearts genuinely corresponds to "amazing," being honest would naturally produce this utterance. Being nice would also make "amazing" very likely (since it's the most positive word). Being mean would make "amazing" unlikely (since a mean speaker would downplay). So we'd expect honest and nice to be the most likely goals, with mean being least likely.
+
+Key modeling considerations:
+- The hearts value is observed/conditioned (5 hearts).
+- The speaker's goal is drawn from a uniform prior over {honest, nice, mean}.
+- Given the goal and hearts, the speaker chooses a word probabilistically.
+- For the honest speaker: P(word | hearts) ∝ literal_meaning({word, hearts}).
+- For the nice speaker: P(word | hearts) should favor positive words more than honesty would, perhaps by boosting the weight of positive words or adding a bias toward positivity. One approach: P(word | hearts, nice) ∝ literal_meaning({word, hearts}) + bonus_for_positivity(word), where the bonus increases with the word's general positivity. Alternatively, use a sharpened version that pushes toward more positive words.
+- For the mean speaker: P(word | hearts, mean) should favor negative words, pushing toward negativity.
+
+A reasonable approach for nice vs mean: modulate the literal_meaning by raising it to a power or adding a constant offset based on the word's valence. For nice, add a bonus proportional to how positive the word is in general (e.g., the word's literal_meaning when hearts=5 minus literal_meaning when hearts=1, or simply use a fixed positivity ranking). For mean, subtract such a bonus.
+
+Actually, a cleaner approach: define each word's inherent positivity as its literal_meaning at 5 hearts minus literal_meaning at 1 heart (or just use a simple ordering). Then for nice speakers, boost the log-probability of positive words; for mean speakers, boost the log-probability of negative words.
+
+Simpler: For a nice speaker, P(word) ∝ literal_meaning({word, hearts})^α * positivity_bonus(word)^β where β > 0 and positivity_bonus increases with word positivity. For a mean speaker, use a negative exponent on positivity_bonus.
+
+Even simpler: For nice, P(word) ∝ literal_meaning({word, hearts}) * (word_positivity)^k. For mean, P(word) ∝ literal_meaning({word, hearts}) / (word_positivity)^k. Where word_positivity could be defined as the rank or normalized score of the word from most negative to most positive.
+
+Let me think about this differently. The key insight is:
+- Honest: says what matches the truth → P(amazing|5 hearts, honest) is high
+- Nice: inflates positively → P(amazing|5 hearts, nice) is also high (even higher, since nice amplifies positive)
+- Mean: deflates negatively → P(amazing|5 hearts, mean) is low
+
+For the nice speaker, even if hearts were low, they'd still tend to say positive things. For the mean speaker, even if hearts were high, they'd tend to say negative things.
+
+One clean formulation: 
+- Define word_valence for each word: terrible=-2, bad=-1, okay=0, good=1, amazing=2 (or use literal_meaning values directly).
+- Honest: P(w|h) ∝ literal_meaning({word:w, hearts:h})
+- Nice: P(w|h) ∝ literal_meaning({word:w, hearts:h}) * exp(k * word_valence) where k > 0 boosts positive words
+- Mean: P(w|h) ∝ literal_meaning({word:w, hearts:h}) * exp(-k * word_valence) where -k suppresses positive words
+
+This way, nice speakers overweight positivity and mean speakers overweight negativity, on top of whatever accuracy the literal meaning provides.
+
+The observation is that Heather said "amazing." We condition on this via observe().
+
+Queries ask for the posterior probability of each goal given the observation.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- wordPrior (prior over goals: honest, nice, mean — uniform)
+- literalMeanings (mapping from word+hearts to literal meaning score)
+- wordValence (inherent positivity/negativity of each word)
+- speakerGoal
+  - depends on: wordPrior
+- speaker_said
+  - depends on: speakerGoal, literalMeanings, wordValence
+- hearts
+- speaker_goal
+  - depends on: speakerGoal, speaker_said
+</START_CONCEPT_TRACE>
+
+Here is the natural language description of the causal structure:
+
+---
+
+Grace designed a mobile app and had no idea what people thought about it. She approached Heather, who had just looked at the app, and asked "How was my app?"
+
+**Heather's true feeling (hearts):** Heather's genuine assessment of the app is described on a scale from 1 heart (worst) to 5 hearts (best). This represents how much Heather actually believed the app deserved based on her experience. In this case, Heather felt the app deserved 5 hearts.
+
+**Heather's communicative goal:** Before speaking, Heather has a goal for her response, drawn from a categorical distribution over three options: honest, nice, or mean. Each goal is equally likely a priori (each with probability 1/3). The goal represents Heather's intention regarding how to present her opinion to Grace.
+
+**Word choice given goal and feeling:** Given her goal and her true feeling (hearts), Heather selects a word from the set {terrible, bad, okay, good, amazing} to describe the app. The probability of selecting each word depends on both her true feeling and her goal:
+
+- An **honest** speaker selects a word in proportion to how literally well it captures her true feeling. Specifically, P(word | hearts, honest) ∝ literal_meaning({word, hearts}), which measures how well that word describes someone with that many hearts.
+
+- A **nice** speaker selects a word in proportion to how literally well it captures her feeling, but additionally boosted by the word's inherent positivity. That is, P(word | hearts, nice) ∝ literal_meaning({word, hearts}) × exp(k × word_valence), where word_valence is a measure of how positive the word is on its own (e.g., terrible = -2, bad = -1, okay = 0, good = 1, amazing = 2) and k is a positive constant controlling how strongly niceness biases toward positive words.
+
+- A **mean** speaker selects a word in proportion to how literally well it captures her feeling, but additionally biased toward negative words. That is, P(word | hearts, mean) ∝ literal_meaning({word, hearts}) × exp(−k × word_valence), where the negative exponent suppresses positive words and promotes negative ones.
+
+**Observation:** We observe that Heather said "amazing" to Grace. This is modeled as observing the word choice distribution conditioned on Heather's goal and true feeling.
+
+**Inference:** Given the observation that Heather said "amazing" and that she truly felt 5 hearts, we want to infer the posterior probability of each possible goal (honest, nice, mean). The listener reasons backward: which goal would most plausibly lead a speaker with 5 hearts to say "amazing"?
+<END_SCRATCHPAD>

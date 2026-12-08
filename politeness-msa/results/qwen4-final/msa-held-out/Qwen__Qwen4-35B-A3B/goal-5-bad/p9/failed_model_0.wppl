@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: effective_hearts is not a function
+    at /tmp/tmp0ydgsgap.wppl:86
+
+85|         return Infer({method: 'enumerate', model: function() {
+86|             var eh = effective_hearts()
+    ---------------------^
+87|             var scores = map(function(utt) {
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by Frank et al. on signal selection in communication, and Potts & Frank (2008) on literal implicatures.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // James's true feeling about Kyle's song, measured in hearts from 1 (worst) to 5 (best).
+    // Prior is uniform over the five heart levels before hearing the song.
+    var james_felt_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // James's communicative goal when responding to Kyle.
+    // Prior reflects that people are roughly equally likely to aim for honesty or niceness,
+    // with meanness being somewhat less common as a default goal.
+    var james_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+    })
+
+    // The set of utterances James could use to describe the song.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given James's goal and his true feeling (hearts), produce a distribution over utterances.
+    // - Honest: uses literal_meaning to map true hearts to the most appropriate word.
+    // - Nice: inflates the perceived hearts upward (toward 5) before mapping, so James says something more positive than he feels.
+    // - Mean: deflates the perceived hearts downward (toward 1) before mapping, so James says something more negative than he feels.
+    var james_said = function({goal, hearts}) {
+        var felt_hearts = hearts(goal)
+        var effective_hearts = Infer({method: 'enumerate', model: function() {
+            if (goal === 'honest') {
+                // Honest speaker reports true feeling exactly.
+                return felt_hearts
+            } else if (goal === 'nice') {
+                // Nice speaker inflates: shifts toward 5.
+                // With some probability keeps true feeling, otherwise adds 1-2 hearts.
+                var shift = categorical({vs: [0, 1, 2], ps: [0.3, 0.4, 0.3]})
+                return Math.min(felt_hearts + shift, 5)
+            } else {
+                // Mean speaker deflates: shifts toward 1.
+                // With some probability keeps true feeling, otherwise subtracts 1-2 hearts.
+                var shift = categorical({vs: [0, 1, 2], ps: [0.3, 0.4, 0.3]})
+                return Math.max(felt_hearts - shift, 1)
+            }
+        }})
+        // Now map effective hearts to an utterance using literal_meaning.
+        return Infer({method: 'enumerate', model: function() {
+            var eh = effective_hearts()
+            var scores = map(function(utt) {
+                return literal_meaning({word: utt, hearts: eh})
+            }, utterances)
+            // Convert to log-probabilities via softmax-like weighting.
+            // Use factor-based approach: pick utterance proportional to its literal meaning score.
+            var utt = categorical({vs: utterances, ps: map(function(s) { return s + 0.001 }, scores)})
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // James actually felt that Kyle's song deserved 5 out of 5 hearts.
+    condition(james_felt_hearts('kyle') == 5)
+    // "Your song was bad," James said to Kyle.
+    observe(james_said({goal: james_goal(), hearts: james_felt_hearts}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: james_goal() == "honest",
+        query2: james_goal() == "nice",
+        query3: james_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,67 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Kyle's true feeling about the recital on a 1-5 hearts scale (prior: uniform over possible feelings)
+    var kyle_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kyle's communicative goal when speaking to James
+    var kyle_goal = mem(function(person) {
+        return categorical({ps: [0.6, 0.25, 0.15], vs: ["honest", "nice", "mean"]})
+    })
+
+    // Available words Kyle could use to describe the performance
+    var words = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Probability distribution over what word Kyle would say given his hearts and goal.
+    // An honest speaker picks the word whose literal meaning best matches the true feeling.
+    // A nice speaker shifts toward more positive words; a mean speaker shifts toward more negative words.
+    var word_choice_probability = function(hearts, goal) {
+        var raw_scores = mapIndexed(function(i, word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+            if (goal == "honest") {
+                return Math.pow(lm, 10) + 0.001
+            } else if (goal == "nice") {
+                // Nice speaker boosts positive words regardless of true feeling
+                return Math.pow(lm, 3) * (0.5 + 0.5 * i / 4) + 0.001
+            } else {
+                // Mean speaker boosts negative words regardless of true feeling
+                return Math.pow(lm, 3) * (0.5 + 0.5 * (4 - i) / 4) + 0.001
+            }
+        }, words)
+        var total = sum(raw_scores)
+        return map(function(s) { return s / total }, raw_scores)
+    }
+
+    // What Kyle actually said to James, determined by his hearts and goal.
+    // Returns a distribution so that observe() can work with it.
+    var kyle_said = function(speaker, listener) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = kyle_hearts(speaker)
+            var goal = kyle_goal(speaker)
+            var ps = word_choice_probability(hearts, goal)
+            return categorical({ps: ps, vs: words})
+        }})
+    }
+
+    // CONDITIONS
+    // Kyle actually felt that James's recital performance deserved 5 out of 5 hearts.
+    condition(kyle_hearts('kyle') == 5)
+    // "Your recital performance was amazing," Kyle said to James.
+    observe(kyle_said('kyle', 'james'), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kyle said, how likely do you think it is that Kyle's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kyle_goal('kyle') == "honest",
+        query2: kyle_goal('kyle') == "nice",
+        query3: kyle_goal('kyle') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

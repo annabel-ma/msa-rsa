@@ -1,0 +1,129 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Steven performed a tap dance and asked Zack for feedback. Zack has a genuine emotional reaction to the performance, which can be described on a scale from 1 heart (terrible) to 5 hearts (amazing). This actual feeling is drawn from some prior distribution over the five levels.
+
+Zack then chooses what to say to Steven. His choice depends on two things: his actual feeling about the dance, and his communicative goals. The goals are modeled as three continuous propensities that vary per person and situation: honesty (wanting to tell the truth), niceness (wanting to make Steven feel good), and meanness (wanting to make Steven feel bad). Each propensity is drawn independently from a uniform distribution between 0 and 1.
+
+Given these goals and his actual feeling, Zack selects one of five utterances: terrible, bad, okay, good, or amazing. The probability of each utterance is determined by a combination of how well it matches his true feeling (honesty goal) and how much he wants to push Steven's perception up (niceness) or down (meanness). Specifically, for each candidate utterance word, the utility combines:
+- The literal meaning match between the word and Zack's actual feeling (weighted by the honesty goal), using the literal_meaning function which maps words to feelings on a 0–1 scale.
+- A "push toward good" component (weighted by the niceness goal): how positive the word is relative to the actual feeling.
+- A "push toward bad" component (weighted by the meanness goal): how negative the word is relative to the actual feeling.
+
+The utterance is chosen via a softmax over these utilities.
+
+We condition on Zack wanting to be mean, meaning his meanness propensity is high (e.g., above 0.5). We also observe that Zack said "bad," which corresponds to 2 hearts on the literal meaning scale. Given these observations, we infer what Zack's actual feeling was — likely lower than "bad" if he was being mean (since a mean person saying "bad" might actually have felt worse), or possibly matching "bad" if other factors dominate.
+
+The query asks for Zack's actual feeling in hearts (1–5).
+
+Concepts and dependencies:
+- actual_feeling_hearts: Zack's true feeling, drawn from a prior over {1,2,3,4,5}
+- honesty_propensity: how much Zack values being truthful, drawn from Uniform(0,1)
+- niceness_propensity: how much Zack wants to be kind, drawn from Uniform(0,1)
+- meanness_propensity: how much Zack wants to be mean, drawn from Uniform(0,1)
+- wanted_to_be_mean: whether meanness propensity exceeds 0.5 (conditioned on true)
+- speaker_said: the distribution over utterances given actual feeling and goals; observed as "bad"
+- utterance_words: the set ['terrible', 'bad', 'okay', 'good', 'amazing']
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- utterance_words
+- actual_feeling_hearts
+- honesty_propensity
+- niceness_propensity
+- meanness_propensity
+- wanted_to_be_mean
+  - depends on: meanness_propensity
+- speaker_said
+  - depends on: utterance_words, actual_feeling_hearts, honesty_propensity, niceness_propensity, meanness_propensity
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper: map each utterance word to its heart level for literal meaning
+var wordHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+
+// Prior over actual feeling (1-5 hearts)
+var actual_feeling_hearts = function(speaker) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+};
+
+// Propensities for communicative goals
+var honesty_propensity = function(speaker) {
+  return mem(function() {
+    return Uniform({a: 0, b: 1}).sample();
+  })();
+};
+
+var niceness_propensity = function(speaker) {
+  return mem(function() {
+    return Uniform({a: 0, b: 1}).sample();
+  })();
+};
+
+var meanness_propensity = function(speaker) {
+  return mem(function() {
+    return Uniform({a: 0, b: 1}).sample();
+  })();
+};
+
+// Whether the speaker wanted to be mean (meanness > 0.5)
+var wanted_to_be_mean = function(speaker) {
+  return meanness_propensity(speaker) > 0.5;
+};
+
+// Distribution over what the speaker says
+var speaker_said = function(args) {
+  var speaker = args.speaker;
+  var hearts = args.hearts; // not used directly; this defines the distribution
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  
+  var actual = actual_feeling_hearts(speaker);
+  var honesty = honesty_propensity(speaker);
+  var niceness = niceness_propensity(speaker);
+  var meanness = meanness_propensity(speaker);
+  
+  // Compute utility for each word
+  var utilities = map(function(word) {
+    var wordHeart = wordHearts[word];
+    // Literal meaning: how well the word describes the actual feeling (0-1)
+    var lm = literal_meaning({word: word, hearts: actual});
+    
+    // Niceness: how much the word pushes perception upward relative to actual
+    var pushUp = Math.max(0, (wordHeart - actual)) / 4.0;
+    
+    // Meanness: how much the word pushes perception downward relative to actual
+    var pushDown = Math.max(0, (actual - wordHeart)) / 4.0;
+    
+    // Combined utility
+    return honesty * lm + niceness * pushUp + meanness * pushDown;
+  }, words);
+  
+  // Softmax over utilities with temperature
+  var temp = 0.5;
+  var maxUtil = max(function(u){return u;}, utilities);
+  var expUtilities = map(function(u) { return Math.exp((u - maxUtil) / temp); }, utilities);
+  var sumExp = sum(expUtilities);
+  var probs = map(function(e) { return e / sumExp; }, expUtilities);
+  
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // CONDITIONS
+  // Zack wanted to be mean.
+  condition(wanted_to_be_mean('zack'));
+  
+  // "Your dance was bad," Zack said to Steven.
+  observe(speaker_said({speaker: 'zack', hearts: 2}), 'bad');
+  
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Zack actually felt?
+  return {
+    actual_feeling: actual_feeling_hearts('zack')
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

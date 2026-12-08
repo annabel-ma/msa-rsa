@@ -1,0 +1,124 @@
+<START_SCRATCHPAD>
+In this scenario, Wendy performed a tap dance and asked Emma for feedback. Emma had seen the performance and formed a genuine feeling about it, which can be described on a hearts scale from 1 (worst) to 5 (best). Emma then chose what to say to Wendy based on her true feeling and her communicative goal.
+
+Emma's true feeling is drawn from some distribution over heart values (1–5), representing how much she enjoyed the dance. In this case, we condition on her feeling being exactly 5 hearts (the best possible).
+
+Emma has a communicative goal that influences what she says. Her goal could be 'honest' (she wants to tell Wendy the truth), 'nice' (she wants to say something pleasant regardless of the truth), or 'mean' (she wants to say something hurtful). These goals are not equally likely in general — most people default to honesty or niceness when giving feedback.
+
+Given Emma's true feeling (hearts) and her goal, she produces an utterance. The set of possible utterances maps to descriptive words: 'terrible', 'bad', 'okay', 'good', 'amazing'. A literal listener interprets each word as describing a range of feelings. The function `literal_meaning` captures how well each word matches a given heart value.
+
+An honest speaker chooses a word whose literal meaning closely matches their true feeling — they use the `literal_meaning` function to weight their choice, preferring words that accurately describe their experience. A nice speaker tends to choose positive-sounding words ('good', 'amazing') regardless of their true feeling, perhaps choosing words that would make the listener feel better. A mean speaker might deliberately choose negative-sounding words ('terrible', 'bad') even if their true feeling was positive, perhaps to hurt or tease.
+
+The key reasoning challenge here is that Emma said "bad" but actually felt 5 hearts. This mismatch tells us something about her goal. An honest speaker with 5 hearts would almost certainly say "amazing," so saying "bad" is very unlikely under honesty. A nice speaker would also tend toward positive words. A mean speaker, however, might say something negative despite positive feelings — perhaps as a joke or deliberate cruelty. So observing "bad" when hearts = 5 should shift probability toward 'mean' and away from 'honest' and 'nice'.
+
+The model structure:
+- Emma's true feeling (hearts) is drawn from a prior and conditioned to be 5.
+- Emma's goal is drawn from a prior over {honest, nice, mean}.
+- Given hearts and goal, Emma chooses an utterance from {terrible, bad, okay, good, amazing} using a distribution that depends on how well each word matches her feeling (for honesty) or deviates from it (for meanness/niceness).
+- We observe that she said "bad."
+
+<START_CONCEPT_TRACE>
+- emma_hearts
+- emma_goal
+- what_emma_said
+  - depends on: emma_hearts, emma_goal, literal_meaning
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+};
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+};
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+};
+
+// Emma's true feeling about the dance, on a 1-5 hearts scale
+var emma_hearts = function(person) {
+    return mem(function() {
+        return categorical([0.1, 0.15, 0.2, 0.25, 0.3], [1, 2, 3, 4, 5])
+    })()
+};
+
+// Emma's communicative goal
+var emma_goal = function(person) {
+    return mem(function() {
+        return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+    })()
+};
+
+// What Emma says given her true feeling and goal
+var what_emma_said = function({hearts, goal}) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Map each word to how well it matches the true feeling via literal_meaning
+    var match_scores = map(function(word) {
+        return literal_meaning({word: word, hearts: hearts})
+    }, words)
+    
+    if (goal === 'honest') {
+        // Honest speaker: choose word proportional to how well it matches true feeling
+        // Use scores raised to a power to sharpen the distribution
+        var probs = map(function(s) { return Math.pow(s + 0.01, 8) }, match_scores)
+        var total = sum(probs)
+        var norm_probs = map(function(p) { return p / total }, probs)
+        return categorical(norm_probs, words)
+    } else if (goal === 'nice') {
+        // Nice speaker: prefer positive words, weighted by inverse match to true feeling
+        // They want to say things that are pleasant, so bias toward 'good' and 'amazing'
+        var base_probs = [0.05, 0.1, 0.2, 0.35, 0.3] // biased toward positive
+        // But modulate slightly by actual feeling
+        var combined = mapIndexed(function(i, s) {
+            return base_probs[i] * Math.pow(s + 0.01, 2)
+        }, match_scores)
+        var total2 = sum(combined)
+        var norm_probs2 = map(function(p) { return p / total2 }, combined)
+        return categorical(norm_probs2, words)
+    } else {
+        // Mean speaker: prefer negative words, especially ones that DON'T match the true feeling
+        // They invert or exaggerate negatively
+        var inverse_scores = map(function(s) { return 1 - s + 0.01 }, match_scores)
+        var mean_probs = map(function(s) { return Math.pow(s, 6) }, inverse_scores)
+        var total3 = sum(mean_probs)
+        var norm_probs3 = map(function(p) { return p / total3 }, mean_probs)
+        return categorical(norm_probs3, words)
+    }
+};
+
+var model = function() {
+    // CONDITIONS
+    // Emma actually felt that Wendy's dance deserved 5 out of 5 hearts.
+    condition(emma_hearts('emma') == 5);
+    
+    // "Your dance was bad," Emma said to Wendy.
+    observe(what_emma_said({hearts: emma_hearts('emma'), goal: emma_goal('emma')}), "bad");
+    
+    // QUERIES
+    // Query 1: How likely do you think it is that Emma's goal was to be honest?
+    var q1 = emma_goal('emma') === 'honest';
+    
+    // Query 2: How likely do you think it is that Emma's goal was to be nice?
+    var q2 = emma_goal('emma') === 'nice';
+    
+    // Query 3: How likely do you think it is that Emma's goal was to be mean?
+    var q3 = emma_goal('emma') === 'mean';
+    
+    return {q1: q1, q2: q2, q3: q3}
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

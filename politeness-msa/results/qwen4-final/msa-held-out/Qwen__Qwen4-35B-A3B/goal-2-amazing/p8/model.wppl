@@ -1,0 +1,66 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Larry actually felt that Matt's movie deserved some number of hearts (1-5 scale).
+    var larry_hearts = mem(function({speaker}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Larry has a goal when speaking: honest (convey true opinion), nice (make listener feel good), or mean (be deliberately harsh).
+    // Most people default toward being nice when asked directly by a filmmaker about their own movie.
+    var larry_goal_prior = function({speaker}) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.3, 0.5, 0.2]})
+    }
+
+    var larry_goal = mem(function({speaker}) {
+      return larry_goal_prior({speaker: speaker})
+    })
+
+    // Given Larry's true hearts and his goal, Larry chooses an utterance from {terrible, bad, okay, good, amazing}.
+    // The literal_meaning helper maps each word to how well it describes a given heart level (0-1 scale).
+    // Each goal modulates which hearts level Larry acts as if he holds when choosing words.
+    var larry_said_to_matt = function({speaker, listener}) {
+      var hearts = larry_hearts({speaker: speaker})
+      var goal = larry_goal({speaker: speaker})
+
+      // Under each goal, Larry behaves as if his perceived quality differs from his true hearts:
+      // - Honest: conveys true feeling (perceived = actual hearts)
+      // - Nice: inflates perception toward positive (shift up by 2, capped at 5)
+      // - Mean: deflates perception toward negative (shift down by 2, floored at 1)
+      var perceived_hearts_raw = goal == 'honest' ? hearts :
+                                 goal == 'nice' ? hearts + 2 :
+                                                 hearts - 2
+      var perceived_hearts = Math.min(Math.max(perceived_hearts_raw, 1), 5)
+
+      // Choose among the five possible utterances with probability proportional to
+      // how well each word matches the perceived hearts level.
+      return Infer({method: 'enumerate', model: function() {
+        var utterance = categorical({vs: ['terrible', 'bad', 'okay', 'good', 'amazing'],
+                                     ps: [1, 1, 1, 1, 1]})
+        factor(literal_meaning({word: utterance, hearts: perceived_hearts}))
+        return utterance
+      }})
+    }
+
+    // CONDITIONS
+    // Larry actually felt that Matt's movie deserved 2 out of 5 hearts.
+    condition(larry_hearts({speaker: 'larry'}) == 2)
+    // "Your movie was amazing," Larry said to Matt.
+    observe(larry_said_to_matt({speaker: 'larry', listener: 'matt'}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Larry said, how likely do you think it is that Larry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Larry said, how likely do you think it is that Larry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Larry said, how likely do you think it is that Larry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: larry_goal({speaker: 'larry'}) == "honest",
+        query2: larry_goal({speaker: 'larry'}) == "nice",
+        query3: larry_goal({speaker: 'larry'}) == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

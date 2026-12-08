@@ -1,0 +1,63 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Sarah) has tasted something made by another person (Lucy) and must communicate her evaluation. The underlying model involves several latent variables that interact to produce the observed utterance.
+
+**How Sarah felt about the cookie:**
+Sarah's true feeling is represented as a number of hearts from 1 (terrible) to 5 (amazing). In this case, we condition on it being 5 hearts. This represents how much she genuinely thought the cookie deserved a positive rating.
+
+**Sarah's communicative goals:**
+Before choosing what to say, Sarah selects a primary communicative goal. There are three possible goals: honest, nice, or mean. Each person may weight these differently depending on their personality and the situation. We model each goal as equally likely a priori (each with probability 1/3), though the specific weighting could vary.
+
+**The utterance distribution given hearts and goal:**
+Given Sarah's true feeling (hearts) and her chosen goal, she selects a word from the set {terrible, bad, okay, good, amazing}. The choice depends on how well each word matches her feeling under each goal:
+
+- **Honest goal:** Sarah chooses the word whose literal meaning best matches her actual hearts rating. She uses a softmax over the `literal_meaning` scores for each word given her hearts value, so words that more accurately describe her feeling are more likely.
+  
+- **Nice goal:** Sarah shifts toward more positive words than her true feeling warrants. She evaluates each candidate word not just by its literal fit to her actual feeling, but by how positively it would make Lucy feel. Concretely, she weights each word by how "positive" or uplifting it is—so even if the cookie was only 3 hearts, she might say "good" rather than "okay." We can model this by evaluating each word's positivity (e.g., mapping terrible→1, bad→2, okay→3, good→4, amazing→5) and using a softmax that favors positive words, modulated by how far they deviate from the truth in a way that still feels generous.
+
+- **Mean goal:** Sarah shifts toward more negative words than her true feeling warrants, deliberately underselling or criticizing. She weights each word by its negativity, choosing words that would make Lucy feel worse.
+
+For all three goals, we use a softmax (with some temperature parameter controlling rationality/noise) over the five possible words. The key difference is what score each word gets:
+- Honest: score = literal_meaning({word: w, hearts: sarah_hearts})
+- Nice: score emphasizes words that are more positive than the truth (e.g., score based on word_positivity minus some penalty for being too far above the truth, or simply weighted toward positive words)
+- Mean: score emphasizes words that are more negative than the truth
+
+A reasonable approach: For each word w with positivity level p(w) ∈ {1,2,3,4,5}:
+- Honest: factor(α * literal_meaning({word: w, hearts: sarah_hearts}))
+- Nice: factor(α * (p(w) - sarah_hearts) + β) where the term (p(w) - sarah_hearts) captures how much more positive the word is than the truth, plus a baseline niceness bias. Alternatively, factor(α * p(w)) to simply favor positive words.
+- Mean: factor(α * (sarah_hearts - p(w))) to favor negative words relative to the truth.
+
+Where α controls the strength of the goal-driven preference vs. noise.
+
+**The listener (Lucy) reasoning:**
+Lucy observes the utterance ("good") but does not know Sarah's true feeling or goal directly. However, since we are conditioning on sarah_hearts == 5, the inference is about which goal is most consistent with saying "good" when the cookie truly deserved 5 hearts. Given that the cookie was excellent (5 hearts), saying "good" is somewhat under-selling—it's accurate but not the most positive word available. This makes "nice" less likely (a nice speaker would have said "amazing"), "mean" unlikely (why be mean when it was great?), and "honest" plausible (since "good" is a reasonable honest descriptor, though "amazing" might also fit).
+
+Actually, let me reconsider. With 5 hearts, "amazing" is the most literally accurate word. A purely honest speaker would most likely say "amazing." Saying "good" instead suggests either a weaker honest preference (noise) or possibly a different goal. But "nice" would push toward "amazing" (even more positive), and "mean" would push toward "bad" or "terrible." So saying "good" when the truth is 5 hearts is most consistent with an honest goal with some noise, or perhaps a mild version of other goals.
+
+**Model structure summary:**
+1. sarah_hearts: drawn from 1-5 uniformly (then conditioned to be 5)
+2. sarah_goal: drawn from {honest, nice, mean} uniformly
+3. sarah_said: drawn from {terrible, bad, okay, good, amazing} according to a softmax that depends on sarah_hearts and sarah_goal
+4. Condition on sarah_hearts == 5 and observe sarah_said == "good"
+5. Query the posterior over sarah_goal
+
+<START_CONCEPT_TRACE>
+- literalMeaningScores
+  - takes: word, hearts
+
+- goalPrior
+
+- utteranceDistribution
+  - depends on: literalMeaningScores, goalPrior
+
+- sarah_hearts
+  - depends on: uniformDraw
+
+- sarah_goal
+  - depends on: goalPrior
+
+- sarah_said
+  - depends on: utteranceDistribution, sarah_hearts, sarah_goal
+</END_CONCEPT_TRACE>
+</START_SCRATCHPAD>
+<END_SCRATCHPAD>

@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp8q8aao_7.wppl:93
+
+92|     // "Your dance was terrible," Mika said to Hailey.
+93|     observe(speaker_utterance({hearts: mika_hearts('mika'), goal: goal}), "terrible")
+    ----^
+94|
+*/
+<START_WEBPPL_MODEL>
+var mika_hearts = cache(function(person) {
+    // Mika's true feeling about the dance on a scale from 1 heart (worst) to 5 hearts (best).
+    return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+})
+
+var mika_goal_prior = function() {
+    // Mika's communicative goal: be honest, be nice, or be mean.
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+}
+
+var speaker_utterance = function({hearts, goal}) {
+    // Mika chooses an utterance based on her true feeling (hearts) and communicative goal.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Probability of choosing each word under each goal type.
+    var honest_probs = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+    var nice_probs = map(function(w) {
+        // Nice goal: upgrade sentiment by shifting toward more positive words.
+        var shifted_hearts = Math.min(hearts + 1, 5)
+        return literal_meaning({word: w, hearts: shifted_hearts})
+    }, words)
+    var mean_probs = map(function(w) {
+        // Mean goal: downgrade sentiment by shifting toward more negative words.
+        var shifted_hearts = Math.max(hearts - 1, 1)
+        return literal_meaning({word: w, hearts: shifted_hearts})
+    }, words)
+
+    // Normalize each distribution so they sum to 1.
+    var normalize = function(ps) {
+        var total = sum(ps)
+        return map(function(p) { return p / total }, ps)
+    }
+
+    var probs = goal == 'honest' ? normalize(honest_probs) :
+                goal == 'nice' ? normalize(nice_probs) :
+                                 normalize(mean_probs)
+
+    // Return a distribution object using the {ps, vs} syntax so observe() can call .score on it.
+    return categorical({ps: probs, vs: words})
+}
+
+var model = function() {
+    // Mika's true feeling about the dance (1-5 hearts).
+    var hearts = mika_hearts('mika')
+    // Mika's communicative goal.
+    var goal = mika_goal_prior()
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's dance deserved 2 out of 5 hearts.
+    condition(mika_hearts('mika') == 2)
+
+    // "Your dance was terrible," Mika said to Hailey.
+    observe(speaker_utterance({hearts: mika_hearts('mika'), goal: goal}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

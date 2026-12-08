@@ -1,0 +1,126 @@
+# score: 5.0
+<START_SCRATCHPAD>
+
+The scenario involves a speaker (Justine) who has read a poem by Kelly and is asked for her opinion. Justine privately holds a true feeling about the poem, measured on a 1-to-5 heart scale. She must then choose what to say to Kelly, which can be one of five utterances: "terrible", "bad", "okay", "good", or "amazing". 
+
+Justine's choice of words depends on her goal in the conversation. Her goal could be to be honest (reporting her true feelings accurately), to be nice (protecting Kelly's feelings by saying something more positive than she truly feels), or to be mean (deliberately saying something harsher than she feels). Each goal leads to a different mapping from true feeling to utterance. When being honest, Justine uses the `literal_meaning` function to map her hearts rating to the most appropriate word. When being nice, she inflates the hearts value before mapping to words. When being mean, she deflates the hearts value.
+
+Kelly does not know Justine's true feelings or goals; she only hears the utterance. The queries ask us to infer, given the observed utterance and the known true hearts value, which goal Justine most likely had.
+
+The causal chain is:
+1. True feeling (hearts) → determined independently (here conditioned as 1/5).
+2. Goal → chosen by Justine from {honest, nice, mean}.
+3. Utterance → chosen based on both the true feeling and the goal.
+
+We condition on the true hearts being 1 and observe the utterance "okay". We then query the posterior over Justine's goal.
+
+<START_CONCEPT_TRACE>
+- hearts_justine_felt
+  - depends on: nothing (base rate / prior)
+
+- justine_goal
+  - depends on: nothing (prior over goals)
+
+- literal_mapping
+  - depends on: hearts_justine_felt, justine_goal, literal_meaning
+
+- justine_said_to_kelly
+  - depends on: hearts_justine_felt, justine_goal, literal_mapping
+</START_CONCEPT_TRACE>
+
+</END_SCRATCHPAD>
+
+Now let me write the WebPPL code:
+
+```javascript
+// FUNCTIONS
+
+// The true hearts Justine felt about Kelly's poem (1-5 scale)
+var hearts_justine_felt = mem(function(poem) {
+  return uniformDraw([1, 2, 3, 4, 5]);
+});
+
+// Justine's goal when responding: honest, nice, or mean
+var justine_goal = mem(function() {
+  return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean']);
+});
+
+// Given hearts and goal, compute the distribution over utterances
+// Uses literal_meaning to map hearts to utterances, adjusted by goal
+var literal_mapping = function(hearts, goal) {
+  // Adjust hearts based on goal
+  var adjusted_hearts = 
+    goal === 'honest' ? hearts :
+    goal === 'nice' ? Math.min(5, hearts + 2) :
+    /* mean */ Math.max(1, hearts - 2);
+  
+  // Map adjusted hearts to utterance using literal_meaning
+  // literal_meaning returns probability that a word describes the feeling
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: adjusted_hearts});
+  }, words);
+  
+  // Normalize
+  var total = sum(probs);
+  var normalized = map(function(p) { return p / total; }, probs);
+  
+  return normalized;
+};
+
+// What Justine says to Kelly, given her true feeling and goal
+var justine_said_to_kelly = function() {
+  var hearts = hearts_justine_felt('kelly_poem');
+  var goal = justine_goal();
+  var dist = literal_mapping(hearts, goal);
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  return categorical(dist, words);
+};
+
+// MODEL
+var model = function() {
+  var hearts = hearts_justine_felt('kelly_poem');
+  var goal = justine_goal();
+  
+  // CONDITIONS
+  // Justine actually felt that Kelly's poem deserved 1 out of 5 hearts.
+  condition(hearts_justine_felt('kelly_poem') == 1);
+  
+  // "Your poem was okay," Justine said to Kelly.
+  observe(justine_said_to_kelly(), "okay");
+  
+  // QUERIES
+  // Query 1: likelihood goal was honest
+  var result_honest = Infer({method: 'enumerate', model: function() {
+    hearts_justine_felt('kelly_poem');
+    var g = justine_goal();
+    observe(justine_said_to_kelly(), "okay");
+    return g == 'honest';
+  }});
+  
+  // Query 2: likelihood goal was nice
+  var result_nice = Infer({method: 'enumerate', model: function() {
+    hearts_justine_felt('kelly_poem');
+    var g = justine_goal();
+    observe(justine_said_to_kelly(), "okay");
+    return g == 'nice';
+  }});
+  
+  // Query 3: likelihood goal was mean
+  var result_mean = Infer({method: 'enumerate', model: function() {
+    hearts_justine_felt('kelly_poem');
+    var g = justine_goal();
+    observe(justine_said_to_kelly(), "okay");
+    return g == 'mean';
+  }});
+  
+  return {
+    honest_prob: result_honest,
+    nice_prob: result_nice,
+    mean_prob: result_mean
+  };
+};
+
+model();
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,120 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Frank, M.C. & Goodman, N. (2012). "Predicting pragmatic reasoning in language games."
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Bill's actual feeling about the solo is represented as a number of hearts from 1 (worst) to 5 (best).
+    // The quality of the solo is unknown to us; we draw it and map it to Bill's felt hearts with noise.
+    var bill_felt_hearts = mem(function() {
+      // The actual quality of the solo on a continuous scale (unknown to listener)
+      var solo_quality = gaussian(3, 1.2) // centered around moderate quality
+      // Bill's personal strictness varies; some people are harsher judges than others.
+      var personal_strictness = gaussian(0, 0.4)
+      // Map quality to hearts (1-5), clamped.
+      return Math.min(Math.max(Math.round(solo_quality + personal_strictness), 1), 5)
+    })
+
+    // Goal weights for Bill: honesty, niceness, meanness. These vary by person and situation.
+    var goal_weights = mem(function() {
+      // Draw weights from gamma distributions (WebPPL uses shape and scale, where scale = 1/rate).
+      var honesty_weight = gamma({shape: 2, scale: 0.5})
+      var niceness_weight = gamma({shape: 2, scale: 0.5})
+      var meanness_weight = gamma({shape: 2, scale: 0.5})
+      return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+    })
+
+    // Whether Bill wanted to be honest: his honesty weight is high relative to other goals.
+    var wanted_to_be_honest = function(person) {
+      var weights = goal_weights()
+      return weights.honesty > weights.niceness && weights.honesty > weights.meanness
+    }
+
+    // The set of words Bill could say.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Each word has an associated canonical hearts value for computing niceness/meanness.
+    var word_hearts = {terrible: 1, bad: 2, okay: 3, good: 4, amazing: 5}
+
+    // Utility of saying a word given Bill's true feeling and goal weights.
+    // Honesty: how well the word matches his true feeling (using literal_meaning).
+    // Niceness: how much the word makes Tom feel good (higher word_hearts = nicer).
+    // Meanness: how much the word makes Tom feel worse (lower word_hearts = meaner).
+    var word_utility = function(word, felt_hearts, weights) {
+      var honesty_score = literal_meaning({word: word, hearts: felt_hearts})
+      // Niceness: higher word_hearts means making Tom feel better.
+      var niceness_score = word_hearts[word] / 5.0
+      // Meanness: lower word_hearts means making Tom feel worse.
+      var meanness_score = 1 - (word_hearts[word] / 5.0)
+      return weights.honesty * honesty_score + weights.niceness * niceness_score + weights.meanness * meanness_score
+    }
+
+    // Bill's pragmatic speaker model: chooses a word based on weighted utility.
+    var bill_said = function() {
+      var felt_hearts = bill_felt_hearts()
+      var weights = goal_weights()
+      return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(utterances)
+        factor(word_utility(word, felt_hearts, weights))
+        return word
+      }})
+    }
+
+    // CONDITIONS
+    // Bill wanted to be honest.
+    condition(wanted_to_be_honest('bill'))
+    // "Your solo was bad," Bill said to Tom.
+    observe(bill_said(), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's solo?
+    return {
+      query1: bill_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,131 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpkpula2ws.wppl:139
+
+138|     // "Your cake was bad," Rebecca said to Cheryl.
+139|     observe(rebecca_said('rebecca'), 'bad')
+     ----^
+140|
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Rebecca's actual feeling about the cake, on a 1-5 heart scale.
+    // We use a prior centered around 3 (okay) with some spread, since we don't know the cake quality beforehand.
+    var actual_feeling_hearts = mem(function(person) {
+        return categorical({
+            ps: [0.1, 0.2, 0.4, 0.2, 0.1],
+            vs: [1, 2, 3, 4, 5]
+        })
+    })
+
+    // Goal strengths for each person. Each goal is drawn from a Gaussian distribution
+    // representing a continuous value. These vary by person and situation.
+
+    // How much this person cares about being honest in their communication.
+    var honesty_goal_strength = mem(function(person) {
+        return gaussian(0.5, 0.25)
+    })
+
+    // How much this person cares about making the other person feel good (niceness).
+    var niceness_goal_strength = mem(function(person) {
+        return gaussian(0.5, 0.25)
+    })
+
+    // How much this person cares about making the other person feel bad (meanness).
+    var meanness_goal_strength = mem(function(person) {
+        return gaussian(0.3, 0.2)
+    })
+
+    // Whether niceness was a dominant/salient goal for this person.
+    // True if niceness strength is relatively high compared to other goals.
+    var wanted_to_be_nice = function(person) {
+        return niceness_goal_strength(person) > 0.6 &&
+               niceness_goal_strength(person) > meanness_goal_strength(person)
+    }
+
+    // The set of possible utterances Rebecca could choose from.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Map each utterance to its corresponding "true hearts" level for literal meaning.
+    var utterance_hearts = {
+        'terrible': 1,
+        'bad': 2,
+        'okay': 3,
+        'good': 4,
+        'amazing': 5
+    }
+
+    // Helper: compute the raw score for one utterance given the true feeling and goals.
+    var utterance_score = function(utt, hearts, honesty, niceness, meanness) {
+        var utt_hearts = utterance_hearts[utt]
+
+        // Base score from honesty: how well the word describes the true feeling.
+        // literal_meaning returns a value between 0 and 1.
+        var base_score = literal_meaning({word: utt, hearts: hearts})
+
+        // Honesty contribution: weight the base score by honesty strength.
+        var honesty_scale = 5.0
+        var honesty_component = honesty * honesty_scale * base_score
+
+        // Niceness bonus: more positive words get boosted when niceness is high.
+        // Words that are more positive than the true feeling get a boost.
+        var niceness_component = niceness * Math.max((utt_hearts - hearts) / 4.0, 0)
+
+        // Meanness bonus: more negative words get boosted when meanness is high.
+        // Words that are more negative than the true feeling get a boost.
+        var meanness_component = meanness * Math.max((hearts - utt_hearts) / 4.0, 0)
+
+        // Combine all components; add a small floor to avoid zero.
+        return Math.max(honesty_component + niceness_component + meanness_component, 0.001)
+    }
+
+    // Rebecca's utterance selection given her true feeling and communicative goals.
+    // Returns a distribution over what she says.
+    var rebecca_said = function(person) {
+        var hearts = actual_feeling_hearts(person)
+        var honesty = honesty_goal_strength(person)
+        var niceness = niceness_goal_strength(person)
+        var meanness = meanness_goal_strength(person)
+
+        // Compute unnormalized scores for each utterance.
+        var scores = map(function(utt) {
+            return utterance_score(utt, hearts, honesty, niceness, meanness)
+        }, utterances)
+
+        // Normalize scores to form a valid probability distribution.
+        var total = sum(scores)
+        var probs = map(function(s) { return s / total }, scores)
+
+        return categorical({ps: probs, vs: utterances})
+    }
+
+    // CONDITIONS
+    // Rebecca wanted to be nice.
+    condition(wanted_to_be_nice('rebecca'))
+
+    // "Your cake was bad," Rebecca said to Cheryl.
+    observe(rebecca_said('rebecca'), 'bad')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Rebecca actually felt about Cheryl's cake?
+    return {
+        query1: actual_feeling_hearts('rebecca')
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

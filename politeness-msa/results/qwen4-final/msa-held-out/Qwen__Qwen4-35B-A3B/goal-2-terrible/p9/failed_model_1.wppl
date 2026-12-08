@@ -1,0 +1,88 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 102: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3906,
+  lineNumber: 102,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank, M.C. & Goodman, N.D. (2012). Predicting pragmatic reasoning in language games.
+// Adapted for a social communication scenario with goals of honesty, niceness, and meanness.
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Prior over Kevin's communicative goal
+var prior_goal = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+}
+
+// Kevin's true feeling about the painting (1 heart = worst, 5 hearts = best)
+var hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Word choice distribution: how likely each word is given the true feeling and goal.
+// The goal modulates which hearts value the speaker acts as if they feel.
+// - honest: uses actual hearts
+// - nice: inflates hearts upward (acts as if painting was better than it was)
+// - mean: deflates hearts downward (acts as if painting was worse than it was)
+var word_choice_distribution = function(h, g) {
+  var effective_hearts = g == 'nice' ? Math.min(h + 2, 5) :
+                         g == 'mean' ? Math.max(h - 2, 1) :
+                                       h
+  // Use literal_meaning to get how well each word describes the effective feeling
+  var probs = map(function(w) {
+    return literal_meaning({word: w, hearts: effective_hearts}) + 0.01
+  }, words)
+  // Normalize probabilities
+  var total = sum(probs)
+  var normalized_probs = map(function(p) { return p / total }, probs)
+  return categorical({vs: words, ps: normalized_probs})
+}
+
+var model = function() {
+  // Sample Kevin's true feeling and communicative goal
+  var kevin_hearts = hearts('kevin')
+  var goal = prior_goal()
+
+  // Determine what Kevin said based on his feeling and goal (sample a word from the distribution)
+  var what_kevin_said = sample(word_choice_distribution(kevin_hearts, goal))
+
+  // CONDITIONS
+  // Kevin actually felt that Jake's painting deserved 2 out of 5 hearts.
+  condition(hearts('kevin') == 2)
+  // "Your painting was terrible," Kevin said to Jake.
+  observe(what_kevin_said, "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+**The fix:** Changed `var what_kevin_said = word_choice_distribution(kevin_hearts, goal)` to `var what_kevin_said = sample(word_choice_distribution(kevin_hearts, goal))`. This draws an actual word string from the distribution, so `observe(what_kevin_said, "terrible")` correctly compares a string value rather than trying to call `.score()` on a distribution object.
+<END_WEBPPL_MODEL>

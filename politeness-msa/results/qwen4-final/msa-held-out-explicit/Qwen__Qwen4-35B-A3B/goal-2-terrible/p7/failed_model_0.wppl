@@ -1,0 +1,72 @@
+/* ERROR:
+ReferenceError: molly_hearts is not defined
+    at header.wppl:563
+
+562|   var method = methodMap[methodName];
+563|   return method(wpplFn, _.omit(options, 'method', 'model'));
+     ---------^
+564| };
+
+    at /tmp/tmp8mo0vjuj.wppl:93
+
+92| 
+93| var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+    ----------------------^
+94| var __msa_support = __msa_posterior.support();
+*/
+<START_WEBPPL_MODEL>
+// Helper function for word selection given goals and hearts
+var word_from_hearts = function(hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var probs = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words)
+  var total = sum(probs)
+  return categorical(map(function(p) { return p / total }, probs), words)
+}
+
+var molly_said = function() {
+  // Goals differ from person to person and situation to situation
+  var honest_weight = Beta(2, 2)('molly')
+  var nice_weight = Beta(2, 2)('molly')
+  var mean_weight = Beta(2, 2)('molly')
+
+  var goal_weights = [honest_weight, nice_weight, mean_weight]
+  var goal_names = ['honest', 'nice', 'mean']
+  var chosen_goal = categorical(goal_weights, goal_names)
+
+  var hearts = molly_hearts('molly')
+  var adjusted_hearts = chosen_goal == 'honest' ? hearts :
+                        chosen_goal == 'nice' ? Math.min(5, hearts + 1) :
+                        Math.max(1, hearts - 1)
+
+  observe(word_from_hearts(adjusted_hearts), 'terrible')
+}
+
+var model = function() {
+  // Molly actually felt that Kara's song deserved 2 out of 5 hearts.
+  condition(molly_hearts('molly') == 2)
+
+  // "Your song was terrible," Molly said to Kara.
+  molly_said()
+
+  // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var honest_weight = mem(function(person) { return Beta(2, 2)(person) })
+  var nice_weight = mem(function(person) { return Beta(2, 2)(person) })
+  var mean_weight = mem(function(person) { return Beta(2, 2)(person) })
+
+  var goal_weights = [honest_weight('molly'), nice_weight('molly'), mean_weight('molly')]
+  var goal_names = ['honest', 'nice', 'mean']
+  var chosen_goal = categorical(goal_weights, goal_names)
+
+  return {
+    query1: chosen_goal == 'honest',
+    query2: chosen_goal == 'nice',
+    query3: chosen_goal == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

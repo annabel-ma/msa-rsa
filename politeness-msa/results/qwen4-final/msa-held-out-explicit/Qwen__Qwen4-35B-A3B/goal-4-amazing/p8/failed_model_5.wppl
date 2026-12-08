@@ -1,0 +1,137 @@
+/* ERROR:
+ReferenceError: flatten is not defined
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     ----------------------------------------------------------^
+203| }
+
+    at /tmp/tmpa1qbpo8z.wppl:98
+
+97|     var cross_three = function(a, b, c) {
+98|         return flatten(map(function(ai) {
+    -----------------------^
+99|             return flatten(map(function(bi) {
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The five possible words Kara could use, ordered from most negative to most positive.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // What Kara actually felt about the review (in hearts, 1 = worst to 5 = best).
+    var karas_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // How much each goal matters to Kara varies by person and situation.
+    // We draw three independent weights from a discrete set.
+    var goal_weights = mem(function() {
+        return {
+            honest: uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9]),
+            nice: uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9]),
+            mean: uniformDraw([0.1, 0.3, 0.5, 0.7, 0.9])
+        }
+    })
+
+    // Given hearts and goal weights, compute the probability of choosing each word.
+    // Returns an array of probabilities (not a distribution).
+    var utterance_probs = function(hearts, weights) {
+        var eps = 0.01
+        // Log-literal-meaning for honesty: how well each word matches actual hearts
+        var log_honest = map(function(w) {
+            return Math.log(literal_meaning({word: w, hearts: hearts}) + eps)
+        }, words)
+        // Log-literal-meaning for niceness: how well each word matches 5 hearts (best)
+        var log_nice = map(function(w) {
+            return Math.log(literal_meaning({word: w, hearts: 5}) + eps)
+        }, words)
+        // Log-literal-meaning for meanness: how well each word matches 1 heart (worst)
+        var log_mean = map(function(w) {
+            return Math.log(literal_meaning({word: w, hearts: 1}) + eps)
+        }, words)
+        var total_weight = weights.honest + weights.nice + weights.mean + 0.001
+        // Combined weighted log-score for each word
+        var combined_log = mapIndexed(function(i, _) {
+            return (weights.honest * log_honest[i] +
+                    weights.nice * log_nice[i] +
+                    weights.mean * log_mean[i]) / total_weight
+        }, words)
+        // Softmax normalization
+        var max_log = max(function(x) {return x}, combined_log)
+        var unnormalized_probs = map(function(lp) {
+            return Math.exp(lp - max_log)
+        }, combined_log)
+        var sum_unnorm = sum(unnormalized_probs)
+        return map(function(p) { return p / sum_unnorm }, unnormalized_probs)
+    }
+
+    // Generate all combinations of weight values using functional approach
+    var weight_values = [0.1, 0.3, 0.5, 0.7, 0.9]
+    
+    var cross_three = function(a, b, c) {
+        return flatten(map(function(ai) {
+            return flatten(map(function(bi) {
+                return map(function(ci) {
+                    return {honest: ai, nice: bi, mean: ci}
+                }, c)
+            }, b))
+        }, a))
+    }
+
+    var all_combos = cross_three(weight_values, weight_values, weight_values)
+
+    // Probability that a given goal had the highest weight among the three goals.
+    // This is computed analytically by enumerating all possible weight combinations
+    // and checking which ones would have made saying "amazing" likely enough.
+    var probability_of_goal = function(goal) {
+        var hearts = karas_hearts()
+
+        // For each combo, compute the probability of saying "amazing" and whether this goal dominates
+        var contributions = map(function(w) {
+            var probs = utterance_probs(hearts, w)
+            var amazing_prob = probs[4] // "amazing" is index 4
+            var this_goal_max = w[goal] >= w.honest && w[goal] >= w.nice && w[goal] >= w.mean
+            // Weight by the likelihood of observing "amazing" given these weights
+            return this_goal_max ? amazing_prob : 0
+        }, all_combos)
+
+        var total_contributions = map(function(w) {
+            var probs = utterance_probs(hearts, w)
+            return probs[4]
+        }, all_combos)
+
+        return sum(contributions) / sum(total_contributions)
+    }
+
+    // Kara's utterance based on her hearts and goal weights
+    var kara_said = function() {
+        var hearts = karas_hearts()
+        var weights = goal_weights()
+        var probs = utterance_probs(hearts, weights)
+        return categorical({ps: probs, vs: words})
+    }
+
+    // CONDITIONS
+    // Kara actually felt that Molly's review deserved 4 out of 5 hearts.
+    condition(karas_hearts() == 4)
+    // "Your review was amazing," Kara said to Molly.
+    observe(kara_said(), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal('honest'),
+        query2: probability_of_goal('nice'),
+        query3: probability_of_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

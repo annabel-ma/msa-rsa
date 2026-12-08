@@ -1,0 +1,107 @@
+# score: 4.0
+<START_SCRATCHPAD>
+Nathan has an actual feeling about Patrick's app, represented as a number of hearts from 1 to 5. Here we are told it is 4 hearts (good).
+
+Nathan then chooses what to say to Patrick. He can say one of five words: terrible, bad, okay, good, or amazing. His choice depends on two things: his actual feeling and his communicative goal.
+
+Nathan's goal is drawn from three options — honest, nice, or mean — with some prior distribution over which goal dominates. The prior could be uniform or slightly favor honesty, since most people default toward being somewhat honest.
+
+Given Nathan's goal and his actual feeling (hearts), he picks a word using a softmax-like process:
+- If the goal is **honest**, Nathan picks the word whose literal meaning best matches his actual feeling. The word "terrible" corresponds to 1 heart, "bad" to 2 hearts, "okay" to 3 hearts, "good" to 4 hearts, and "amazing" to 5 hearts. An honest speaker strongly prefers the matching word but may occasionally deviate slightly.
+- If the goal is **nice**, Nathan picks a word that is more positive than his true feeling would warrant. A nice speaker inflates their assessment — choosing a word higher on the scale than what they truly feel.
+- If the goal is **mean**, Nathan picks a word that is more negative than his true feeling would warrant. A mean speaker deflates their assessment — choosing a word lower on the scale than what they truly feel.
+
+The mapping between words and heart levels uses the `literal_meaning` function, which returns how well each word describes a given number of hearts (between 0 and 1). For an honest speaker, the probability of saying a word is proportional to its literal meaning for the actual hearts, raised to some precision parameter. For a nice speaker, the probability is shifted toward more positive words. For a mean speaker, the probability is shifted toward more negative words.
+
+We observe that Nathan said "terrible." Given that his actual feeling was 4 hearts (quite good), saying "terrible" is very inconsistent with honesty (since "terrible" maps poorly to 4 hearts) and also inconsistent with niceness (which would push toward positive words). However, it is consistent with being mean — a mean person with a good opinion might deliberately say something harsh. But even meanness typically doesn't go all the way to the most negative word when the feeling is positive; there's some residual pull toward truthfulness. So the posterior should shift probability mass toward "mean" but not eliminate "honest" or "nice" entirely, depending on the noise parameters.
+
+After observing the utterance, we compute the posterior distribution over Nathan's goal.
+
+Key variables:
+- nathan_hearts: the actual feeling (conditioned to 4)
+- nathan_goal: the communicative goal (honest, nice, mean) — drawn from a prior
+- nathan_says: the chosen word, determined by goal and hearts via a noisy channel model
+
+The observation is the word said, so we use observe(nathan_says, "terrible").
+
+<START_CONCEPT_TRACE>
+- nathan_hearts
+- nathan_goal
+  - depends on: (prior)
+- nathan_says
+  - depends on: nathan_hearts, nathan_goal
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code.
+
+```javascript
+// Model
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var goals = ['honest', 'nice', 'mean'];
+
+// Prior over goals
+var goalPrior = function() {
+  return categorical([0.5, 0.3, 0.2], goals);
+};
+
+// Probability of saying each word given hearts and goal
+var wordDist = function(hearts, goal) {
+  // Get literal meanings for each word given the actual hearts
+  var honestScores = map(function(w) {
+    return literal_meaning({word: w, hearts: hearts});
+  }, words);
+  
+  if (goal === 'honest') {
+    // Honest: probability proportional to literal meaning, with some noise
+    var temps = map(function(s) { return Math.pow(s + 0.01, 3); }, honestScores);
+    return categorical(normalize(temps), words);
+  } else if (goal === 'nice') {
+    // Nice: shift toward more positive words
+    // Weight each word by literal meaning for a higher heart count
+    var inflatedHearts = Math.min(5, hearts + 2);
+    var niceScores = map(function(w) {
+      return literal_meaning({word: w, hearts: inflatedHearts});
+    }, words);
+    var niceTemps = map(function(s) { return Math.pow(s + 0.01, 3); }, niceScores);
+    return categorical(normalize(niceTemps), words);
+  } else {
+    // Mean: shift toward more negative words
+    var deflatedHearts = Math.max(1, hearts - 2);
+    var meanScores = map(function(w) {
+      return literal_meaning({word: w, hearts: deflatedHearts});
+    }, words);
+    var meanTemps = map(function(s) { return Math.pow(s + 0.01, 3); }, meanScores);
+    return categorical(normalize(meanTemps), words);
+  }
+};
+
+var model = function() {
+  var nathan_hearts = 4; // will be conditioned
+  
+  var nathan_goal = mem(goalPrior());
+  
+  var dist = wordDist(nathan_hearts, nathan_goal);
+  var nathan_says = sample(dist);
+  
+  // CONDITIONS
+  condition(nathan_hearts == 4);
+  observe(nathan_says, "terrible");
+  
+  // QUERIES
+  return {
+    nathan_goal: nathan_goal,
+    nathan_says: nathan_says
+  };
+};
+
+var samples = Infer({method: 'enumerate', model: model});
+
+// Query 1
+print('Query 1: P(honest)', marginalProbability(samples, function(s) { return s.nathan_goal === 'honest'; }));
+// Query 2
+print('Query 2: P(nice)', marginalProbability(samples, function(s) { return s.nathan_goal === 'nice'; }));
+// Query 3
+print('Query 3: P(mean)', marginalProbability(samples, function(s) { return s.nathan_goal === 'mean'; }));
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,157 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Kevin baked cookies and Jake asked Kevin for feedback. Kevin tasted the cookie and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is independent of what Kevin will choose to say.
+
+When Kevin responds, he has a communicative goal that varies from person to person and situation to situation. The goal is one of three: being honest (telling Jake how good the cookie really was), being nice (choosing words that make Jake feel good), or being mean (choosing words that make Jake feel bad). Each goal is equally likely a priori.
+
+Given Kevin's true feeling (hearts) and his goal, Kevin selects a word from the set {terrible, bad, okay, good, amazing}. The probability of choosing each word depends on how well the word matches the true feeling (via literal meaning) and how well the word serves the goal. For an honest speaker, the word should match the true feeling closely. For a nice speaker, the word should be more positive than the true feeling warrants (making the baker feel good). For a mean speaker, the word should be more negative than warranted (making the baker feel bad).
+
+The combination of goal and word choice determines the utterance. A pragmatic listener (Jake) would reason backwards from the utterance to infer which goal Kevin had, considering both the likelihood of each word given each goal and the prior over goals.
+
+We condition on Kevin having felt 5 hearts (the cookie was actually great) and observe that Kevin said "terrible." Given this evidence, we want to know which goal (honest, nice, mean) is most likely. Saying "terrible" about something that deserved 5 hearts is very inconsistent with honesty, somewhat inconsistent with niceness, but consistent with meanness.
+
+Key concepts:
+- kevin_hearts: Kevin's true feeling about the cookie (1-5 hearts), conditioned to be 5
+- kevin_goal: Kevin's communicative goal (honest, nice, or mean), drawn uniformly
+- word_for_feeling: maps a feeling level and a goal to a distribution over words
+- kevin_said_to_jake: the distribution over words Kevin might say, given his hearts and goal
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- kevin_hearts
+- kevin_goal
+- word_fit
+- word_for_feeling_and_goal
+  - depends on: word_fit, kevin_hearts, kevin_goal
+- kevin_said_to_jake
+  - depends on: word_for_feeling_and_goal, kevin_hearts, kevin_goal
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```javascript
+// FUNCTIONS
+
+// How well does a word describe a feeling at a given heart level?
+var word_fit = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+};
+
+// Given Kevin's true feeling and his goal, what distribution over words does he use?
+// An honest speaker picks words that match the true feeling.
+// A nice speaker picks words that are more positive (to make the baker feel good).
+// A mean speaker picks words that are more negative (to make the baker feel bad).
+var word_for_feeling_and_goal = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    // Map words to heart levels they represent
+    var word_heart_levels = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+    
+    if (goal === 'honest') {
+        // Honest: choose word proportional to how well it matches the true feeling
+        var scores = map(function(w) { return word_fit(w, hearts) }, words)
+    } else if (goal === 'nice') {
+        // Nice: choose word that makes the baker feel good — prefer positive words
+        // Weight by how positive the word is relative to truth
+        var scores = map(function(w) { 
+            var fit = word_fit(w, hearts)
+            var positivity = (word_heart_levels[w] - 3) / 4  // -0.5 to 0.5
+            return Math.exp(fit + 2 * positivity)
+        }, words)
+    } else {
+        // Mean: choose word that makes the baker feel bad — prefer negative words
+        var scores = map(function(w) { 
+            var fit = word_fit(w, hearts)
+            var negativity = (3 - word_heart_levels[w]) / 4  // -0.5 to 0.5
+            return Math.exp(fit + 2 * negativity)
+        }, words)
+    }
+    
+    var total = sum(scores)
+    var probs = map(function(s) { return s / total }, scores)
+    return categorical(probs, words)
+};
+
+// Kevin's utterance distribution given his hearts and goal
+var kevin_said_to_jake = function() {
+    var hearts = mem(function() {
+        return mem(function(h) { return h })()
+    })
+    var goal = mem(function(g) { return g })()
+    return word_for_feeling_and_goal(hearts, goal)
+};
+
+// MODEL
+var model = function() {
+    // Kevin's true feeling about the cookie
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+    cache(function(h) { return h })(hearts)
+    
+    // Kevin's communicative goal
+    var goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+    })
+    cache(function(g) { return g })(goal)
+    
+    // Store in memo tables for access by helper functions
+    mem(function(h) { return h })(hearts)
+    mem(function(g) { return g })(goal)
+    
+    // Kevin says something based on his feeling and goal
+    observe(function() {
+        return word_for_feeling_and_goal(hearts, goal)
+    }, 'terrible')
+    
+    // Return results
+    return {
+        hearts: hearts,
+        goal: goal
+    }
+}
+
+// CONDITIONS
+// Kevin actually felt that Jake's cookie deserved 5 out of 5 hearts.
+condition(function() { return model().hearts == 5 })
+
+// Actually, let me restructure this properly.
+
+var model = function() {
+    // Kevin's true feeling about the cookie (1-5 hearts)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+    
+    // Kevin's communicative goal
+    var goal = mem(function() {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean'])
+    })
+    
+    // Condition: Kevin felt 5 hearts
+    condition(hearts == 5)
+    
+    // Observe: Kevin said "terrible"
+    observe(word_for_feeling_and_goal(hearts, goal), 'terrible')
+    
+    return {
+        hearts: hearts,
+        goal: goal
+    }
+}
+
+var posterior = Infer({method: 'enumerate', model: model})
+
+// QUERIES
+// Query 1: How likely is it that Kevin's goal was to be honest?
+var prob_honest = posterior.score({goal: 'honest'})
+prob_honest
+
+// Query 2: How likely is it that Kevin's goal was to be nice?
+var prob_nice = posterior.score({goal: 'nice'})
+prob_nice
+
+// Query 3: How likely is it that Kevin's goal was to be mean?
+var prob_mean = posterior.score({goal: 'mean'})
+prob_mean
+```
+<END_SCRATCHPAD>

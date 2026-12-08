@@ -1,0 +1,75 @@
+<START_WEBPPL_MODEL>
+// Model: Zack's utterance about Steven's movie, with goals of honesty, nice, and mean.
+
+// Helper: get probability of each utterance given a goal and hearts value
+// Returns an array of 5 probabilities corresponding to ['terrible','bad','okay','good','amazing']
+var utterance_probs_for_goal = function(goal, hearts) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  // Map hearts (1-5) to index (0-4): hearts=1 -> terrible, hearts=5 -> amazing
+  var heartIndex = hearts - 1
+
+  if (goal === 'honest') {
+    // Honest speaker mostly says the word matching their feeling, with some noise
+    var probs = mapIndexed(function(i, u) {
+      var distance = Math.abs(i - heartIndex)
+      return distance === 0 ? 0.7 : distance === 1 ? 0.15 : 0.05
+    }, utterances)
+    return probs
+  } else if (goal === 'nice') {
+    // Nice speaker picks positive-sounding words regardless of true feeling
+    var probs = mapIndexed(function(i, u) {
+      return i <= 1 ? 0.05 : i === 2 ? 0.15 : i === 3 ? 0.35 : 0.45
+    }, utterances)
+    return probs
+  } else {
+    // Mean speaker picks negative-sounding words regardless of true feeling
+    var probs = mapIndexed(function(i, u) {
+      return i === 0 ? 0.45 : i === 1 ? 0.35 : i === 2 ? 0.15 : i <= 3 ? 0.05 : 0.05
+    }, utterances)
+    return probs
+  }
+}
+
+// How likely is each utterance given the speaker's goal and the true hearts?
+var speaker_said = cache(function({speaker, about, hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var goal = categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var probs = utterance_probs_for_goal(goal, hearts)
+    var total = sum(probs)
+    var normalizedProbs = map(function(p) { return p / total }, probs)
+    return categorical({vs: utterances, ps: normalizedProbs})
+  }})
+})
+
+var model = function() {
+  // Zack's true feeling about the movie (1-5 hearts scale)
+  var zack_hearts = mem(function(about) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // CONDITIONS
+  // Zack actually felt that Steven's movie deserved 5 out of 5 hearts.
+  condition(zack_hearts('steven') == 5)
+  // "Your movie was terrible," Zack said to Steven.
+  observe(speaker_said({speaker: 'zack', about: 'steven', hearts: 5}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var zack_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+  var goal = zack_goal()
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

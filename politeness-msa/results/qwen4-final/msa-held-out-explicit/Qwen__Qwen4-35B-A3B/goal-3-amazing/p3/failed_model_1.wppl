@@ -1,0 +1,115 @@
+/* ERROR:
+TypeError: Cannot read properties of undefined (reading 'length')
+    at header.wppl:202
+
+201| var map = function(fn, l) {
+202|   return map_helper(0, l.length - 1, function(i) { return fn(l[i]) })
+     -------------------------^
+203| }
+
+    at /tmp/tmpunpa3i1q.wppl:7
+
+6| var max = function(f, ar){ 
+7|     return maxWith(f, ar)[1]
+   -----------^
+8| }
+*/
+<START_WEBPPL_MODEL>
+// Model: Jenny's word choice about Karen's monologue, balancing honesty, niceness, and meanness.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Jenny could use to describe the monologue.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Map each word to its implied heart level (1-5 based on position).
+    var wordHeartLevel = function(w) {
+        if (w === 'terrible') return 1
+        if (w === 'bad') return 2
+        if (w === 'okay') return 3
+        if (w === 'good') return 4
+        if (w === 'amazing') return 5
+    }
+
+    // Jenny's communicative goal: honest (tell it like it is), nice (make them feel good), or mean (make them feel bad).
+    // Each goal has some prior probability; they vary by person and situation.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.35, 0.25]})
+    }
+
+    // Jenny's actual feeling about the monologue on a scale of 1-5 hearts.
+    // Prior: uniform over 1-5.
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Given hearts and goal, compute a score for each word reflecting how well it serves the goal.
+    // Returns an array of raw scores (one per word).
+    var wordScores = function({hearts, goal}) {
+        return map(function(word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+            var whl = wordHeartLevel(word)
+
+            if (goal === 'honest') {
+                // Honest: prefer words whose literal meaning matches the true hearts level.
+                return lm
+            } else if (goal === 'nice') {
+                // Nice: prefer words that inflate the rating above the true feeling.
+                var overstatement = whl - hearts
+                // Combine literal meaning with overstatement bonus.
+                return lm + Math.max(overstatement, 0) * 0.3
+            } else {
+                // Mean: prefer words that deflate the rating below the true feeling.
+                var understatement = hearts - whl
+                // Combine literal meaning with understatement bonus.
+                return lm + Math.max(understatement, 0) * 0.3
+            }
+        }, words)
+    }
+
+    // Convert scores to a probability distribution over words using softmax with noise.
+    var wordDistGivenGoalAndHearts = function({hearts, goal}) {
+        var temperature = 0.5
+        var scores = wordScores({hearts: hearts, goal: goal})
+        var maxScore = max(scores)
+        var expScores = map(function(s) { return Math.exp((s - maxScore) / temperature) }, scores)
+        var totalExp = sum(expScores)
+        var probs = map(function(e) { return e / totalExp }, expScores)
+
+        return categorical({vs: words, ps: probs})
+    }
+
+    // jenny_said: given hearts, draw a goal (via mem so it's consistent) and return the word distribution.
+    var jenny_said = mem(function({hearts}) {
+        var g = goalPrior()
+        return wordDistGivenGoalAndHearts({hearts: hearts, goal: g})
+    })
+
+    // Draw Jenny's actual feeling.
+    var hearts = heartsPrior()
+
+    // CONDITIONS
+    // Jenny actually felt that Karen's monologue deserved 3 out of 5 hearts.
+    condition(hearts === 3)
+    // "Your monologue was amazing," Jenny said to Karen.
+    observe(jenny_said({hearts: hearts}), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    // We recover the goal by re-drawing it consistently with jenny_said via mem.
+    var goal = mem(goalPrior)
+
+    return {
+        query1: goal === 'honest',
+        query2: goal === 'nice',
+        query3: goal === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,107 @@
+/* ERROR:
+Error: Parameter "scale" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmp8i_u5m0k.wppl:56
+
+55|   var kevin_goal_weights = mem(function() {
+56|     var raw_honesty = gamma({shape: 1, rate: 1})
+    ----------------------^
+57|     var raw_niceness = gamma({shape: 1, rate: 1})
+*/
+<START_WEBPPL_MODEL>
+// Background: Jake composed a song. Kevin heard it and felt something about it on a 1-5 heart scale.
+// Kevin then chose what to say based on his true feeling and his communicative goals (honesty, niceness, meanness).
+
+var model = function() {
+
+  // Kevin's actual feeling about the song (1 heart = worst, 5 hearts = best)
+  // Uniform prior over 1-5 hearts since we have no information about the song quality.
+  var kevin_felt_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Kevin's goal weights vary from person to person and situation to situation.
+  // Each goal weight reflects how much that person cares about honesty vs. social considerations.
+  // We use Dirichlet-like sampling via three independent gamma(1,1) draws normalized to sum to 1.
+  var kevin_goal_weights = mem(function() {
+    var raw_honesty = gamma({shape: 1, rate: 1})
+    var raw_niceness = gamma({shape: 1, rate: 1})
+    var raw_meanness = gamma({shape: 1, rate: 1})
+    var total = raw_honesty + raw_niceness + raw_meanness
+    return {
+      honesty: raw_honesty / total,
+      niceness: raw_niceness / total,
+      meanness: raw_meanness / total
+    }
+  })
+
+  // Whether Kevin wanted to be honest: his honesty weight is high relative to other goals.
+  var wanted_to_be_honest = function(person) {
+    var weights = kevin_goal_weights()
+    return weights.honesty > weights.niceness && weights.honesty > weights.meanness
+  }
+
+  // Valence of each utterance: how positive/negative the word is toward the listener.
+  // "amazing" is most positive, "terrible" is most negative. Scale from -1 to 1.
+  var utterance_valence = function(word) {
+    var valences = {
+      'terrible': -1.0,
+      'bad': -0.5,
+      'okay': 0.0,
+      'good': 0.5,
+      'amazing': 1.0
+    }
+    return valences[word]
+  }
+
+  // The set of possible utterances Kevin could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // What Kevin said depends on his true feeling and his communicative goals.
+  // He picks an utterance by balancing:
+  //   - Honesty: choosing words whose literal meaning matches his true feeling (via literal_meaning)
+  //   - Niceness: choosing words with high valence (make Jake feel good)
+  //   - Meanness: choosing words with low valence (make Jake feel bad)
+  // Returns a distribution over utterances.
+  var what_kevin_said = Infer({method: 'enumerate', model: function() {
+    var hearts = kevin_felt_hearts()
+    var weights = kevin_goal_weights()
+    var chosen_word = categorical({
+      vs: utterances,
+      ps: map(function(word) {
+        var honesty_score = literal_meaning({word: word, hearts: hearts})
+        var niceness_score = (utterance_valence(word) + 1) / 2  // normalize to 0-1
+        var meanness_score = 1 - niceness_score                   // normalize to 0-1
+        var utility = weights.honesty * honesty_score +
+                      weights.niceness * niceness_score +
+                      weights.meanness * meanness_score
+        return Math.exp(utility * 5)  // scale up for sharper distinctions
+      }, utterances)
+    })
+    return chosen_word
+  }})
+
+  // CONDITIONS
+  // Kevin wanted to be honest.
+  condition(wanted_to_be_honest('kevin'))
+  // "Your song was bad," Kevin said to Jake.
+  observe(what_kevin_said, "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's song?
+  return {
+    query1: kevin_felt_hearts()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

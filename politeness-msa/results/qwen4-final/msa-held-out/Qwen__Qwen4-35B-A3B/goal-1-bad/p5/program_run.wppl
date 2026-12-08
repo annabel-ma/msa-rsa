@@ -1,0 +1,132 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+
+  // Wendy's true feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+  var wendys_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Wendy's communicative goal: honest, nice, or mean.
+  var wendys_goal = mem(function(person) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+  })
+
+  // The set of possible utterances Wendy could use.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given Wendy's true feeling (hearts), her goal, and the utterance she chose,
+  // compute the probability of each utterance.
+  // An honest speaker picks the word that best matches her true feeling.
+  // A nice speaker softens negative feedback by shifting probability toward more positive words.
+  // A mean speaker exaggerates negativity by shifting probability toward more negative words.
+  var utterance_probs = function(hearts, goal) {
+    // Compute how well each word literally describes the feeling (0 to 1 scale).
+    // literal_meaning takes an object with keys 'word' and 'hearts'.
+    var literal_scores = map(function(utt) {
+      return literal_meaning({word: utt, hearts: hearts})
+    }, utterances)
+
+    if (goal === 'honest') {
+      // Honest speaker: probability proportional to literal meaning match.
+      // Add a small floor so no word is completely impossible.
+      var probs = map(function(s) { return s + 0.01 }, literal_scores)
+      var total = sum(probs)
+      return map(function(p) { return p / total }, probs)
+    } else if (goal === 'nice') {
+      // Nice speaker: shift probability toward more positive words.
+      // For low hearts, this means saying "okay" or "good" instead of "bad" or "terrible".
+      // We boost scores for positive words and dampen negative ones.
+      var boosted = mapIndexed(function(i, s) {
+        // i=0 is terrible, i=4 is amazing. Boost higher-indexed words.
+        var positivity_bonus = (i - (hearts - 1)) * 0.15
+        return Math.max(0, s + positivity_bonus) + 0.01
+      }, literal_scores)
+      var total_boosted = sum(boosted)
+      return map(function(p) { return p / total_boosted }, boosted)
+    } else {
+      // Mean speaker: shift probability toward more negative words.
+      // Even if the feeling isn't the worst, exaggerate downward.
+      var exaggerated = mapIndexed(function(i, s) {
+        // i=0 is terrible, i=4 is amazing. Boost lower-indexed words.
+        var negativity_bonus = ((4 - i) - (4 - hearts)) * 0.15
+        return Math.max(0, s + negativity_bonus) + 0.01
+      }, literal_scores)
+      var total_exag = sum(exaggerated)
+      return map(function(p) { return p / total_exag }, exaggerated)
+    }
+  }
+
+  // Wendy's utterance distribution given her hearts, goal.
+  // Uses Infer with factor() to produce a proper distribution object.
+  var wendys_utterance = function({person, hearts, goal}) {
+    return Infer({method: 'enumerate', model: function() {
+      var probs = utterance_probs(hearts, goal)
+      var utt = uniformDraw(utterances)
+      factor(Math.log(probs[_.indexOf(utterances, utt)]))
+      return utt
+    }})
+  }
+
+  // CONDITIONS
+  // Wendy actually felt that Emma's song deserved 1 out of 5 hearts.
+  condition(wendys_hearts('wendy') == 1)
+  // "Your song was bad," Wendy said to Emma.
+  observe(wendys_utterance({person: 'wendy', hearts: wendys_hearts('wendy'), goal: wendys_goal('wendy')}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: wendys_goal('wendy') == 'honest',
+    query2: wendys_goal('wendy') == 'nice',
+    query3: wendys_goal('wendy') == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,106 @@
+# score: 5.0
+<START_SCRATCHPAD>
+In this scenario, Lucy composed a song and asked Sarah for feedback. Sarah had heard the song and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). When responding, Sarah must choose a word — terrible, bad, okay, good, or amazing — to communicate her assessment to Lucy.
+
+Sarah's communication is influenced by several goals that vary in strength: being honest (telling Lucy how good the song really was), being nice (making Lucy feel good), and being mean (making Lucy feel bad). These goal weights differ from person to person and situation to situation. In this case, we know Sarah wanted to be honest, meaning her honesty goal dominates her other goals.
+
+The process works as follows: First, Sarah forms a genuine feeling about the song (a number of hearts from 1 to 5). Then, given her goals (particularly her strong desire to be honest), she selects a word that best communicates her true feeling. The word "okay" maps most naturally to a middle-range feeling (around 3 hearts), but because there may be some noise in word selection or slight trade-offs with other goals, the actual feeling could be slightly different.
+
+Since Sarah wanted to be honest, her utterance should closely track her true feeling. The literal meaning function tells us how well each word describes a feeling at each heart level. For example, "okay" has high literal meaning for 3 hearts, moderate for 2 and 4 hearts, and low for 1 and 5 hearts. Given that Sarah prioritizes honesty, hearing "okay" strongly suggests she felt around 3 hearts, though uncertainty remains due to possible minor influences from niceness or meanness goals.
+
+Key causal structure:
+- Sarah's true feeling (hearts) is drawn from a prior over 1-5 hearts.
+- Sarah's goals (honesty, niceness, meanness) are drawn with varying strengths; here honesty is conditioned to be high/dominant.
+- Sarah's utterance depends on both her true feeling and her goals: she picks the word that balances communicating her true feeling (honesty) against making Lucy feel good (niceness) or bad (meanness).
+- We observe that Sarah said "okay."
+- We want to infer Sarah's true feeling given this observation and the knowledge that she valued honesty.
+
+<START_CONCEPT_TRACE>
+- felt_hearts
+  - depends on: nothing (prior draw)
+
+- goals
+  - depends on: nothing (drawn per person/situation)
+  - includes: honesty_weight, niceness_weight, meanness_weight
+
+- said
+  - depends on: felt_hearts, goals
+  - uses: literal_meaning to map feelings to words weighted by goals
+
+- wanted_to_be_honest
+  - depends on: goals
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```webppl
+// Helper: literal_meaning is provided externally
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var heartLevels = [1, 2, 3, 4, 5];
+
+// Draw goals for a person in a situation
+var goals = function(person) {
+  var honesty = Beta(2, 2)();
+  var niceness = Beta(2, 2)();
+  var meanness = Beta(2, 2)() * 0.3; // meanness is generally less common
+  return {honesty: honesty, niceness: niceness, meanness: meanness};
+};
+
+// Check if someone wanted to be honest (honesty weight is dominant)
+var wanted_to_be_honest = function(person) {
+  var g = goals(person);
+  return g.honesty > g.niceness && g.honesty > g.meanness;
+};
+
+// What word would a person say given their feeling and goals?
+var said = function(person, listener) {
+  var hearts = mem(function() {
+    return categorical([1/5, 1/5, 1/5, 1/5, 1/5], heartLevels);
+  });
+  
+  var g = goals(person);
+  
+  // Compute utility of each word based on goals
+  var utilities = map(function(word) {
+    // How honestly does this word reflect the true feeling?
+    var honestyScore = literal_meaning({word: word, hearts: hearts});
+    
+    // Niceness: prefer words that make the listener feel better (higher-rated words)
+    var wordValence = indexOf(words, word) / 4; // 0 for terrible, 1 for amazing
+    var nicenessScore = wordValence; // nicer words have higher valence
+    
+    // Meanness: prefer words that make the listener feel worse
+    var meannessScore = 1 - wordValence;
+    
+    // Combined utility
+    var totalHonesty = g.honesty + 1; // baseline honesty
+    var totalNiceness = g.niceness;
+    var totalMeanness = g.meanness;
+    var totalWeight = totalHonesty + totalNiceness + totalMeanness;
+    
+    return (totalHonesty * honestyScore + totalNiceness * nicenessScore + totalMeanness * meannessScore) / totalWeight;
+  }, words);
+  
+  // Normalize to probabilities
+  var maxUtil = max(function(x){return x}, utilities);
+  var expUtilities = map(function(u) { return Math.exp(u * 5); }, utilities);
+  var sumExp = sum(expUtilities);
+  var probs = map(function(e) { return e / sumExp; }, expUtilities);
+  
+  return categorical(probs, words);
+};
+
+// MODEL
+var model = function() {
+  condition(wanted_to_be_honest('sarah'));
+  observe(said('sarah', 'lucy'), 'okay');
+  return {felt_hearts: mem(function() {
+    return categorical([1/5, 1/5, 1/5, 1/5, 1/5], heartLevels);
+  })};
+};
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's song?
+Infer({method: 'enumerate', model: model}, {samples: 1000});
+```
+<END_SCRATCHPAD>

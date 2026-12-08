@@ -1,0 +1,103 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Larry gave a tap dance performance, and Matt watched it. How Matt actually felt about the dance is described by an intrinsic evaluation on a scale from 1 heart (worst) to 5 hearts (best). This true feeling reflects how good or bad Matt thought the dance was objectively — it depends on factors like the quality of Larry's technique, entertainment value, and general impression, but from our perspective as observers we have no direct information about what Matt truly felt beyond what he told us.
+
+Matt has a dispositional tendency toward honesty or dishonesty. Being honest means that when asked about the dance, Matt will report his true feeling rather than inflating or deflating it. Being dishonest might mean he says something kinder or harsher than he actually feels. We are told that Matt wanted to be honest, so we condition on this.
+
+When Matt speaks, he chooses one of five utterances: "terrible," "bad," "okay," "good," or "amazing." Each utterance corresponds most naturally to a particular heart rating. The mapping between utterances and hearts is captured by a pragmatic speaker model: given Matt's true hearts value and his desire to be honest, he selects the utterance whose literal meaning best matches his actual feeling. A pragmatic listener (us) hears the utterance and reasons backward: given that Matt is honest and said "amazing," what did he likely feel?
+
+The key causal chain is:
+- Matt's true feeling (hearts, 1–5) is drawn from some prior distribution over the five levels.
+- Whether Matt is honest is a separate property; we condition on him being honest.
+- Given his true hearts and his honesty, Matt produces an utterance. An honest speaker picks the utterance that best describes their actual feeling, with some noise — they don't always pick the perfectly matching word, but they tend to pick a word close to their true rating.
+- We observe that Matt said "amazing" and we want to infer his true hearts.
+
+Since Matt is honest, hearing "amazing" strongly suggests his true feeling was high (4 or 5 hearts), but there remains uncertainty because even honest speakers may not always use the exact optimal word for their feeling.
+
+QUERIES:
+Query 1 asks for Matt's actual hearts rating (1–5), which we infer from observing his utterance combined with knowing he is honest.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- matt_hearts_prior
+  - independent
+
+- honest
+  - independent (conditioned on)
+
+- utterance_meanings
+  - independent
+
+- speaker_matt
+  - depends on: matt_hearts_prior, honest, utterance_meanings
+
+- matt_hearts
+  - depends on: matt_hearts_prior
+
+- matt_utterance
+  - depends on: matt_hearts, honest, utterance_meanings
+</END_CONCEPT_TRACE>
+
+<START_WEBPPL_CODE>
+// Helper: map utterances to heart levels
+var utteranceHearts = function(utterance) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var hearts     = [1, 2, 3, 4, 5];
+  var idx = indexOf(utterance, utterances);
+  return idx >= 0 ? hearts[idx] : 3;
+};
+
+// Prior over Matt's true feeling (1-5 hearts), uniform
+var mattHeartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+};
+
+// Pragmatic speaker: given true hearts and honesty, produce an utterance
+// Uses literal_meaning to score each utterance against the true hearts level
+var speakerMatt = function() {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = mem('matt_hearts');
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    // Score each utterance by how well it matches the true hearts
+    var scores = map(function(u) {
+      var targetHearts = utteranceHearts(u);
+      // literal_meaning gives how well the word describes a feeling at given hearts
+      return literal_meaning({word: u, hearts: hearts});
+    }, utterances);
+    // If honest, choose in proportion to match quality
+    var isHonest = mem('matt_honest');
+    var logProbs = isHonest
+      ? map(function(s) { return s > 0 ? Math.log(s + 0.001) : -10; }, scores)
+      : map(function(s) { return s > 0 ? Math.log(s + 0.001) : -10; }, scores);
+    var utterance = sample categorical(softmax(logProbs), utterances);
+    return utterance;
+  }});
+};
+
+var model = function() {
+  // Matt's true feeling about the dance
+  var matt_hearts = mattHeartsPrior();
+  mem('matt_hearts', matt_hearts);
+
+  // Matt wants to be honest
+  var matt_honest = true;
+  mem('matt_honest', matt_honest);
+
+  // Matt produces an utterance
+  var utterance = speakerMatt();
+  mem('matt_utterance', utterance);
+
+  // CONDITIONS
+  // Matt wanted to be honest
+  condition(matt_honest === true);
+
+  // "Your dance was amazing," Matt said to Larry
+  observe(speakerMatt(), 'amazing');
+
+  // QUERY 1
+  return matt_hearts;
+};
+
+Infer({method: 'enumerate', model: model});
+</START_WEBPPL_CODE>
+<END_SCRATCHPAD>

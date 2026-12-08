@@ -1,0 +1,110 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmp4qo66szc.wppl:107
+
+106|     // How much does being nice matter? Draw from a distribution
+107|     return gamma({a: 2, b: 4})  // mean ~0.5, range roughly 0-2
+     -----------^
+108|   })
+*/
+<START_WEBPPL_MODEL>
+// Helper: how positively/negatively an utterance makes the listener feel (0 = very negative, 1 = very positive)
+var utterance_positivity = function(word) {
+  var positivity_map = {
+    'terrible': 0.0,
+    'bad': 0.25,
+    'okay': 0.5,
+    'good': 0.75,
+    'amazing': 1.0
+  }
+  return positivity_map[word]
+}
+
+// The speaker model: given felt hearts and goal weights, choose an utterance
+var said = cache(function(person, listener, felt_hearts_val, honesty_w, niceness_w, meanness_w) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  
+  // Compute utility for each utterance based on goals
+  var utilities = map(function(utt) {
+    // How well does this word literally describe the felt feeling? (0 to 1)
+    var literal_fit = literal_meaning({word: utt, hearts: felt_hearts_val})
+    
+    // Niceness: how positively does this word make the listener feel? (0 to 1)
+    var niceness_score = utterance_positivity(utt)
+    
+    // Meanness: how negatively does this word make the listener feel? (0 to 1)
+    var meanness_score = 1 - utterance_positivity(utt)
+    
+    // Combined utility
+    return honesty_w * literal_fit + niceness_w * niceness_score + meanness_w * meanness_score
+  }, utterances)
+  
+  // Softmax choice with temperature parameter
+  var temp = 0.3
+  var scaled_utilities = map(function(u) { return u / temp }, utilities)
+  var max_util = max(function(x) {return x}, scaled_utilities)
+  var exp_utilities = map(function(u) { return Math.exp(u - max_util) }, scaled_utilities)
+  var total = sum(exp_utilities)
+  var probs = map(function(e) { return e / total }, exp_utilities)
+  
+  return categorical({vs: utterances, ps: probs})
+})
+
+var model = function() {
+  // Fiona's latent felt quality about Yvonne's song (continuous, maps to hearts)
+  // Prior: most people have moderately positive or neutral reactions
+  // Gaussian centered around 3 (moderate), with some spread
+  var felt_quality_fn = mem(function(person) {
+    return gaussian(3, 1.2)
+  })
+
+  // Map continuous felt quality to hearts (1-5 scale)
+  var felt_hearts_fn = mem(function(person) {
+    var raw = felt_quality_fn(person)
+    // Clamp to reasonable range and round to nearest heart
+    var clamped = Math.max(1, Math.min(5, raw))
+    return Math.round(clamped)
+  })
+
+  // Goal weights for Fiona
+  var honesty_weight_fn = mem(function(person) {
+    // How much does honesty matter? Draw from a distribution
+    return gamma({a: 3, b: 5})  // mean ~0.6, range roughly 0-2
+  })
+
+  var niceness_weight_fn = mem(function(person) {
+    // How much does being nice matter? Draw from a distribution
+    return gamma({a: 2, b: 4})  // mean ~0.5, range roughly 0-2
+  })
+
+  var meanness_weight_fn = mem(function(person) {
+    // How much does being mean matter? Usually low
+    return gamma({a: 1, b: 8})  // mean ~0.125, mostly low values
+  })
+
+  // CONDITIONS
+  // Fiona wanted to be nice.
+  condition(niceness_weight_fn('fiona') > 0.8)
+  
+  // "Your song was amazing," Fiona said to Yvonne.
+  observe(said('fiona', 'yvonne', felt_hearts_fn('fiona'), honesty_weight_fn('fiona'), niceness_weight_fn('fiona'), meanness_weight_fn('fiona')), "amazing")
+  
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Fiona actually felt about Yvonne's song?
+  return {
+    query1: felt_hearts_fn('fiona')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

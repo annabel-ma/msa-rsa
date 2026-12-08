@@ -1,0 +1,89 @@
+/* ERROR:
+ReferenceError: exp is not defined
+    at /tmp/tmp09pzy2c0.wppl:106
+
+105|   // "Your painting was okay," Sarah said to Lucy.
+106|   observe(speaker_said({speaker: 'sarah', listener: 'lucy'}), "okay")
+     ----------^
+107|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Sarah's true feeling about Lucy's painting on a scale from 1 heart (worst) to 5 hearts (best).
+  // With no other information about the painting's quality, each level is equally likely a priori.
+  var sarah_true_feeling = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goal strengths for honesty, niceness, and meanness, each drawn independently from [0, 1].
+  // These vary from person to person and situation to situation.
+  var goal_strengths = mem(function() {
+    return {
+      honesty: gaussian(0.5, 0.25),
+      niceness: gaussian(0.5, 0.25),
+      meanness: gaussian(0.5, 0.25)
+    }
+  })
+
+  // Each utterance maps to a target heart level it conveys.
+  var utterance_target_hearts = {
+    terrible: 1,
+    bad: 2,
+    okay: 3,
+    good: 4,
+    amazing: 5
+  }
+
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given Sarah's true feeling and goal strengths, compute the log-probability of each utterance.
+  // Honesty favors utterances close to her true feeling.
+  // Niceness favors utterances above her true feeling (making Lucy feel good).
+  // Meanness favors utterances below her true feeling (making Lucy feel bad).
+  var utterance_log_probs = function(true_feeling, goals) {
+    return map(function(utt) {
+      var target = utterance_target_hearts[utt]
+      var distance = Math.abs(target - true_feeling)
+      var honesty_score = -distance * distance
+      var niceness_score = Math.max(0, target - true_feeling)
+      var meanness_score = Math.max(0, true_feeling - target)
+      return goals.honesty * honesty_score +
+             goals.niceness * niceness_score +
+             goals.meanness * meanness_score
+    }, utterances)
+  }
+
+  // Sarah chooses an utterance via a softmax over the combined goal scores.
+  var speaker_said = function({speaker, listener}) {
+    var true_feeling = sarah_true_feeling()
+    var goals = goal_strengths()
+    var log_probs = utterance_log_probs(true_feeling, goals)
+    return categorical({vs: utterances, ps: exp(log_probs)})
+  }
+
+  // Checks whether Sarah's honesty goal is the strongest among her three goals.
+  var wanted_to_be_honest = function(speaker) {
+    var goals = goal_strengths()
+    return goals.honesty >= goals.niceness && goals.honesty >= goals.meanness
+  }
+
+  // CONDITIONS
+  // Sarah wanted to be honest.
+  condition(wanted_to_be_honest('sarah'))
+  // "Your painting was okay," Sarah said to Lucy.
+  observe(speaker_said({speaker: 'sarah', listener: 'lucy'}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Sarah actually felt about Lucy's painting?
+  return {
+    query1: sarah_true_feeling()
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,106 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpcqsrok_t.wppl:48
+
+47|     var goal_weights = mem(function() {
+48|         var w_honest = gamma({a: 1, b: 1})
+    -----------------------^
+49|         var w_nice = gamma({a: 1, b: 1})
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Sean's actual feeling: on a scale from 1 heart (worst) to 5 hearts (best)
+    var sean_hearts = uniformDraw([1, 2, 3, 4, 5])
+
+    // Goal weights: how much each goal matters to Sean in this situation.
+    // Drawn uniformly from the simplex by normalizing three gamma(1,1) draws.
+    var goal_weights = mem(function() {
+        var w_honest = gamma({a: 1, b: 1})
+        var w_nice = gamma({a: 1, b: 1})
+        var w_mean = gamma({a: 1, b: 1})
+        var total = w_honest + w_nice + w_mean
+        return {honest: w_honest / total, nice: w_nice / total, mean: w_mean / total}
+    })
+
+    // The dominant goal is whichever goal weight is highest
+    var dominant_goal = mem(function() {
+        var gw = goal_weights()
+        var goals = ['honest', 'nice', 'mean']
+        return argMax(function(g) { return gw[g] }, goals)
+    })
+
+    // How well each candidate word describes Sean's true feeling (0 to 1 scale)
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    var literalMeanings = function(hearts) {
+        return map(function(word) {
+            return literal_meaning({word: word, hearts: hearts})
+        }, words)
+    }
+
+    // Utility of saying a given word, combining all three goals:
+    //   Honest: pick the word that literally matches the true feeling
+    //   Nice: prefer words whose literal meaning is higher than the true feeling's match
+    //   Mean: prefer words whose literal meaning is lower than the true feeling's match
+    var utility_of_word = function(word_index, hearts, gw) {
+        var lm = literalMeanings(hearts)
+        var honest_utility = lm[word_index]
+
+        // Niceness: average gap between other words' meanings and this word's meaning
+        // Higher means this word overstates quality relative to others
+        var nice_utility = mean(map(function(other_lm) {
+            return Math.max(0, other_lm - lm[word_index])
+        }, lm))
+
+        // Meanness: average gap between this word's meaning and other words' meanings
+        // Higher means this word understates quality relative to others
+        var mean_utility = mean(map(function(other_lm) {
+            return Math.max(0, lm[word_index] - other_lm)
+        }, lm))
+
+        return gw.honest * honest_utility + gw.nice * nice_utility + gw.mean * mean_utility
+    }
+
+    // Speaker optimality parameter
+    var alpha = 5
+
+    // Distribution over what Sean could say, given his true feeling and goal weights.
+    var say_word = function(hearts) {
+        return Infer({method: 'enumerate', model: function() {
+            var gw = goal_weights()
+            var word_options = _.mapIndexed(function(i, w) { return {word: w, index: i} }, words)
+            var chosen = categorical({vs: word_options, ps: _.range(words.length).map(function(x) { return 1.0 / words.length })})
+            var util = utility_of_word(chosen.index, hearts, gw)
+            factor(alpha * util)
+            return chosen.word
+        }})
+    }
+
+    // CONDITIONS
+    // Sean actually felt that Chris's cookie deserved 2 out of 5 hearts.
+    condition(sean_hearts === 2)
+    // "Your cookie was okay," Sean said to Chris.
+    observe(say_word(sean_hearts), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Sean said, how likely do you think it is that Sean's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Sean said, how likely do you think it is that Sean's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Sean said, how likely do you think it is that Sean's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: dominant_goal() === 'honest',
+        query2: dominant_goal() === 'nice',
+        query3: dominant_goal() === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

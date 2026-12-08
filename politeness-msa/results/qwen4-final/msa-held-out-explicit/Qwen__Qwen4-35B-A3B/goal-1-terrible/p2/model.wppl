@@ -1,0 +1,81 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Zack's actual feeling about the review, on a scale from 1 heart (worst) to 5 hearts (best).
+    var zacks_hearts = mem(function() {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.2, 0.2, 0.2, 0.2, 0.2]})
+    })
+
+    // Prior over communicative goals: honest, nice, or mean.
+    var goalPrior = function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    // The set of possible utterances and their corresponding heart levels.
+    var wordList = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var wordToHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Utility for honesty: how literally accurate the word is for Zack's true feeling.
+    var literalUtility = function(word, hearts) {
+      return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Utility for niceness: how positively the word would make Steven feel.
+    // A more positive word (higher hearts) makes Steven feel better.
+    var nicenessUtility = function(word) {
+      return (wordToHearts[word] - 1) / 4  // Maps 1->0, 5->1
+    }
+
+    // Utility for meanness: how negatively the word would make Steven feel.
+    // A more negative word (lower hearts) makes Steven feel worse.
+    var meannessUtility = function(word) {
+      return 1 - nicenessUtility(word)  // Maps 1->1, 5->0
+    }
+
+    // Zack's goal is drawn from the prior.
+    var zacks_goal = mem(function() {
+      return goalPrior()
+    })
+
+    // Noise parameter controlling how strictly Zack follows his dominant goal.
+    var beta = 5
+
+    // Pragmatic speaker: Zack chooses an utterance based on his goal and true feeling.
+    var zack_said = mem(function() {
+      return Infer({method: 'enumerate', model: function() {
+        var word = uniformDraw(wordList)
+        var goal = zacks_goal()
+        var hearts = zacks_hearts()
+
+        // Compute utility based on the dominant goal
+        var utility = goal == 'honest' ? literalUtility(word, hearts) :
+                      goal == 'nice' ? nicenessUtility(word) :
+                      meannessUtility(word)
+
+        factor(beta * utility)
+        return word
+      }})
+    })
+
+    // CONDITIONS
+    // Zack actually felt that Steven's review deserved 1 out of 5 hearts.
+    condition(zacks_hearts() == 1)
+    // "Your review was terrible," Zack said to Steven.
+    observe(zack_said(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: zacks_goal() == "honest",
+        query2: zacks_goal() == "nice",
+        query3: zacks_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

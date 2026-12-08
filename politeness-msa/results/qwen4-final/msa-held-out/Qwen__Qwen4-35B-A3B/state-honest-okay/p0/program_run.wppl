@@ -1,0 +1,103 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The cake's intrinsic quality on a scale from 1 heart (worst) to 5 hearts (best).
+    // Ann had no idea what people thought, so we use a uniform prior.
+    var cake_quality_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Diana's honesty disposition — whether she intends to communicate truthfully.
+    var honest = mem(function(who) {
+        return flip(0.8)
+    })
+
+    // Diana's actual feeling about the cake corresponds to the cake's quality,
+    // with some personal variation in perception (noise around the true quality).
+    var dianas_felt_hearts = mem(function({person, cake}) {
+        var base_quality = cake_quality_hearts()
+        // With probability 0.7, Diana perceives the quality exactly;
+        // otherwise there is one step of perceptual noise up or down.
+        var noise = categorical({vs: [-1, 0, 1], ps: [0.15, 0.7, 0.15]})
+        return Math.max(1, Math.min(5, base_quality + noise))
+    })
+
+    // What Diana says depends on her felt hearts and her honesty.
+    // When honest, she uses literal_meaning to map her felt hearts to a word.
+    // When not honest, she might shift positively (to be polite), exaggerating by one level.
+    // We wrap this in Infer so that observe() receives a proper distribution.
+    var diana_said = function({speaker, cake}) {
+        return Infer({model: function() {
+            var felt = dianas_felt_hearts({person: speaker, cake: cake})
+            var is_honest = honest(speaker)
+            var effective_hearts = is_honest ? felt : Math.min(5, felt + 1)
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var scores = map(function(word) {
+                return literal_meaning({word: word, hearts: effective_hearts})
+            }, words)
+            // Normalize scores into probabilities
+            var total = sum(scores)
+            var probs = map(function(s) { return s / total }, scores)
+            return categorical({vs: words, ps: probs})
+        }})
+    }
+
+    // CONDITIONS
+    // Diana wanted to be honest.
+    condition(honest('diana'))
+    // "Your cake was okay," Diana said to Ann.
+    observe(diana_said({speaker: 'diana', cake: 'anns_cake'}), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Diana actually felt about Ann's cake?
+    return {
+        query1: dianas_felt_hearts({person: 'diana', cake: 'anns_cake'})
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,91 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp0ls5erww.wppl:102
+
+101|     // "Your song was bad," Mika said to Hailey.
+102|     observe(speaker_utterance({speaker: 'mika', hearts: mika_hearts('mika')}), "bad")
+     ----^
+103|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Available utterances on a scale from terrible to amazing
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Heart values corresponding to each utterance (1=worst to 5=best)
+    var utterance_hearts_map = [1, 2, 3, 4, 5]
+
+    // Helper: get the index of an element in an array using argMax instead of mutation
+    var indexOf = function(arr, elem) {
+        return argMax(function(i) { return arr[i] === elem ? 1 : 0 }, _.range(arr.length))
+    }
+
+    // Mika's actual feeling about the song, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Drawn from a uniform prior before any social considerations.
+    var mika_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Mika's social goals: how much each goal matters in this situation.
+    // Each weight is drawn from a Beta distribution over [0, 1].
+    var goals = mem(function(speaker) {
+        return {
+            honesty: beta(2, 2),   // Wanting to tell the truth about quality
+            niceness: beta(2, 2),  // Wanting to make the person feel good
+            meanness: beta(2, 2)   // Wanting to make the person feel bad
+        }
+    })
+
+    // Whether the speaker's dominant social goal is being nice.
+    // True when the niceness weight exceeds both the honesty and meanness weights.
+    var wanted_to_be_nice = function(speaker) {
+        var g = goals(speaker)
+        return g.niceness > g.honesty && g.niceness > g.meanness
+    }
+
+    // Given the speaker's true feeling (hearts) and social goals, returns a distribution
+    // over possible utterances. Each utterance's log-probability reflects a utility combining:
+    //   - Honesty: how well the word literally describes the true feeling (via literal_meaning)
+    //   - Niceness: preferring words more positive than the truth (makes listener feel good)
+    //   - Meanness: preferring words more negative than the truth (makes listener feel bad)
+    var speaker_utterance = function({speaker, hearts}) {
+        var g = goals(speaker)
+        var ps = map(function(utt) {
+            var utt_idx = indexOf(utterances, utt)
+            var utt_hearts = utterance_hearts_map[utt_idx]
+            var honesty_utility = literal_meaning({word: utt, hearts: hearts})
+            var niceness_utility = Math.max(0, (utt_hearts - hearts) / 4)
+            var meanness_utility = Math.max(0, (hearts - utt_hearts) / 4)
+            return Math.exp(g.honesty * honesty_utility +
+                            g.niceness * niceness_utility +
+                            g.meanness * meanness_utility)
+        }, utterances)
+        return categorical({vs: utterances, ps: ps})
+    }
+
+    // CONDITIONS
+    // Mika wanted to be nice.
+    condition(wanted_to_be_nice('mika'))
+
+    // "Your song was bad," Mika said to Hailey.
+    observe(speaker_utterance({speaker: 'mika', hearts: mika_hearts('mika')}), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's song?
+    return {
+        query1: mika_hearts('mika')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

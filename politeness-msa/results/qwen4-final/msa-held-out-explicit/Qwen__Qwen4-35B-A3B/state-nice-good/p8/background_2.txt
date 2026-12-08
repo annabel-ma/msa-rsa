@@ -1,0 +1,108 @@
+# score: 3.0
+<START_SCRATCHPAD>
+Tom gave a tap dance performance, and Bill watched it. Bill's true feeling about the dance is drawn on a scale from 1 heart (terrible) to 5 hearts (amazing), with a prior that reflects a typical distribution of reactions to a dance performance — most performances are somewhere in the middle, so the prior is roughly uniform or slightly centered around 3.
+
+Bill has three communicative goals that vary in strength: honesty (wanting to accurately convey how good the dance was), niceness (wanting Tom to feel good), and meanness (wanting Tom to feel bad). Each goal has an independent weight drawn from some distribution (e.g., a uniform or gamma distribution over positive values). In this scenario, we condition on Bill wanting to be nice, meaning his niceness weight is high relative to the others.
+
+Given Bill's felt hearts and his goal weights, he chooses one of five utterances: "terrible," "bad," "okay," "good," or "amazing." The probability of each utterance depends on how well it matches his true feeling (via literal_meaning, which maps a word-heart combination to a score between 0 and 1) and how much each goal pushes him toward certain words. Niceness pushes Bill toward more positive words regardless of his true feeling; honesty pushes him toward words that match his true feeling; meanness pushes him toward negative words. These are combined into a utility for each utterance, and the speaker chooses stochastically (e.g., via a softmax-like process with a temperature parameter controlling rationality/optimality).
+
+A listener (or observer) reasons about what Bill actually felt by conditioning on what Bill said and the fact that Bill wanted to be nice. Since Bill wanted to be nice, saying "good" is less informative than it would be otherwise — Bill might have said "good" even if he felt only "okay" because niceness inflates positive language. The inference must account for this inflation: the observed utterance "good" is consistent with a range of true feelings, but weighted toward somewhat positive feelings since even a nice-biased speaker wouldn't say "good" for a truly terrible dance.
+
+Key dependencies:
+- felt_hearts: Bill's private rating of the dance (1–5 hearts), drawn from a prior.
+- goal_weights: Bill's honesty, niceness, and meanness weights, drawn from priors.
+- said: Bill's utterance, chosen based on felt_hearts and goal_weights via a pragmatic model using literal_meaning.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- felt_hearts_prior
+- goal_weight_prior
+- literalMeanings
+- utteranceUtility
+  - depends on: literalMeanings, felt_hearts_prior, goal_weight_prior
+- said
+  - depends on: utteranceUtility, felt_hearts_prior, goal_weight_prior
+- felt_hearts
+  - depends on: felt_hearts_prior
+- wanted_to_be_nice
+  - depends on: goal_weight_prior
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// FUNCTIONS
+
+// Prior over felt hearts: 1 to 5, roughly uniform
+var felt_hearts_prior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+};
+
+// Goal weights: honesty, niceness, meanness — each drawn from a uniform-ish distribution
+var goal_weight_prior = function() {
+  var honesty = flip(0.5) ? uniformDraw([0.5, 1.0, 1.5]) : uniformDraw([0.1, 0.2, 0.3]);
+  var niceness = flip(0.5) ? uniformDraw([0.5, 1.0, 1.5]) : uniformDraw([0.1, 0.2, 0.3]);
+  var meanness = flip(0.5) ? uniformDraw([0.5, 1.0, 1.5]) : uniformDraw([0.1, 0.2, 0.3]);
+  return {honesty: honesty, niceness: niceness, meanness: meanness};
+};
+
+// Words Bill could say, ordered from worst to best
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Map each word to a "heart level" it represents: terrible=1, bad=2, okay=3, good=4, amazing=5
+var wordToHearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5};
+
+// Utility of saying a given word, given felt hearts and goal weights
+var utteranceUtility = function(word, felt_h, weights) {
+  // How literally accurate is this word for the felt feeling? (0 to 1)
+  var lm = literal_meaning({word: word, hearts: felt_h});
+  
+  // Honesty component: proportional to literal accuracy
+  var honesty_util = weights.honesty * lm;
+  
+  // Niceness component: push toward positive words (higher word index = nicer)
+  // Niceness utility is higher when the word is more positive
+  var niceness_score = (wordToHearts[word] - 1) / 4; // 0 for terrible, 1 for amazing
+  var niceness_util = weights.niceness * niceness_score;
+  
+  // Meanness component: push toward negative words
+  var meanness_score = 1 - niceness_score; // 1 for terrible, 0 for amazing
+  var meanness_util = weights.meanness * meanness_score;
+  
+  return honesty_util + niceness_util + meanness_util;
+};
+
+// Speaker model: choose utterance via softmax over utilities
+var said = function(felt_h, weights, alpha) {
+  var al = alpha || 3.0; // optimality/rationality parameter
+  var utils = map(function(w) { return utteranceUtility(w, felt_h, weights); }, words);
+  var maxUtil = max(function(x) { return x; }, utils);
+  var logProbs = map(function(u) { return al * (u - maxUtil); }, utils);
+  var probs = normalizeDistribution(map(function(lp) { return Math.exp(lp); }, logProbs));
+  return categorical(probs, words);
+};
+
+// Check if Bill wanted to be nice (niceness weight is relatively high)
+var wanted_to_be_nice = function(weights) {
+  return weights.niceness >= weights.honesty && weights.niceness >= weights.meanness;
+};
+
+// MODEL
+var model = function() {
+  var fh = mem(felt_hearts_prior);
+  var gw = mem(goal_weight_prior);
+  
+  // Condition: Bill wanted to be nice
+  condition(wanted_to_be_nice(gw));
+  
+  // Observe: Bill said "good"
+  observe(said(fh, gw), "good");
+  
+  // Return query variable
+  return fh;
+};
+
+// Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's dance?
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

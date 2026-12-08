@@ -1,0 +1,118 @@
+<START_WEBPPL_MODEL>
+// Source: Adapted from Frank & Goodman RSA-style model for Wendy's cookie feedback.
+
+var wendys_hearts = function(person) {
+  // Wendy's internal rating of the cookie, in hearts from 1 (worst) to 5 (best).
+  return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+var wendys_goal = function(person) {
+  // Wendy's communicative goal when answering Emma's question.
+  // Prior probability is equal among the three options.
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+};
+
+var get_adjusted_probs = function(base_probs, goal) {
+  // Returns adjusted probabilities based on the communicative goal.
+  if (goal == 'honest') {
+    return base_probs;
+  } else if (goal == 'nice') {
+    // Nice speakers exaggerate positivity: boost positive words, reduce negative words.
+    return [
+      base_probs[0] * 0.3,   // terrible: greatly reduced
+      base_probs[1] * 0.3,   // bad: greatly reduced
+      base_probs[2],         // okay: unchanged
+      base_probs[3] * 2.0,   // good: boosted
+      base_probs[4] * 3.0    // amazing: strongly boosted
+    ];
+  } else {
+    // Mean speakers exaggerate negativity: boost negative words, reduce positive words.
+    return [
+      base_probs[0] * 3.0,   // terrible: strongly boosted
+      base_probs[1] * 2.0,   // bad: boosted
+      base_probs[2],         // okay: unchanged
+      base_probs[3] * 0.3,   // good: greatly reduced
+      base_probs[4] * 0.3    // amazing: greatly reduced
+    ];
+  }
+};
+
+var normalize = function(arr) {
+  var total = arr[0] + arr[1] + arr[2] + arr[3] + arr[4];
+  var safe_total = total == 0 ? 1 : total;
+  return [arr[0]/safe_total, arr[1]/safe_total, arr[2]/safe_total, arr[3]/safe_total, arr[4]/safe_total];
+};
+
+var wendys_speech = function(args) {
+  // args.hearts: The internal feeling, measured in hearts from 1 to 5.
+  // args.goal: The communicative goal ('honest', 'nice', or 'mean').
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var hearts = args.hearts;
+  var goal = args.goal;
+
+  // Base scores from how well each word fits the feeling.
+  // literal_meaning returns a score between 0 and 1.
+  var s0 = literal_meaning({word: 'terrible', hearts: hearts});
+  var s1 = literal_meaning({word: 'bad', hearts: hearts});
+  var s2 = literal_meaning({word: 'okay', hearts: hearts});
+  var s3 = literal_meaning({word: 'good', hearts: hearts});
+  var s4 = literal_meaning({word: 'amazing', hearts: hearts});
+
+  var sum_scores = s0 + s1 + s2 + s3 + s4;
+  var safe_sum = sum_scores == 0 ? 1 : sum_scores;
+
+  var base_probs = [s0/safe_sum, s1/safe_sum, s2/safe_sum, s3/safe_sum, s4/safe_sum];
+
+  // Adjust probabilities based on the communicative goal.
+  var adjusted = get_adjusted_probs(base_probs, goal);
+
+  // Renormalize with a small floor to avoid zeros.
+  var floored = [
+    Math.max(adjusted[0], 0.001),
+    Math.max(adjusted[1], 0.001),
+    Math.max(adjusted[2], 0.001),
+    Math.max(adjusted[3], 0.001),
+    Math.max(adjusted[4], 0.001)
+  ];
+  var final_probs = normalize(floored);
+
+  // Return a distribution over words using Infer + factor.
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words);
+    var idx = word === 'terrible' ? 0 :
+              word === 'bad' ? 1 :
+              word === 'okay' ? 2 :
+              word === 'good' ? 3 : 4;
+    factor(Math.log(final_probs[idx]));
+    return word;
+  }});
+};
+
+var model = function() {
+  // Draw Wendy's communicative goal.
+  var goal_wendy = mem(function() {
+    return wendys_goal('wendy');
+  });
+
+  // CONDITIONS
+  // Wendy actually felt that Emma's cookie deserved 4 out of 5 hearts.
+  condition(wendys_hearts('wendy') == 4);
+  // "Your cookie was amazing," Wendy said to Emma.
+  observe(wendys_speech({hearts: 4, goal: goal_wendy}), "amazing");
+
+  // QUERIES
+  // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_wendy == 'honest',
+    query2: goal_wendy == 'nice',
+    query3: goal_wendy == 'mean'
+  };
+};
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,85 @@
+<START_WEBPPL_MODEL>
+// Model of George's communicative response to Henry about his song.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // George's true feeling about Henry's song, on a 1-5 heart scale (1=terrible, 5=amazing).
+    var george_hearts = mem(function(who) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior over George's communicative goal: honest, nice, or mean.
+    var george_goal_prior = function() {
+        return categorical({
+            ps: [0.4, 0.3, 0.3],
+            vs: ["honest", "nice", "mean"]
+        })
+    }
+
+    // The set of possible utterances George could use.
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Bonus for each word given the goal and true hearts.
+    // For "nice": bonus for words more positive than the true feeling warrants.
+    var niceBonus = function(wordIndex, hearts) {
+        return Math.max(0, wordIndex - (hearts - 1)) * 0.5
+    }
+
+    // For "mean": bonus for words more negative than the true feeling warrants.
+    var meanBonus = function(wordIndex, hearts) {
+        return Math.max(0, (hearts - 1) - wordIndex) * 0.5
+    }
+
+    // Distribution over what George says given his true hearts and his goal.
+    // Uses literal_meaning to weight word choices, with goal-dependent bonuses.
+    var george_said = function({hearts}) {
+        return Infer({method: 'enumerate', model: function() {
+            var goal = george_goal_prior()
+            var logProbs = mapIndexed(function(i, word) {
+                var lm = literal_meaning({word: word, hearts: hearts})
+                var bonus = goal === "honest" ? 0 :
+                            goal === "nice"  ? niceBonus(i, hearts) :
+                                               meanBonus(i, hearts)
+                return Math.log(lm + 0.01) + bonus
+            }, utterances)
+
+            // Normalize log-probs into probabilities
+            var rawProbs = map(function(lp) { return Math.exp(lp) }, logProbs)
+            var total = sum(rawProbs)
+            var normalizedPs = map(function(p) { return p / total }, rawProbs)
+            return categorical({ps: normalizedPs, vs: utterances})
+        }})
+    }
+
+    // Posterior distribution over George's goal given his known hearts and observed utterance.
+    var george_goal = mem(function() {
+        return Infer({method: 'enumerate', model: function() {
+            var goal = george_goal_prior()
+            var dist = george_said({hearts: 4})
+            factor(dist.score("good"))
+            return goal
+        }})
+    })
+
+    // CONDITIONS
+    // George actually felt that Henry's song deserved 4 out of 5 hearts.
+    condition(george_hearts('henry') == 4)
+    // "Your song was good," George said to Henry.
+    observe(george_said({hearts: 4}), "good")
+
+    // QUERIES
+    // Query 1: Based on what George said, how likely do you think it is that George's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what George said, how likely do you think it is that George's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what George said, how likely do you think it is that George's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: george_goal() == "honest",
+        query2: george_goal() == "nice",
+        query3: george_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

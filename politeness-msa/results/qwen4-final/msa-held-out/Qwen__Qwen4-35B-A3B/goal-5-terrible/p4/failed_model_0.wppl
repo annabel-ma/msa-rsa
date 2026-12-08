@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp5tzptip5.wppl:101
+
+100|     // "Your monologue was terrible," Zack said to Steven.
+101|     observe(zacks_speech({speaker: 'zack', about: 'steven_monologue'}), "terrible")
+     ----^
+102|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible utterances maps directly to heart levels: terrible=1, bad=2, okay=3, good=4, amazing=5
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Zack's true feeling about Steven's monologue on a scale from 1 heart (worst) to 5 hearts (best).
+    var zacks_hearts = mem(function(about) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Zack's communicative goal when speaking: honest (tell the truth), nice (soften or protect feelings), or mean (say something hurtful or misleading).
+    var zacks_goal = mem(function(speaker) {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.35, 0.25]})
+    })
+
+    // Zack's speech is determined by his true feeling (hearts) and his communicative goal.
+    // Under honesty, Zack says the word matching his true feeling (with small noise).
+    // Under niceness, Zack shifts toward more positive words to be kind or encouraging.
+    // Under meanness, Zack shifts toward more negative words to be cruel or hurtful.
+    var zacks_speech = function({speaker, about}) {
+        var hearts = zacks_hearts(about)
+        var goal = zacks_goal(speaker)
+
+        // Compute how well each word literally describes the true feeling using literal_meaning
+        var literalProbs = map(function(w) {
+            return literal_meaning({word: w, hearts: hearts})
+        }, words)
+
+        // For honesty: say the word that best matches the true feeling, with slight smoothing for noise
+        var honestDist = categorical({
+            vs: words,
+            ps: map(function(p) { return p + 0.02 }, literalProbs)
+        })
+
+        // For niceness: weight toward more positive words (higher index = more positive valence)
+        // This makes Zack soften negatives or amplify positives to be kind
+        var niceWeights = mapIndexed(function(i, w) {
+            var positivityBonus = i * 0.5
+            return (literalProbs[i] + 0.02) * Math.exp(positivityBonus)
+        }, words)
+        var niceDist = categorical({vs: words, ps: niceWeights})
+
+        // For meanness: weight toward more negative words (lower index = more negative valence)
+        // This makes Zack exaggerate negatives or contradict positives to be cruel
+        var meanWeights = mapIndexed(function(i, w) {
+            var negativityBonus = (4 - i) * 0.5
+            return (literalProbs[i] + 0.02) * Math.exp(negativityBonus)
+        }, words)
+        var meanDist = categorical({vs: words, ps: meanWeights})
+
+        // Return the distribution over utterances determined by the goal
+        return goal === 'honest' ? honestDist :
+               goal === 'nice' ? niceDist :
+               meanDist
+    }
+
+    // CONDITIONS
+    // Zack actually felt that Steven's monologue deserved 5 out of 5 hearts.
+    condition(zacks_hearts('steven_monologue') == 5)
+    // "Your monologue was terrible," Zack said to Steven.
+    observe(zacks_speech({speaker: 'zack', about: 'steven_monologue'}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Zack said, how likely do you think it is that Zack's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Zack said, how likely do you think it is that Zack's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Zack said, how likely do you think it is that Zack's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: zacks_goal('zack') == "honest",
+        query2: zacks_goal('zack') == "nice",
+        query3: zacks_goal('zack') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,103 @@
+/* ERROR:
+dist { params: { a: 0.5 } }
+*/
+<START_WEBPPL_MODEL>
+// Helper: draw goal weights from a Dirichlet distribution using normalized exponentials
+var dirichlet_sample = function(concentrations) {
+  // For each concentration c, draw Exp(rate=c) which is gamma(c, 1/c)
+  var samples = map(function(c) { return exponential(1 / c) }, concentrations)
+  var total = sum(samples)
+  return map(function(s) { return s / total }, samples)
+}
+
+// Wendy's actual feeling about the song (hearts from 1 to 5)
+var wendys_hearts = mem(function(person) {
+  // Hearts on a scale from 1 (worst) to 5 (best)
+  uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Goal weights for a person in this situation.
+// Each goal weight is drawn from a Dirichlet distribution with concentration parameters
+// reflecting that honesty and niceness are common goals, while meanness is less common.
+// We use three concentration values: honest=2, nice=2, mean=0.5
+var goal_weight = mem(function(person, goal) {
+  var weights = dirichlet_sample([2, 2, 0.5])
+  // weights[0] = honest, weights[1] = nice, weights[2] = mean
+  goal === 'honest' ? weights[0] :
+  goal === 'nice' ? weights[1] :
+  goal === 'mean' ? weights[2] :
+  0
+})
+
+// The set of possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Speaker model: chooses an utterance based on goal weights and true feeling.
+// For each candidate utterance, compute how well it aligns with each goal:
+//   - Honesty: literal_meaning of the word given the true hearts (higher = more honest to say it)
+//   - Niceness: how much the word makes the listener feel good (higher hearts = nicer)
+//   - Meanness: how much the word makes the listener feel bad (lower hearts = meaner)
+// The probability of choosing a word is proportional to the weighted combination.
+var speaker = function({person, hearts}) {
+  Infer({method: 'enumerate', model: function() {
+    var utt = uniformDraw(utterances)
+
+    // Honesty score: how well does this word match the true feeling?
+    // Use literal_meaning to get how well the word describes the true feeling (0 to 1)
+    var honesty_score = literal_meaning({word: utt, hearts: hearts})
+
+    // Niceness score: how much does saying this word make the listener feel good?
+    // Higher-rated words are nicer (they flatter the recipient)
+    var niceness_score = literal_meaning({word: utt, hearts: 5})
+
+    // Meanness score: how much does saying this word make the listener feel bad?
+    // Lower-rated words are meaner (they hurt the recipient)
+    var meanness_score = literal_meaning({word: utt, hearts: 1})
+
+    // Get goal weights for this person
+    var w_honest = goal_weight(person, 'honest')
+    var w_nice = goal_weight(person, 'nice')
+    var w_mean = goal_weight(person, 'mean')
+
+    // Compute utility for each goal-aligned choice
+    // For honesty: prefer words whose meaning matches the true feeling
+    // For niceness: prefer words that rate higher (make listener feel good)
+    // For meanness: prefer words that rate lower (make listener feel bad)
+    var honest_utility = honesty_score
+    var nice_utility = niceness_score
+    var mean_utility = meanness_score
+
+    // Total utility is the weighted sum
+    var total_utility = w_honest * honest_utility + w_nice * nice_utility + w_mean * mean_utility
+
+    // Convert to log-probability via softmax-like factor
+    factor(total_utility * 5)
+
+    return utt
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Wendy actually felt that Emma's song deserved 1 out of 5 hearts.
+  condition(wendys_hearts('wendy') == 1)
+
+  // "Your song was bad," Wendy said to Emma.
+  observe(speaker({person: 'wendy', hearts: wendys_hearts('wendy')}), 'bad')
+
+  // QUERIES
+  // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_weight('wendy', 'honest'),
+    query2: goal_weight('wendy', 'nice'),
+    query3: goal_weight('wendy', 'mean')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

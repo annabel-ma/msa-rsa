@@ -1,0 +1,79 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp_zw_9lfy.wppl:85
+
+84|   // "Your monologue was bad," Justine said to Kelly.
+85|   observe(justine_said(), "bad")
+    --^
+86|
+*/
+<START_WEBPPL_MODEL>
+
+// Prior distribution over how many hearts someone feels about a monologue (1-5 scale)
+var actual_hearts = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// The set of possible utterances for describing quality
+var utterance_set = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Goal shift in heart-levels: honest = no shift, nice = +2 (overstate positively), mean = -2 (understate negatively)
+var goal_shift = function(goal) {
+  return goal == 'honest' ? 0 : goal == 'nice' ? 2 : -2
+}
+
+// Given actual hearts and a goal, compute probability of each utterance.
+// The goal shifts the perceived heart level; literal_meaning maps that shifted level to word probabilities.
+var utterance_probs = function(hearts, goal) {
+  var shifted = Math.max(1, Math.min(5, hearts + goal_shift(goal)))
+  return map(function(word) {
+    return literal_meaning({word: word, hearts: shifted})
+  }, utterance_set)
+}
+
+// Pragmatic speaker model: draws a goal from the prior, then produces an utterance
+// based on the goal-modulated mapping from true feeling to words.
+var justine_said = function() {
+  var goal = mem(function() {
+    // Prior: people are generally more likely to be honest or nice than mean
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+  })
+  var hearts = actual_hearts()
+  var probs = utterance_probs(hearts, goal)
+  return categorical({vs: utterance_set, ps: probs})
+}
+
+var model = function() {
+  // Justine actually felt that Kelly's monologue deserved 4 out of 5 hearts.
+  condition(actual_hearts() == 4)
+
+  // Draw Justine's communicative goal
+  var goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+  })
+
+  // "Your monologue was bad," Justine said to Kelly.
+  observe(justine_said(), "bad")
+
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+
+var posterior = Infer({model: model, method: "enumerate"})
+viz(posterior)
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,131 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpio54luga.wppl:135
+
+134|   // "Your cookie was terrible," James said to Kyle.
+135|   observe(james_said({speaker: 'james', listener: 'kyle'}), "terrible")
+     --^
+136|
+*/
+<START_WEBPPL_MODEL>
+
+// The set of possible utterances James could use
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// For each utterance option, compute how well it literally describes a given hearts level (0-1 scale)
+var literalMeanings = function(hearts) {
+  return map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, utterance_options)
+}
+
+// Given a distribution over utterances (as probabilities), apply smoothing and normalize to get a proper distribution
+var smoothAndNormalize = function(raw_probs, smoothing) {
+  var smoothed = map(function(p) { return p + smoothing }, raw_probs)
+  var total = sum(smoothed)
+  return map(function(p) { return p / total }, smoothed)
+}
+
+// Distribution over utterances when James's goal is to be honest: uses literal meanings directly
+var honest_utterance_dist = function(hearts) {
+  var raw = literalMeanings(hearts)
+  // Add small noise so no utterance has exactly zero probability
+  var probs = smoothAndNormalize(raw, 0.02)
+  return categorical({vs: utterance_options, ps: probs})
+}
+
+// Distribution over utterances when James's goal is to be nice: shifts weight toward more positive words
+var nice_utterance_dist = function(hearts) {
+  var raw = literalMeanings(hearts)
+  // Boost more positive utterances (indices 2-4: okay, good, amazing) by shifting weight
+  var boosted = mapIndexed(function(i, p) {
+    if (i <= 1) {
+      // terrible, bad: reduce their weight significantly
+      return p * 0.15
+    } else {
+      // okay, good, amazing: boost their weight
+      return p * 2.5
+    }
+  }, raw)
+  var probs = smoothAndNormalize(boosted, 0.02)
+  return categorical({vs: utterance_options, ps: probs})
+}
+
+// Distribution over utterances when James's goal is to be mean: shifts weight toward more negative words
+var mean_utterance_dist = function(hearts) {
+  var raw = literalMeanings(hearts)
+  // Boost more negative utterances (indices 0-1: terrible, bad) by shifting weight
+  var boosted = mapIndexed(function(i, p) {
+    if (i >= 3) {
+      // good, amazing: reduce their weight significantly
+      return p * 0.15
+    } else {
+      // terrible, bad: boost their weight
+      return p * 2.5
+    }
+  }, raw)
+  var probs = smoothAndNormalize(boosted, 0.02)
+  return categorical({vs: utterance_options, ps: probs})
+}
+
+// James's true feeling about the cookie on a 1-5 hearts scale
+var james_hearts = mem(function(person) {
+  // Prior: uniform over 1-5 hearts
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// James's communicative goal: honest, nice, or mean
+var james_goal = mem(function(person) {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// Given speaker and listener, returns an unevaluated distribution over what they would say
+// based on their true hearts and their goal.
+// Returns the categorical call itself (not its evaluated result) so observe() can score it.
+var james_said = function({speaker, listener}) {
+  var hearts = james_hearts(speaker)
+  var goal = james_goal(speaker)
+  if (goal === 'honest') {
+    return honest_utterance_dist(hearts)
+  } else if (goal === 'nice') {
+    return nice_utterance_dist(hearts)
+  } else {
+    return mean_utterance_dist(hearts)
+  }
+}
+
+var model = function() {
+  // Draw all latent variables via mem so they are consistent within a sample
+  james_hearts('james')
+  james_goal('james')
+
+  // CONDITIONS
+  // James actually felt that Kyle's cookie deserved 4 out of 5 hearts.
+  condition(james_hearts('james') == 4)
+  // "Your cookie was terrible," James said to Kyle.
+  observe(james_said({speaker: 'james', listener: 'kyle'}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what James said, how likely do you think it is that James's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what James said, how likely do you think it is that James's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what James said, how likely do you think it is that James's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: james_goal('james') == 'honest',
+    query2: james_goal('james') == 'nice',
+    query3: james_goal('james') == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,84 @@
+<START_WEBPPL_MODEL>
+// Model of Victoria's communication about Jasmine's poem using a pragmatic speaker framework.
+
+var model = function() {
+    // Prior over Victoria's true feeling: 1 heart (terrible) to 5 hearts (amazing).
+    // We assume a somewhat uniform prior since we have no information about the poem quality.
+    var victoria_feeling_prior = function() {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    }
+
+    // Goals are drawn from a Dirichlet-like distribution over three goals: honest, nice, mean.
+    // Each goal weight is between 0 and 1, representing how much that person cares about that goal.
+    var goalsPrior = function() {
+        var honesty_weight = beta(2, 2)   // centered around 0.5
+        var niceness_weight = beta(2, 2)  // centered around 0.5
+        var meanness_weight = beta(2, 2)  // centered around 0.5
+        return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+    }
+
+    // The set of possible utterances and their corresponding heart levels.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Speaker optimality parameter: higher means more deterministic choice based on utility.
+    var alpha = 5
+
+    // Pragmatic speaker: given a true feeling and goals, chooses an utterance.
+    // Utility has three components:
+    //   - Honesty: how well the word matches the true feeling (using literal_meaning)
+    //   - Niceness: making the recipient feel better than the truth (word hearts > actual feeling)
+    //   - Meanness: making the recipient feel worse (word hearts < actual feeling)
+    var speaker = function(feeling, goals) {
+        return Infer({method: 'enumerate', model: function() {
+            var utt = categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: utterances})
+            var utt_heart = utterance_hearts[utt]
+
+            // Honesty component: how accurately does this word convey the true feeling?
+            var honesty_utility = literal_meaning({word: utt, hearts: feeling})
+
+            // Niceness component: does saying this word make the person feel good?
+            // Being nice means elevating their perception above the truth.
+            var niceness_utility = Math.max(0, (utt_heart - feeling) / 4)
+
+            // Meanness component: does saying this word make the person feel bad?
+            var meanness_utility = Math.max(0, (feeling - utt_heart) / 4)
+
+            // Combined utility weighted by goals
+            var total_utility = goals.honesty * honesty_utility +
+                               goals.niceness * niceness_utility +
+                               goals.meanness * meanness_utility
+
+            factor(alpha * total_utility)
+            return utt
+        }})
+    }
+
+    // Draw Victoria's true feeling about the poem.
+    var victoria_feeling = victoria_feeling_prior()
+
+    // Draw Victoria's communicative goals.
+    var victoria_goals = goalsPrior()
+
+    // Helper: whether Victoria wanted to be nice (niceness is her dominant positive goal).
+    var wanted_to_be_nice = function(person) {
+        return victoria_goals.niceness > victoria_goals.honesty && victoria_goals.niceness > victoria_goals.meanness
+    }
+
+    // CONDITIONS
+    // Victoria wanted to be nice.
+    condition(wanted_to_be_nice('victoria'))
+    // "Your poem was okay," Victoria said to Jasmine.
+    observe(speaker(victoria_feeling, victoria_goals), 'okay')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's poem?
+    return {
+        query1: victoria_feeling
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

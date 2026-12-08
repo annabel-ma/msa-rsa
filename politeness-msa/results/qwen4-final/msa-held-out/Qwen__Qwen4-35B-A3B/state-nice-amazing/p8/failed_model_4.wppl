@@ -1,0 +1,84 @@
+/* ERROR:
+Error: Parameter "ps" should be of type "vector or real array [0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpq7dmw0e9.wppl:88
+
+87|         var final_probs = map(function(p) { return p / safe_total }, safe_probs)
+88|         return categorical({ps: final_probs, vs: words})
+    ---------------^
+89|     })
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Jake's tap dance has some latent quality on a scale from 0 (terrible) to 100 (excellent).
+    var dance_quality = mem(function() {
+        return gaussian(50, 20)
+    })
+
+    // Kevin's genuine feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best),
+    // is determined by the dance quality via the literal_meaning helper.
+    var kevin_hearts = mem(function() {
+        var quality = Math.max(0, Math.min(100, dance_quality()))
+        // Map quality [0,100] to hearts [1,5] using literal_meaning as a guide
+        var hearts_from_quality = literal_meaning({word: 'good', hearts: quality / 20}) * 4 + 1
+        return Math.max(1, Math.min(5, Math.round(hearts_from_quality)))
+    })
+
+    // Whether Kevin wants to be nice to Jake (a general disposition).
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.7)
+    })
+
+    // How Kevin chooses his words given his true feeling and whether he wants to be nice.
+    // If not nice, he reports honestly using literal meanings of each word.
+    // If nice, he inflates his report upward to please Jake.
+    var what_kevin_said = mem(function() {
+        var hearts = kevin_hearts()
+        var nice = wanted_to_be_nice('kevin')
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var raw_probs = mapIndexed(function(i, word) {
+            var word_hearts = i + 1
+            if (!nice) {
+                // Honest speaker: probability based on how well the word matches true feeling
+                var p = literal_meaning({word: word, hearts: hearts})
+                return Math.max(p, 0.01)
+            } else {
+                // Nice speaker: inflated toward positive words
+                // The further above true feeling the word is, the more likely it is chosen
+                var base = literal_meaning({word: word, hearts: hearts})
+                var inflation_factor = Math.exp((word_hearts - hearts) * 1.0)
+                return Math.max(base * inflation_factor, 0.01)
+            }
+        }, words)
+        var total = sum(raw_probs)
+        var safe_probs = map(function(p) { return Math.max(p / total, 1e-6) }, raw_probs)
+        var safe_total = sum(safe_probs)
+        var final_probs = map(function(p) { return p / safe_total }, safe_probs)
+        return categorical({ps: final_probs, vs: words})
+    })
+
+    // CONDITIONS
+    // Kevin wanted to be nice.
+    condition(wanted_to_be_nice('kevin'))
+    // "Your dance was amazing," Kevin said to Jake.
+    observe(what_kevin_said(), "amazing")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's dance?
+    return {
+        query1: kevin_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

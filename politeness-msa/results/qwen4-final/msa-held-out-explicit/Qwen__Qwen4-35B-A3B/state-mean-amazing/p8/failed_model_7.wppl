@@ -1,0 +1,73 @@
+/* ERROR:
+dist { params: { mu: 50, sigma: 20 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // The tap dance has an intrinsic quality on a 0-100 scale.
+    var performance_quality = mem(function() {
+        return gaussian(50, 20)
+    })
+
+    // Fiona's genuine felt evaluation on a 1-to-5 heart scale, influenced by the dance quality.
+    // Higher quality shifts her hearts upward; individual taste adds noise.
+    var fiona_hearts = mem(function() {
+        var quality = performance_quality()
+        var base_hearts = categorical({
+            ps: [0.05, 0.15, 0.30, 0.30, 0.20],
+            vs: [1, 2, 3, 4, 5]
+        })
+        var quality_shift = Math.round((quality - 50) / 25)
+        var adjusted = base_hearts + quality_shift
+        return Math.max(1, Math.min(5, adjusted))
+    })
+
+    // Weights for each communicative goal, drawn from exponential distributions (mean ~1).
+    var honesty_weight = mem(function() { return exponential(1) })
+    var niceness_weight = mem(function() { return exponential(1) })
+    var meanness_weight = mem(function() { return exponential(1) })
+
+    // Fiona wanted to be mean: the meanness weight dominates her other goals.
+    var wanted_to_be_mean = function(speaker) {
+        return meanness_weight() > honesty_weight() && meanness_weight() > niceness_weight()
+    }
+
+    // Fiona chooses a word based on weighted combination of honesty, niceness, and meanness goals.
+    // Returns a distribution over possible words given her felt hearts and goal weights.
+    var said = function({speaker}) {
+        return Infer({method: 'enumerate', model: function() {
+            var hearts = fiona_hearts()
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var valence = map(function(w) { return literal_meaning({word: w, hearts: 5}) }, words)
+            var hw = honesty_weight()
+            var nw = niceness_weight()
+            var mw = meanness_weight()
+            var temp = 2.0
+            var word = uniformDraw(words)
+            var i = indexOf(word, words)
+            var lm = literal_meaning({word: word, hearts: hearts})
+            var honesty_util = lm
+            var niceness_util = valence[i]
+            var meanness_util = 1 - valence[i]
+            var utility = hw * honesty_util + nw * niceness_util + mw * meanness_util
+            factor(temp * utility)
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Fiona wanted to be mean.
+    condition(wanted_to_be_mean('fiona'))
+    // "Your dance was amazing," Fiona said to Yvonne.
+    observe(said({speaker: 'fiona'}), 'amazing')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Fiona actually felt about Yvonne's dance?
+    return {
+        query1: fiona_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

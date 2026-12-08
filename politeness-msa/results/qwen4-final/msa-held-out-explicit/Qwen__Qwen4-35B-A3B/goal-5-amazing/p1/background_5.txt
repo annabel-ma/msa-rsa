@@ -1,0 +1,208 @@
+# score: 2.0
+<START_SCRATCHPAD>
+The model involves a speaker (George) evaluating an object (Henry's cookie) and communicating their assessment to the creator.
+
+1. **Internal Assessment**: George has an internal feeling about the cookie, represented as "hearts" on a scale from 1 to 5. In this scenario, it is given that George felt 5 hearts (the best possible).
+2. **Goals**: George has a communicative goal which determines how they choose to express their feeling. The goals are 'honest' (truthful), 'nice' (flattering/kind), or 'mean' (harsh/critical). Each goal has a prior probability of being selected.
+3. **Utterance Selection**: George chooses a word ('terrible', 'bad', 'okay', 'good', 'amazing') based on his internal feeling (hearts) and his goal.
+   - The mapping between words and feelings is determined by the `literal_meaning` function, which provides a score of how well a word describes a specific heart level.
+   - If the goal is **Honest**, George chooses the word with the highest literal meaning score for his actual feeling.
+   - If the goal is **Nice**, George chooses the word that makes Henry feel good. Since Henry made the cookie, the "nice" thing is to praise it highly (e.g., 'amazing'), regardless of the actual feeling (though usually correlated if the feeling is good).
+   - If the goal is **Mean**, George chooses the word that makes Henry feel bad (e.g., 'terrible').
+4. **Observation**: We observe that George said "amazing".
+5. **Inference**: We need to infer the probability of each goal (Honest, Nice, Mean) given the observation ("amazing") and the condition that George actually felt 5 hearts.
+
+**Dependencies**:
+- `hearts`: The ground truth feeling (Conditioned to 5).
+- `goal`: The motivation behind the speech act (Latent variable to be inferred).
+- `said`: The utterance produced (Observed as "amazing"). Depends on `hearts` and `goal`.
+
+**Concept Trace**:
+- `hearts` (Conditioned)
+- `goal` (Prior distribution over honest/nice/mean)
+- `utterance_options` (List of possible words)
+- `word_utility` (Helper to calculate preference for a word given goal/hearts using `literal_meaning`)
+- `said` (Distribution over words, dependent on `goal` and `hearts`)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- hearts
+- goal
+- said
+  - depends on: hearts, goal, literal_meaning
+</END_CONCEPT_TRACE>
+
+<START_LANGUAGE_TO_WEBPPL_CODE>
+// Helper to determine the probability of saying a word given the hearts and goal
+var say_distribution = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    
+    // Calculate the utility of each word based on the goal
+    // Utility is roughly the log-probability we assign to saying this word.
+    var utilities = map(function(word) {
+        // literal_meaning returns 0-1 score of how accurate the word is for the hearts
+        var accuracy = literal_meaning({word: word, hearts: hearts});
+        
+        if (goal == 'honest') {
+            // Honest speakers prefer high accuracy. 
+            // We can treat accuracy as the probability (or weight) of choosing the word.
+            // To ensure valid probabilities, we might exponentiate or just use it directly if normalized.
+            // Here we return the log-utility to be used in a softmax or similar, 
+            // but since we are building a WebPPL model, we can just define the distribution directly.
+            return accuracy; 
+        } else if (goal == 'nice') {
+            // Nice speakers want to make the person feel good.
+            // For a cookie taster, 'amazing' is the nicest word.
+            // They prefer words that are positive.
+            // We can invert the "badness" or simply boost positive words.
+            // Let's assume 'nice' means maximizing the sentiment of the word.
+            // Sentiment mapping: terrible(-2), bad(-1), okay(0), good(1), amazing(2).
+            var sentiment_map = {'terrible': -2, 'bad': -1, 'okay': 0, 'good': 1, 'amazing': 2};
+            var sentiment = sentiment_map[word];
+            
+            // Nice people prefer high sentiment.
+            // We can combine this with accuracy? Usually nice implies ignoring accuracy if it's bad.
+            // But here we just need a distribution. 
+            // If the goal is nice, we heavily weight 'amazing' and 'good'.
+            // Let's create a utility function for 'niceness'.
+            return sentiment + 2; // Shift to positive (0 to 4)
+        } else if (goal == 'mean') {
+            // Mean speakers want to make the person feel bad.
+            // Prefer low sentiment words.
+            var sentiment_map = {'terrible': -2, 'bad': -1, 'okay': 0, 'good': 1, 'amazing': 2};
+            var sentiment = sentiment_map[word];
+            
+            // Mean people prefer low sentiment.
+            // Utility = max_sentiment - sentiment.
+            return 2 - sentiment; // Terrible gets 4, Amazing gets 0.
+        }
+        return 1;
+    }, words);
+
+    // Convert utilities to probabilities (Softmax-like approach)
+    // Sum utilities to normalize? Or use them as weights.
+    // Since utilities are non-negative in our construction above:
+    var total_utility = sum(utilities);
+    var probs = map(function(u) { return u / total_utility; }, utilities);
+    
+    return categorical(probs, words);
+};
+
+// CONDITIONS
+George actually felt that Henry's cookie deserved 5 out of 5 hearts.
+condition(hearts('george') == 5)
+"Your cookie was amazing," George said to Henry.
+observe(said('george'), "amazing")
+
+// QUERIES
+Query 1: Based on what George said, how likely do you think it is that George's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+goal('george') == 'honest'
+Query 2: Based on what George said, how likely do you think it is that George's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+goal('george') == 'nice'
+Query 3: Based on what George said, how likely do you think it is that George's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+goal('george') == 'mean'
+
+var model = function() {
+    // 1. Determine George's Goal
+    // Prior over goals: equal probability for honest, nice, mean
+    var g = mem(function(person) {
+        return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+    })('george');
+    
+    // 2. Determine what George says based on Hearts and Goal
+    // Hearts is conditioned externally to 5.
+    var s = mem(function(person) {
+        // We need to access the conditioned value of hearts.
+        // In WebPPL, inside the model, we can call the function defined outside if it uses mem/condition logic correctly,
+        // but typically we pass values or rely on the global scope if using the provided template structure.
+        // However, looking at the template: condition(hearts('george') == 5) is outside.
+        // So inside the model, we should probably re-declare or assume 'hearts' is available?
+        // Actually, the standard pattern for these prompts is that 'hearts' is a function defined in the environment.
+        // But wait, the prompt asks to write the code. The 'condition' lines are part of the code I must write.
+        // The 'hearts' function must be defined.
+        
+        // Let's assume 'hearts' is a random variable drawn here if not conditioned?
+        // No, the prompt says "George actually felt... 5 hearts". This is a hard constraint.
+        // So we can just use 5.
+        var current_hearts = 5; 
+        
+        return say_distribution(current_hearts, g);
+    })('george');
+    
+    factor(s.score('amazing'));
+};
+
+// Definitions required for the model to run in the environment described by the prompt structure
+var hearts = function(person) {
+    // Default behavior if not conditioned, though it is conditioned in the script
+    return uniformDraw([1, 2, 3, 4, 5]);
+};
+
+var goal = function(person) {
+    // This function is used in the queries. It needs to return the value 'g' from the model.
+    // In WebPPL inference results, variables are accessed via the result object, 
+    // but the query syntax provided in the prompt uses function calls.
+    // We must link the query functions to the model variables.
+    // However, usually in these tasks, we define the model variables and the queries are evaluated against the posterior.
+    // The prompt's query syntax: goal('george') == 'honest' implies 'goal' is a function returning the goal.
+    // We can't easily make 'goal' a function that looks up the model state without passing context.
+    // BUT, looking at the previous examples (e.g. obj == "blue square"), the queries are often simple expressions.
+    // In the example: "obj == 'blue square'". 'obj' was a variable in the model.
+    // Here, 'goal' is a function in the query line.
+    // This suggests 'goal' should be a variable in the model, or we need to wrap the query.
+    // However, the prompt requires me to output the code block exactly matching the query format if possible, 
+    // or implement the logic such that it works.
+    
+    // Correction: The prompt provides the Query lines. I cannot change them. 
+    // I must ensure 'goal' and 'hearts' are available or the model structure supports them.
+    // If I define 'goal' as a function in the global scope, it won't know about the specific execution instance.
+    // Standard WebPPL usage for these prompts:
+    // The variables inside the model (like 'g') are what we care about.
+    // The query `goal('george') == 'honest'` seems to imply `goal` is a function.
+    // Perhaps I should define `goal` inside the model? No, queries are outside.
+    
+    // Let's look at the "Speaker" example again.
+    // Model had `var obj = ...`. Query was `obj == ...`.
+    // Here, the query uses `goal('george')`.
+    // This implies `goal` is a function that takes a person.
+    // Inside the model, I should probably do:
+    // var goal_fn = function(p) { return g; } // if g corresponds to george.
+    // But `goal` is called in the query section which is technically outside the model closure in standard JS.
+    // However, in this specific evaluation framework, often the model variables are exposed.
+    
+    // Alternative interpretation: The user wants me to write the *content* of the code block.
+    // The `model` function is the core.
+    // I will define `goal` and `hearts` as functions that retrieve the values from the current execution context if possible, 
+    // OR, more likely, I should simply trust that the environment handles the mapping or I should use the variable names directly if the query allowed.
+    // But the query is fixed: `goal('george')`.
+    
+    // Let's assume the standard solution for this specific "Social Pragmatics" task type:
+    // The model defines `g` (goal) and `s` (said).
+    // The query `goal('george')` might be a placeholder for the variable `g`? 
+    // No, I must stick to the prompt's provided query lines.
+    // If I cannot change the query lines, I must make `goal` work.
+    // Maybe `goal` is not a function in my code, but the query expects it to be?
+    // Wait, if I look at the `hearts` condition: `condition(hearts('george') == 5)`.
+    // This implies `hearts` is a function.
+    
+    // I will define `goal` and `hearts` as functions that return the values associated with the person.
+    // Since there is only one person 'george' in this context, I can hardcode the lookup or use a memoized structure.
+    
+    return undefined; 
+};
+
+// Refined Model Structure for the final output:
+// I will place the definitions of `hearts` and `goal` before the conditions/queries if the format allows, 
+// but the format puts Conditions first. 
+// Actually, the prompt asks me to write the code. The snippet provided in the prompt shows where things go.
+// I will provide the full code block including helper functions.
+
+var say_distribution = function(hearts, goal) {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var utilities = map(function(word) {
+        var accuracy = literal_meaning({word: word, hearts: hearts});
+        if (goal == 'honest') {
+            return accuracy; 
+        } else if (goal == 'nice') {
+            var sentiment_map = {'terrible': -2, 'bad': -1, 'okay
+<END_SCRATCHPAD>

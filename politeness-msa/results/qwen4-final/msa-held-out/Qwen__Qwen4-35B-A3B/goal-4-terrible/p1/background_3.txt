@@ -1,0 +1,106 @@
+# score: 7.0
+<START_SCRATCHPAD>
+Frank played a cello solo at a concert. Albert heard the solo and formed a genuine feeling about it, rated on a scale from 1 heart (worst) to 5 hearts (best). This is Albert's true internal assessment of the solo quality.
+
+When Frank asks "How was my solo?", Albert must choose a goal that shapes what he says. His goal can be honest (report his true feelings accurately), nice (say something positive regardless of his true feelings, perhaps to spare Frank's feelings or because he senses Frank wants encouragement), or mean (deliberately say something negative even if he didn't truly feel that way, perhaps out of malice or a desire to bring Frank down). Each goal has some prior probability before hearing anything.
+
+Given his goal and his true hearts rating, Albert chooses an utterance from the set {terrible, bad, okay, good, amazing}. The mapping from hearts to words uses the literal_meaning function: each word has a prototype hearts value (terrible ≈ 1, bad ≈ 2, okay ≈ 3, good ≈ 4, amazing ≈ 5), and the speaker selects the word whose literal meaning best matches his desired communicative effect given his goal.
+
+An honest speaker picks the word whose prototype hearts value is closest to his actual hearts. A nice speaker shifts toward more positive words than his true feeling warrants — he might pick a word one or two levels above his true rating to be encouraging. A mean speaker shifts toward more negative words than his true feeling warrants — he might pick a word one or two levels below his true rating to be hurtful.
+
+Albert's utterance is observed by Frank (and by us as listeners). From observing the utterance, we can reason backward about Albert's goal using pragmatic inference: we consider which goals would have led Albert to produce this particular utterance given plausible true feelings. If Albert said "terrible" but we know his true feeling was 4 hearts (good), then being honest seems very unlikely (an honest person with 4 hearts would say "good"), being nice seems very unlikely (a nice person wouldn't say something so negative), and being mean becomes quite likely (only someone deliberately trying to hurt would say "terrible" when they actually felt it was good).
+
+The key causal chain is: true_hearts → (goal determines how hearts maps to utterance) → utterance. We observe both the true hearts (conditioned at 4) and the utterance ("terrible"), and infer the goal.
+
+- alberts_hearts
+- albert_goal
+  - depends on: prior over goals
+- albert_said_about_solo
+  - depends on: alberts_hearts, albert_goal, literal_meaning
+</END_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- alberts_hearts
+
+- albert_goal
+
+- albert_said_about_solo
+  - depends on: alberts_hearts, albert_goal, literal_meaning
+</END_CONCEPT_TRACE>
+
+```webppl
+var alberts_hearts = function(solo) {
+  return mem(function() {
+    return categorical([0.05, 0.15, 0.3, 0.3, 0.2], [1, 2, 3, 4, 5])
+  })
+}
+
+var albert_goal = function() {
+  return mem(function() {
+    return categorical([0.6, 0.3, 0.1], ['honest', 'nice', 'mean'])
+  })
+}
+
+var utterance_from_hearts_and_goal = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var prototypes = [1, 2, 3, 4, 5]
+  
+  if (goal === 'honest') {
+    // Pick the word whose prototype is closest to hearts
+    var distances = map(function(p) { return Math.abs(p - hearts) }, prototypes)
+    var idx = argMin(function(d) { return d }, distances)
+    return words[idx]
+  } else if (goal === 'nice') {
+    // Shift upward: add noise favoring positive words
+    // Weight words by how much more positive they are than true feeling
+    var weights = mapIndexed(function(i, w) {
+      var shift = prototypes[i] - hearts
+      if (shift >= 0) return Math.exp(shift * 0.5)
+      else return Math.exp(shift * 1.5)
+    }, words)
+    var total = sum(weights)
+    var probs = map(function(w) { return w / total }, weights)
+    return categorical(probs, words)
+  } else { // mean
+    // Shift downward: weight words that are more negative than true feeling
+    var weights = mapIndexed(function(i, w) {
+      var shift = hearts - prototypes[i]
+      if (shift >= 0) return Math.exp(shift * 0.5)
+      else return Math.exp(shift * 1.5)
+    }, words)
+    var total = sum(weights)
+    var probs = map(function(w) { return w / total }, weights)
+    return categorical(probs, words)
+  }
+}
+
+var albert_said_about_solo = function(args) {
+  var hearts = alberts_hearts(args.solo)
+  var goal = albert_goal()
+  return Infer({method: 'enumerate', model: function() {
+    var utterance = utterance_from_hearts_and_goal(hearts, goal)
+    return utterance
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Albert actually felt that Frank's solo deserved 4 out of 5 hearts.
+  condition(alberts_hearts('franks_solo') == 4)
+  // "Your solo was terrible," Albert said to Frank.
+  observe(albert_said_about_solo({solo: 'franks_solo'}), "terrible")
+
+  // QUERIES
+  // Query 1: Based on what Albert said, how likely do you think it is that Albert's goal was to be honest?
+  var q1 = albert_goal() == "honest"
+  // Query 2: Based on what Albert said, how likely do you think it is that Albert's goal was to be nice?
+  var q2 = albert_goal() == "nice"
+  // Query 3: Based on what Albert said, how likely do you think it is that Albert's goal was to be mean?
+  var q3 = albert_goal() == "mean"
+
+  return {q1: q1, q2: q2, q3: q3}
+}
+
+Infer({method: 'rejection', samples: 1000, model: model})
+```
+<END_SCRATCHPAD>

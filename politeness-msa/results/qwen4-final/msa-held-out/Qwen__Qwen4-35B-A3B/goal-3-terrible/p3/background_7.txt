@@ -1,0 +1,130 @@
+# score: 10.0
+<START_SCRATCHPAD>
+In this scenario, Larry reads Matt's review and is asked for feedback. Larry has a private feeling about the quality of the review (on a 1–5 heart scale), and then chooses what to say to Matt based on that feeling and his communicative goal.
+
+Larry's true feeling about the review is drawn from a prior over heart values (1 through 5). This represents how Larry genuinely evaluated the review before any social considerations.
+
+Larry has a communicative goal that influences what he says. His goal can be "honest" (he wants to accurately convey his opinion), "nice" (he wants to spare Matt's feelings), or "mean" (he wants to hurt Matt's feelings or be deliberately harsh). The prior over goals may depend somewhat on context — for instance, when someone asks "How was my review?", there might be a baseline tendency toward being nice or honest rather than mean.
+
+Given Larry's true hearts and his goal, Larry selects an utterance from the set {terrible, bad, okay, good, amazing}. A pragmatic speaker model determines this selection: if Larry's goal is honest, his utterance distribution centers around the word that best matches his true hearts (using literal_meaning to map words to hearts). If his goal is nice, he tends to shift upward — saying something more positive than he truly feels, especially if his true feeling is negative or middling. If his goal is mean, he tends to shift downward — saying something more negative than he truly feels, especially if his true feeling is positive or middling. The degree of distortion depends on the gap between his true feeling and the extreme options.
+
+A listener (Matt) who hears the utterance would reason backward: given what Larry said, what are the likely combinations of Larry's true hearts and goal? Since we condition on Larry actually having 3 hearts, we know his true feeling, but the utterance "terrible" is surprising under honesty (since 3 hearts maps most naturally to "okay"). This mismatch makes it more likely that Larry's goal was not purely honest — perhaps he was being mean (exaggerating negativity) or had some other motivation.
+
+The key inference is: given the observed utterance and the known true hearts, update beliefs about which goal (honest, nice, mean) is most likely by reasoning about how each goal would produce that utterance given those hearts.
+
+Concepts and dependencies:
+- larry_hearts: Larry's true feeling about the review (1-5 hearts), independent draw
+- larry_goal_prior: Prior distribution over Larry's communicative goal
+- larry_utterance_distribution: Given hearts and goal, the distribution over what Larry could say
+- larry_said: The function representing Larry's utterance choice, used with observe()
+- larry_goal: Larry's actual goal, queried after conditioning
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- larry_hearts
+  - independent prior over 1-5 hearts
+
+- larry_goal_prior
+  - independent prior over goals: honest, nice, mean
+
+- larry_utterance_distribution
+  - depends on: larry_hearts, larry_goal_prior
+
+- larry_said
+  - depends on: larry_utterance_distribution
+
+- larry_goal
+  - depends on: larry_goal_prior, larry_said
+</START_CONCEPT_TRACE>
+
+Now here is the WebPPL code:
+
+```javascript
+// FUNCTIONS
+
+var larry_hearts = cache(function() {
+  return mem(function(hearts) {
+    var heart_options = [1, 2, 3, 4, 5]
+    var heart_probs = [1/5, 1/5, 1/5, 1/5, 1/5]
+    return categorical(heart_probs, heart_options)
+  })
+})
+
+var larry_goal_prior = cache(function() {
+  return mem(function(goal) {
+    var goals = ['honest', 'nice', 'mean']
+    var goal_probs = [0.4, 0.4, 0.2]
+    return categorical(goal_probs, goals)
+  })
+})
+
+var larry_utterance_distribution = cache(function(args) {
+  var hearts = larry_hearts('larry')
+  var goal = larry_goal_prior(args.speaker)
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var utterance_hearts = [1, 2, 3, 4, 5]
+  
+  // Compute probability of each utterance based on goal and true hearts
+  var probs = mapIndexed(function(i, utt) {
+    var target_hearts = utterance_hearts[i]
+    var match_score = literal_meaning({word: utt, hearts: hearts})
+    
+    if (goal === 'honest') {
+      // Honest: say what matches your true feeling, with some noise
+      var log_prob = Math.pow(match_score, 3)
+      return log_prob + 0.01
+    } else if (goal === 'nice') {
+      // Nice: shift upward - prefer more positive utterances
+      // Weight by how positive the utterance is, modulated by match
+      var positivity = target_hearts / 5
+      var log_prob = Math.pow(match_score, 1) * Math.pow(positivity, 2)
+      return log_prob + 0.01
+    } else {
+      // Mean: shift downward - prefer more negative utterances
+      var negativity = (6 - target_hearts) / 5
+      var log_prob = Math.pow(match_score, 1) * Math.pow(negativity, 2)
+      return log_prob + 0.01
+    }
+  }, utterances)
+  
+  // Normalize
+  var total = sum(probs)
+  var normalized = map(function(p) { return p / total }, probs)
+  
+  return categorical(normalized, utterances)
+})
+
+var larry_said = cache(function(args) {
+  return larry_utterance_distribution(args)
+})
+
+// MODEL
+
+var model = function() {
+  // Draw latent variables
+  larry_hearts('larry')
+  larry_goal_prior('larry')
+  
+  // CONDITIONS
+  // Larry actually felt that Matt's review deserved 3 out of 5 hearts.
+  condition(larry_hearts('larry') == 3)
+  
+  // "Your review was terrible," Larry said to Matt.
+  observe(larry_said({speaker: 'larry', listener: 'matt'}), "terrible")
+  
+  // QUERIES
+  // Query 1: How likely do you think it is that Larry's goal was to be honest?
+  var q1 = larry_goal_prior('larry') == "honest"
+  
+  // Query 2: How likely do you think it is that Larry's goal was to be nice?
+  var q2 = larry_goal_prior('larry') == "nice"
+  
+  // Query 3: How likely do you think it is that Larry's goal was to be mean?
+  var q3 = larry_goal_prior('larry') == "mean"
+  
+  return {q1: q1, q2: q2, q3: q3}
+}
+
+Infer({method: 'rejection', samples: 10000, model: model})
+```
+<END_SCRATCHPAD>

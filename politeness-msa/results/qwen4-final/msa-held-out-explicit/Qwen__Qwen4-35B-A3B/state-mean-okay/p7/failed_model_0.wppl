@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp99tu5588.wppl:104
+
+103|     // "Your movie was okay," Kyle said to James.
+104|     observe(kyle_said(), "okay")
+     ----^
+105|
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on Frank et al. RSA models of politeness and communication goals
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Kyle saw James's movie and formed a genuine feeling about it, 
+    // captured as a number of hearts from 1 (terrible/worst) to 5 (amazing/best).
+    var kyle_true_hearts = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Kyle has three communicative goals whose relative strengths vary by person and situation.
+    // Goal weights are drawn from a symmetric Dirichlet distribution (concentration = 1).
+    var goal_weights = mem(function() {
+      var raw = mapN(function(i) { return gamma(1, 1) }, 3)
+      var total = sum(raw)
+      return {
+        honesty: raw[0] / total,
+        niceness: raw[1] / total,
+        meanness: raw[2] / total
+      }
+    })
+
+    // Whether the meanness goal dominates Kyle's other goals
+    var wanted_to_be_mean = function(person) {
+      var gw = goal_weights()
+      return gw.meanness > gw.honesty && gw.meanness > gw.niceness
+    }
+
+    // Each utterance maps to a typical heart value on a 1-5 scale
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts_map = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Utility of saying a particular utterance given true hearts and goal weights.
+    // Honesty: closeness of utterance hearts to true hearts (higher when close).
+    // Niceness: prefer saying something better than truth (makes James feel good).
+    // Meanness: prefer saying something worse than truth (makes James feel bad).
+    var utterance_utility = function(utt, true_hearts, gw) {
+      var utt_h = utterance_hearts_map[utt]
+      var honesty_score = -Math.abs(utt_h - true_hearts)
+      var niceness_score = utt_h - true_hearts
+      var meanness_score = true_hearts - utt_h
+      return gw.honesty * honesty_score + gw.niceness * niceness_score + gw.meanness * meanness_score
+    }
+
+    // Kyle's utterance distribution: softmax over utilities with temperature parameter
+    var kyle_said = function() {
+      var gw = goal_weights()
+      var true_hearts = kyle_true_hearts()
+      var temperature = 1.0
+      var utils = map(function(u) {
+        return utterance_utility(u, true_hearts, gw) / temperature
+      }, utterances)
+      var maxU = max(function(x) { return x }, utils)
+      var shifted = map(function(u) { return Math.exp(u - maxU) }, utils)
+      var total = sum(shifted)
+      var probs = map(function(s) { return s / total }, shifted)
+      return categorical(probs, utterances)
+    }
+
+    // CONDITIONS
+    // Kyle wanted to be mean.
+    condition(wanted_to_be_mean('kyle'))
+    // "Your movie was okay," Kyle said to James.
+    observe(kyle_said(), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Kyle actually felt about James's movie?
+    return {
+      query1: kyle_true_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+```
+<END_WEBPPL_MODEL>

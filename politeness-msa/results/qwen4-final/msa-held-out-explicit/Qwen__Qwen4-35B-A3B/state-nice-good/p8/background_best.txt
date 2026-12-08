@@ -1,0 +1,118 @@
+<START_SCRATCHPAD>
+Tom gave a tap dance performance, and Bill watched it. Bill's actual feeling about the dance is drawn on a scale from 1 heart (terrible) to 5 hearts (amazing), with a uniform prior over these five levels — before seeing the dance we have no reason to expect any particular rating.
+
+Bill has three communicative goals whose relative weights vary from person to person: being honest (saying what he truly felt), being nice (saying something that makes Tom feel good), and being mean (saying something that makes Tom feel bad). These goal weights are drawn once for Bill — for instance by sampling each goal's importance independently from a distribution such as a Dirichlet or independent gammas — so they stay fixed throughout the interaction.
+
+Given his actual feeling (in hearts) and his goal weights, Bill chooses one of five possible utterances: "terrible", "bad", "okay", "good", or "amazing". Each utterance corresponds to a position on the heart scale (utterance i corresponds to i hearts). The probability of choosing an utterance is determined by a softmax over the weighted combination of three components: (1) how well the utterance matches his true feeling, measured by literal_meaning at the utterance's heart level given his felt hearts; (2) how nice the utterance would be to Tom, which increases when the utterance's heart level exceeds his felt hearts (i.e., saying something better than you think); and (3) how mean the utterance would be, which increases when the utterance's heart level falls below his felt hearts. The goal weights scale the contribution of each component. A temperature parameter controls the overall randomness of the choice.
+
+We condition on two pieces of evidence: first, that Bill wanted to be nice (his niceness goal weight was high), and second, that Bill actually said "good" to Tom. From this we infer Bill's actual felt hearts — the idea being that if Bill genuinely felt the dance was amazing but still only said "good," Tom should update downward; conversely, if Bill felt it was merely okay but had strong niceness motivation, saying "good" is more explained by niceness than by honesty.
+
+The key inference is: given that Bill said "good" and we know he valued being nice, how many hearts did Bill actually feel? If Bill's niceness weight is very high, saying "good" could reflect either genuine positive feelings or a deliberate attempt to be kind regardless of true feelings. The model lets us weigh these explanations.
+
+Concept dependencies:
+- felt_hearts: Bill's actual feeling, uniform over {1,2,3,4,5}
+- goal_weights: Bill's honesty, niceness, and meanness weights, drawn from a distribution
+- wanted_to_be_nice: whether Bill's niceness weight is high (conditioned on)
+- utterance_distribution: distribution over utterances given felt_hearts and goal_weights, using literal_meaning and a softmax
+- said: the utterance Bill produced, drawn from utterance_distribution (observed as "good")
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- felt_hearts
+- goal_weights
+- wanted_to_be_nice
+  - depends on: goal_weights
+- utterance_distribution
+  - depends on: felt_hearts, goal_weights
+- said
+  - depends on: utterance_distribution
+</END_CONCEPT_TRACE>
+
+```webppl
+// Helper: sample a point on the simplex via independent gamma draws
+var sampleDirichlet = function(concentrations) {
+    var gammas = map(function(c) { return Math.exp(gaussian(0, 1)) * c }, concentrations);
+    var total = sum(gammas);
+    return map(function(g) { return g / total }, gammas);
+};
+
+// felt_hearts: Bill's actual feeling about the dance, 1-5 hearts, uniform prior
+var felt_hearts = function() {
+    return mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5]);
+    })();
+};
+
+// goal_weights: [honesty, niceness, meanness] drawn from a Dirichlet
+var goal_weights = function() {
+    return mem(function() {
+        return sampleDirichlet([1, 1, 1]);
+    })();
+};
+
+// wanted_to_be_nice: checks if niceness weight is relatively high
+var wanted_to_be_nice = function(person) {
+    var w = goal_weights();
+    // Niceness is the second element; "wanted to be nice" means niceness weight > average
+    var avg = mean(w);
+    return w[1] > avg;
+};
+
+// utterance_distribution: given felt hearts and goal weights, compute distribution over utterances
+var utterance_distribution = function(felt_h, weights) {
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+    var utterance_hearts = [1, 2, 3, 4, 5];
+    var honesty_w = weights[0];
+    var niceness_w = weights[1];
+    var meanness_w = weights[2];
+    var temperature = 1.0;
+
+    var log_probs = mapIndexed(function(i, u) {
+        var u_hearts = utterance_hearts[i];
+        // Honesty: how well does this utterance match true feeling?
+        var honesty_score = literal_meaning({word: u, hearts: felt_h});
+        // Niceness: higher when utterance is more positive than true feeling
+        var niceness_score = (u_hearts - felt_h) / 4.0; // normalized 0-1 range roughly
+        var niceness_utility = Math.max(0, niceness_score);
+        // Meanness: higher when utterance is more negative than true feeling
+        var meanness_score = (felt_h - u_hearts) / 4.0;
+        var meanness_utility = Math.max(0, meanness_score);
+
+        var utility = honesty_w * honesty_score + niceness_w * niceness_utility + meanness_w * meanness_utility;
+        return utility / temperature;
+    }, utterances);
+
+    // Softmax
+    var max_lp = max(function(x){return x}, log_probs);
+    var exp_vals = map(function(lp) { return Math.exp(lp - max_lp) }, log_probs);
+    var total = sum(exp_vals);
+    var probs = map(function(e) { return e / total }, exp_vals);
+
+    return categorical(probs, utterances);
+};
+
+// said: the utterance Bill produces
+var said = function(args) {
+    var fh = felt_hearts();
+    var gw = goal_weights();
+    return utterance_distribution(fh, gw);
+};
+
+var model = function() {
+    var fh = felt_hearts();
+    var gw = goal_weights();
+
+    // Condition: Bill wanted to be nice
+    condition(wanted_to_be_nice('bill'));
+
+    // Observe: Bill said "good"
+    observe(said({speaker: 'bill', listener: 'tom'}), "good");
+
+    return {
+        felt_hearts: fh
+    };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

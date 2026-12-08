@@ -1,0 +1,98 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmptm1y4euj.wppl:105
+
+104|   // "Your movie was okay," Chris said to Sean.
+105|   observe(chris_said(), "okay")
+     --^
+106|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+
+  // Helper: map from evaluative words to heart levels (1-5 scale)
+  var word_to_hearts = function(word) {
+    if (word == 'terrible') return 1;
+    if (word == 'bad') return 2;
+    if (word == 'okay') return 3;
+    if (word == 'good') return 4;
+    if (word == 'amazing') return 5;
+    return 0;
+  };
+
+  // The set of possible utterances
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+  // Chris's true feeling about the movie (hearts 1-5)
+  var chris_hearts = mem(function(person) {
+    return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]});
+  });
+
+  // Chris's goal weights for honesty, niceness, and meanness
+  // Each weight is drawn independently from a prior distribution
+  // Gamma(shape=2, scale=0.2) has mean ~0.4, allows variation in how much each goal matters
+  var chris_goal_weight = mem(function(goal) {
+    return gamma({shape: 2, scale: 0.2});
+  });
+
+  // Compute utility of saying a given word, combining three goals
+  var utterance_utility = function(word) {
+    var hearts = chris_hearts('chris');
+
+    // Honesty: how well the word matches Chris's true feeling (via literal_meaning)
+    var honest_score = literal_meaning({word: word, hearts: hearts});
+
+    // Niceness: how positive the word is in absolute terms (makes listener feel good)
+    // "amazing"=5, "good"=4, "okay"=3, "bad"=2, "terrible"=1 -> normalize to 0-1
+    var nice_score = (word_to_hearts(word) - 1) / 4;
+
+    // Meanness: inverse of niceness (how much the word makes listener feel bad)
+    var mean_score = 1 - nice_score;
+
+    // Weighted combination of the three goal contributions
+    var w_honest = chris_goal_weight('honest');
+    var w_nice = chris_goal_weight('nice');
+    var w_mean = chris_goal_weight('mean');
+
+    return w_honest * honest_score + w_nice * nice_score + w_mean * mean_score;
+  };
+
+  // Chris chooses an utterance via softmax over utilities
+  var chris_said = function() {
+    var utilities = map(function(w) { return utterance_utility(w); }, utterances);
+    // Softmax: probability proportional to exp(utility)
+    var max_util = max(function(w) { return utterance_utility(w); }, utterances);
+    var shifted_utilities = map(function(u) { return Math.exp(u - max_util); }, utilities);
+    var total = sum(shifted_utilities);
+    var probs = map(function(u) { return u / total; }, shifted_utilities);
+    return categorical({vs: utterances, ps: probs});
+  };
+
+  // CONDITIONS
+  // Chris actually felt that Sean's movie deserved 3 out of 5 hearts.
+  condition(chris_hearts('chris') == 3)
+  // "Your movie was okay," Chris said to Sean.
+  observe(chris_said(), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Chris said, how likely do you think it is that Chris's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Chris said, how likely do you think it is that Chris's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Chris said, how likely do you think it is that Chris's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: chris_goal_weight('honest'),
+    query2: chris_goal_weight('nice'),
+    query3: chris_goal_weight('mean')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

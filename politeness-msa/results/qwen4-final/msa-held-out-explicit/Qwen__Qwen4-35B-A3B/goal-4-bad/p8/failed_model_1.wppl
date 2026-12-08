@@ -1,0 +1,110 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpa3fepw8r.wppl:117
+
+116|     // "Your poem was bad," Jenny said to Karen.
+117|     observe(jenny_said({speaker: 'jenny', listener: 'karen'}), "bad")
+     ----^
+118|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Jenny's true feeling about Karen's poem, on a scale from 1 heart (worst) to 5 hearts (best).
+    var jenny_hearts = mem(function({speaker}) {
+        return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5])
+    })
+
+    // Each of Jenny's three communicative goals has a weight that varies by person and situation.
+    // We use a stick-breaking construction with Beta distributions to generate weights that sum to 1.
+    var jenny_goal_weights = mem(function({speaker}) {
+        var w1 = beta(1, 1)
+        var w2_raw = beta(1, 1)
+        var w2 = w2_raw * (1 - w1)
+        var w3 = 1 - w1 - w2
+        return [w1, w2, w3]
+    })
+
+    // Available utterances Jenny could use
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // The distribution over what Jenny says, determined by her true feeling and goal weights.
+    // Honest: choose words matching the literal meaning of her true feeling.
+    // Nice: shift toward positive words regardless of true feeling.
+    // Mean: shift toward negative words regardless of true feeling.
+    var utterance_distribution = function({speaker}) {
+        var hearts = jenny_hearts({speaker: speaker})
+        var weights = jenny_goal_weights({speaker: speaker})
+        var honest_weight = weights[0]
+        var nice_weight = weights[1]
+        var mean_weight = weights[2]
+
+        // Probability of each utterance under each goal
+        var honest_probs = map(function(utt) {
+            return Math.max(literal_meaning({word: utt, hearts: hearts}), 0.01)
+        }, utterances)
+
+        var nice_probs = map(function(utt) {
+            return Math.max(literal_meaning({word: utt, hearts: 5}), 0.01)
+        }, utterances)
+
+        var mean_probs = map(function(utt) {
+            return Math.max(literal_meaning({word: utt, hearts: 1}), 0.01)
+        }, utterances)
+
+        // Normalize each set of probabilities to sum to 1
+        var normalize = function(probs) {
+            var total = sum(probs)
+            return map(function(p) { return p / total }, probs)
+        }
+
+        var h_norm = normalize(honest_probs)
+        var n_norm = normalize(nice_probs)
+        var m_norm = normalize(mean_probs)
+
+        // Weighted mixture of the three goal-driven distributions
+        return mapIndexed(function(i, _) {
+            return honest_weight * h_norm[i] + nice_weight * n_norm[i] + mean_weight * m_norm[i]
+        }, utterances)
+    }
+
+    // What Jenny actually said to Karen
+    var jenny_said = function({speaker, listener}) {
+        var probs = utterance_distribution({speaker: speaker})
+        return categorical(probs, utterances)
+    }
+
+    // Query function: returns the weight for a specific goal given all observed evidence
+    var jenny_goal_weight = function({goal}) {
+        var weights = jenny_goal_weights({speaker: 'jenny'})
+        var goal_index = goal === 'honest' ? 0 : goal === 'nice' ? 1 : 2
+        return weights[goal_index]
+    }
+
+    // CONDITIONS
+    // Jenny actually felt that Karen's poem deserved 4 out of 5 hearts.
+    condition(jenny_hearts({speaker: 'jenny'}) == 4)
+    // "Your poem was bad," Jenny said to Karen.
+    observe(jenny_said({speaker: 'jenny', listener: 'karen'}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jenny said, how likely do you think it is that Jenny's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: jenny_goal_weight({goal: 'honest'}),
+        query2: jenny_goal_weight({goal: 'nice'}),
+        query3: jenny_goal_weight({goal: 'mean'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

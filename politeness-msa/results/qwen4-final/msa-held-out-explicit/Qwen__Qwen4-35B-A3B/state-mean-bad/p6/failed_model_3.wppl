@@ -1,0 +1,88 @@
+/* ERROR:
+dist { params: { mu: 0.5, sigma: 0.2 } }
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // The overall cookie quality is drawn from a distribution representing general cookie quality (0 to 1 scale)
+  var cookie_quality = mem(function() {
+    return Math.max(0, Math.min(1, gaussian(0.5, 0.2)))
+  })
+
+  // Jake's actual feeling about the cookie on a scale from 1 heart (worst) to 5 hearts (best).
+  // Depends on how good the cookie actually was in terms of taste quality.
+  var hearts_felt_about_cookie = mem(function({person}) {
+    var q = cookie_quality()
+    // Map cookie quality to expected hearts with some individual variation
+    var expected_hearts = 1 + 4 * q
+    return Math.max(1, Math.min(5, gaussian(expected_hearts, 0.5)))
+  })
+
+  // Goal weights for honesty, niceness, and meanness. These vary by person and situation.
+  // Drawn as three independent uniform values normalized to sum to 1 (simplex-like).
+  var goal_weights = mem(function({person}) {
+    var raw_honesty = uniform(0.1, 1)
+    var raw_niceness = uniform(0.1, 1)
+    var raw_meanness = uniform(0.1, 1)
+    var total = raw_honesty + raw_niceness + raw_meanness
+    return {
+      honesty: raw_honesty / total,
+      niceness: raw_niceness / total,
+      meanness: raw_meanness / total
+    }
+  })
+
+  // Whether someone wanted to be mean (meanness weight is dominant among all goals)
+  var wanted_to_be_mean = function(person) {
+    var w = goal_weights({person: person})
+    return w.meanness > w.honesty && w.meanness > w.niceness
+  }
+
+  // The five possible utterances Jake could use
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Jake's pragmatic speaker model: chooses an utterance based on how well it serves
+  // each of his goals given his true feeling. Higher utility leads to higher probability.
+  var jake_said_to_kevin = function() {
+    return Infer({method: 'enumerate', model: function() {
+      var utt = uniformDraw(utterances)
+      var h = hearts_felt_about_cookie({person: 'jake'})
+      var lm = literal_meaning({word: utt, hearts: h})
+      var w = goal_weights({person: 'jake'})
+
+      // Honesty: choosing a word that accurately describes the feeling (higher lm = better)
+      var honesty_utility = lm
+
+      // Niceness: choosing a word that makes Kevin feel good (higher lm = better for niceness)
+      var niceness_utility = lm
+
+      // Meanness: choosing a word that makes Kevin feel bad (lower lm = better for meanness)
+      var meanness_utility = 1 - lm
+
+      // Combined utility weighted by goals
+      var combined_utility = w.honesty * honesty_utility +
+                            w.niceness * niceness_utility +
+                            w.meanness * meanness_utility
+      factor(combined_utility * 5)
+      return utt
+    }})
+  }
+
+  // CONDITIONS
+  // Jake wanted to be mean.
+  condition(wanted_to_be_mean('jake'))
+  // "Your cookie was bad," Jake said to Kevin.
+  observe(jake_said_to_kevin(), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Jake actually felt about Kevin's cookie?
+  return {
+    query1: hearts_felt_about_cookie({person: 'jake'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,156 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 96: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3987,
+  lineNumber: 96,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: map a word to its implied heart level (1-5 scale)
+var word_to_hearts = function(word) {
+  var mapping = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  return mapping[word]
+}
+
+// Justine's true feeling about Kelly's monologue (1-5 hearts)
+var true_hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Justine's dominant social goal when speaking
+var speaker_goals = cache(function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// How Justine chooses what to say given her true feeling and goal
+var speaker = cache(function({hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word = uniformDraw(words)
+    var goal = speaker_goals()
+    var word_hearts = word_to_hearts(word)
+    var match = literal_meaning({word: word, hearts: hearts})
+    var deviation = word_hearts - hearts
+
+    // Utility depends on which goal dominates
+    var utility = goal === 'honest' ? match :
+                  goal === 'nice' ? Math.max(deviation, 0) / 4 :
+                                    Math.max(-deviation, 0) / 4
+    factor(utility * 5)
+    return word
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Justine actually felt that Kelly's monologue deserved 4 out of 5 hearts.
+  condition(true_hearts('justine') == 4)
+  // "Your monologue was bad," Justine said to Kelly.
+  observe(speaker({hearts: true_hearts('justine')}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: Infer({method: 'enumerate', model: function() { var goals = speaker_goals(); return {honest: goals.honest > goals.nice && goals.honest > goals.mean}; }}).probability(function(x) {return x.honest}),
+    query2: Infer({method: 'enumerate', model: function() { var goals = speaker_goals(); return {nice: goals.nice > goals.honest && goals.nice > goals.mean}; }}).probability(function(x) {return x.nice}),
+    query3: Infer({method: 'enumerate', model: function() { var goals = speaker_goals(); return {mean: goals.mean > goals.honest && goals.nice > goals.mean}; }}).probability(function(x) {return x.mean})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait, I made errors in the query definitions. The `speaker_goals()` returns a string, not an object with `.honest`, `.nice`, `.mean` properties. But the translated expressions from the parse use exactly those property accesses. Let me re-examine...
+
+The parse says `var goals = speaker_goals(); return {honest: goals.honest > goals.nice && goals.honest > goals.mean}` — this implies `goals` should be an object with numeric fields for each goal dimension. This makes more sense conceptually too: each person has varying degrees of each goal, and the dominant one determines behavior. Let me fix `speaker_goals` to return such an object and adjust accordingly.
+
+<START_WEBPPL_MODEL>
+// Helper: map a word to its implied heart level (1-5 scale)
+var word_to_hearts = function(word) {
+  var mapping = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+  return mapping[word]
+}
+
+// Justine's true feeling about Kelly's monologue (1-5 hearts)
+var true_hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Justine's social goals when speaking: each goal has a strength (0 or 1 here)
+// Only one goal dominates at a time
+var speaker_goals = cache(function() {
+  var dominant = categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  return {
+    honest: dominant === 'honest' ? 1 : 0,
+    nice:   dominant === 'nice'   ? 1 : 0,
+    mean:   dominant === 'mean'   ? 1 : 0
+  }
+})
+
+// Which goal is dominant (helper for the speaker model)
+var dominant_goal = cache(function() {
+  var goals = speaker_goals()
+  return goals.honest >= goals.nice && goals.honest >= goals.mean ? 'honest' :
+         goals.nice >= goals.honest && goals.nice >= goals.mean ? 'nice' :
+                                                                  'mean'
+})
+
+// How Justine chooses what to say given her true feeling and goal
+var speaker = cache(function({hearts}) {
+  return Infer({method: 'enumerate', model: function() {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var word = uniformDraw(words)
+    var goal = dominant_goal()
+    var word_hearts = word_to_hearts(word)
+    var match = literal_meaning({word: word, hearts: hearts})
+    var deviation = word_hearts - hearts
+
+    // Utility depends on which goal dominates
+    var utility = goal === 'honest' ? match :
+                  goal === 'nice' ? Math.max(deviation, 0) / 4 :
+                                    Math.max(-deviation, 0) / 4
+    factor(utility * 5)
+    return word
+  }})
+})
+
+var model = function() {
+  // CONDITIONS
+  // Justine actually felt that Kelly's monologue deserved 4 out of 5 hearts.
+  condition(true_hearts('justine') == 4)
+  // "Your monologue was bad," Justine said to Kelly.
+  observe(speaker({hearts: true_hearts('justine')}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: Infer({method: 'enumerate', model: function() { var goals = speaker_goals(); return {honest: goals.honest > goals.nice && goals.honest > goals.mean}; }}).probability(function(x) {return x.honest}),
+    query2: Infer({method: 'enumerate', model: function() { var goals = speaker_goals(); return {nice: goals.nice > goals.honest && goals.nice > goals.mean}; }}).probability(function(x) {return x.nice}),
+    query3: Infer({method: 'enumerate', model: function() { var goals = speaker_goals(); return {mean: goals.mean > goals.honest && goals.mean > goals.nice}; }}).probability(function(x) {return x.mean})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

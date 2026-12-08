@@ -1,0 +1,103 @@
+# score: 7.0
+<START_SCRATCHPAD>
+The scenario involves a speaker (Matt) who attended a piano recital by Larry and is asked for their opinion. Matt has a private feeling about the performance, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is drawn from some prior distribution over the five heart levels.
+
+Matt also has a dispositional tendency toward being mean or nice. In this case, Matt wanted to be mean, meaning he has an incentive to misrepresent his true feelings — specifically, to say something worse than what he actually felt.
+
+When speaking, Matt chooses a word from the set {terrible, bad, okay, good, amazing}. Each word corresponds to a range of hearts via literal meanings: "terrible" maps best to 1 heart, "bad" to 2 hearts, "okay" to 3 hearts, "good" to 4 hearts, and "amazing" to 5 hearts. The function literal_meaning({word: w, hearts: h}) gives how well word w describes feeling h, between 0 and 1.
+
+A mean speaker distorts their message downward: they choose a word that underrepresents the true feeling. The probability of saying each word depends on both how literally appropriate it is and how much the speaker wants to distort in the negative direction. A mean speaker is more likely to pick words that are lower on the scale than warranted by their true feeling.
+
+Conversely, a nice speaker would distort upward or report honestly.
+
+Larry observes Matt's utterance but does not know Matt's true feeling or whether Matt was being mean. He must reason backward: given that Matt wanted to be mean and said "good," what did Matt actually feel? If Matt is mean and tends to say things worse than they feel, then hearing "good" suggests Matt actually felt better than "good" — perhaps "amazing." But the inference also depends on how strong the meanness distortion is and the prior over feelings.
+
+The model needs:
+- A prior over Matt's true feeling (hearts 1–5).
+- A binary variable for whether Matt wanted to be mean (conditioned to be true here).
+- A speaker model where Matt chooses a word based on his true feeling and his meanness disposition. A mean speaker shifts probability mass toward words that are lower on the scale relative to the literal meaning.
+- An observation of what Matt said ("good").
+
+The listener (Larry) reasons by conditioning on the observed utterance and the fact that Matt wanted to be mean, then inferring the posterior over Matt's true feeling.
+
+Key dependencies:
+- matt_felt_hearts depends on a prior distribution over hearts.
+- matt_said depends on matt_felt_hearts and wanted_to_be_mean.
+- The query asks for the posterior of matt_felt_hearts given the evidence.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- heartsPrior
+
+- wantedToBeMean
+  - depends on: (nothing, conditioned externally)
+
+- literalMeanings
+  - uses: literal_meaning
+
+- mattSaid
+  - depends on: heartsPrior, wantedToBeMean, literalMeanings
+
+- mattFeltHearts
+  - depends on: heartsPrior
+</START_CONCEPT_TRACE>
+
+```webppl
+// Prior over Matt's true feeling: 1 to 5 hearts, uniform
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+};
+
+// Words available to the speaker
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// How well each word matches each heart level
+var wordHeartScores = function(hearts) {
+  return map(function(w) {
+    return literal_meaning({word: w, hearts: hearts});
+  }, words);
+};
+
+// Speaker model: Matt chooses what to say given his true feeling and meanness
+var mattSaid = function(hearts, mean) {
+  var scores = wordHeartScores(hearts);
+  // Word indices: terrible=0, bad=1, okay=2, good=3, amazing=4
+  // Literal appropriateness for each word
+  var logProbs = mapIndexed(function(i, s) {
+    if (mean) {
+      // Mean speaker: boost lower-ranked words (distortion downward)
+      // Add bonus inversely proportional to word index (lower words get more boost)
+      var meannessBonus = 0.5 * (4 - i); // more bonus for lower-index (worse) words
+      return Math.exp(s * 3 + meannessBonus);
+    } else {
+      // Nice/honest speaker: just use literal meaning
+      return Math.exp(s * 3);
+    }
+  }, words);
+  var total = sum(logProbs);
+  var probs = map(function(x) { return x / total; }, logProbs);
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // Matt's true feeling
+  var hearts = mem(heartsPrior);
+
+  // Whether Matt wanted to be mean (conditioned externally)
+  var mean = mem(flip(0.5));
+  condition(mean === true);
+
+  // What Matt said
+  var said = sample(mattSaid(hearts, mean));
+
+  // Observe what Matt actually said
+  observe(mattSaid(hearts, mean), 'good');
+
+  return {
+    matt_felt_hearts: hearts
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

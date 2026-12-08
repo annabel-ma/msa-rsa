@@ -1,0 +1,92 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpw_2hzv03.wppl:103
+
+102|     // "Your presentation was terrible," Karen said to Jenny.
+103|     observe(karens_speech(), "terrible")
+     ----^
+104|
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act framework with social/pragmatic language use (e., Frank et al., politeness models)
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Karen's true feeling about the presentation, on a 1-5 heart scale.
+    // Presentations are moderately well-received, so we use a mildly positive prior centered around 3 hearts.
+    var karen_true_feeling_hearts = mem(function() {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.2, 0.4, 0.2, 0.1]})
+    })
+
+    // Whether Karen wants to be nice is an independent binary factor with roughly equal probability.
+    // This influences her word choice but not her actual felt evaluation.
+    var karen_wanted_to_be_nice = mem(function() {
+      return flip(0.5)
+    })
+
+    // Given the true feeling and niceness desire, produces a distribution over five words.
+    // Uses literal_meaning to score how well each word matches the true feeling.
+    // If Karen wants to be nice, she inflates her utterance upward — shifting toward more positive words.
+    // If she does not want to be nice, she speaks honestly matching her true feeling.
+    var word_for_hearts = mem(function() {
+      var hearts = karen_true_feeling_hearts()
+      var nice = karen_wanted_to_be_nice()
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      if (nice) {
+        // When being nice, inflate the perceived hearts by adding a moderate shift (up to 2 levels).
+        // The inflation amount varies: sometimes 1 level up, sometimes 2 levels up.
+        var inflation = uniformDraw([1, 2])
+        var inflated_hearts = Math.min(hearts + inflation, 5)
+        // Score each word by how well it describes the inflated feeling
+        var scores = map(function(word) {
+          return literal_meaning({word: word, hearts: inflated_hearts})
+        }, words)
+        // Add small additive noise for natural variation, clamped to stay non-negative
+        var noisy_scores = map(function(s) {
+          return Math.max(0.001, s + gaussian(0, 0.05))
+        }, scores)
+        return categorical({vs: words, ps: noisy_scores})
+      } else {
+        // When not being nice, speak honestly based on true feeling
+        var scores = map(function(word) {
+          return literal_meaning({word: word, hearts: hearts})
+        }, words)
+        // Add small additive noise for natural variation, clamped to stay non-negative
+        var noisy_scores = map(function(s) {
+          return Math.max(0.001, s + gaussian(0, 0.05))
+        }, scores)
+        return categorical({vs: words, ps: noisy_scores})
+      }
+    })
+
+    // Returns the distribution over words Karen could say given her feeling and niceness.
+    var karens_speech = mem(function() {
+      return word_for_hearts()
+    })
+
+    // CONDITIONS
+    // Karen wanted to be nice.
+    condition(karen_wanted_to_be_nice())
+    // "Your presentation was terrible," Karen said to Jenny.
+    observe(karens_speech(), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Karen actually felt about Jenny's presentation?
+    return {
+      query1: karen_true_feeling_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

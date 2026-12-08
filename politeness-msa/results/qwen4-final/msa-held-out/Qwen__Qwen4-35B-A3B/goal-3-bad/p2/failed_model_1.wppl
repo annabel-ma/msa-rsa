@@ -1,0 +1,103 @@
+/* ERROR:
+Error: sample() expected a distribution but received ""bad"".
+    at original-msa-replication/node_modules/webppl/src/header.js:87
+
+86|     if (!dists.isDist(dist)) {
+87|       throw new Error('sample() expected a distribution but received \"' + JSON.stringify(dist) + '\".');
+    ------------^
+88|     }
+
+    at /tmp/tmptr3g_059.wppl:101
+
+100|     // Generate the utterance from the distribution determined by perceived hearts.
+101|     var said = sample(utteranceDistribution(perceived_hearts))
+     ---------------^
+102|
+*/
+<START_WEBPPL_MODEL>
+
+// Patrick's communicative goal model: inferring whether Patrick was honest, nice, or mean
+// based on his utterance "Your dance was bad" when he actually felt 3/5 hearts.
+
+var model = function() {
+
+    // The true feeling: how many hearts (1-5) the dance deserved in Patrick's mind.
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Prior over communicative goals: equally likely to be honest, nice, or mean.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    // The set of words Patrick could use to describe the dance.
+    var wordMeanings = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given the true feeling and the goal, compute what "effective hearts" Patrick
+    // uses when choosing a word. Honest speakers use their true feeling; nice speakers
+    // inflate it by +1 heart (to be kinder); mean speakers deflate it by -1 heart
+    // (to be harsher). Clamped to the valid range [1, 5].
+    var perceived_hearts_for_goal = function(hearts, goal) {
+        var shift = goal === 'nice' ? 1 : goal === 'mean' ? -1 : 0
+        return Math.min(Math.max(hearts + shift, 1), 5)
+    }
+
+    // Given the perceived hearts value, produce a distribution over words.
+    // Each word's probability is proportional to how well it literally describes
+    // that feeling level, raised to a temperature parameter to control sharpness.
+    var utteranceDistribution = function(perceived_hearts) {
+        var scores = map(function(word) {
+            return Math.pow(literal_meaning({word: word, hearts: perceived_hearts}), 3)
+        }, wordMeanings)
+        
+        // Add small epsilon to avoid division by zero
+        var total = sum(scores) + 1e-10
+        
+        // Normalize to create valid probability distribution
+        var probs = map(function(s) { return s / total }, scores)
+        
+        // Ensure probabilities sum to 1 (handle any floating point errors)
+        var prob_sum = sum(probs)
+        var normalized_probs = map(function(p) { return p / prob_sum }, probs)
+        
+        return categorical({vs: wordMeanings, ps: normalized_probs})
+    }
+
+    // --- Model ---
+
+    // Draw Patrick's true feeling about the dance (1 to 5 hearts).
+    var hearts = heartsPrior()
+
+    // Draw Patrick's communicative goal before speaking.
+    var goal = goalPrior()
+
+    // Compute the effective hearts Patrick uses given his goal distortion.
+    var perceived_hearts = perceived_hearts_for_goal(hearts, goal)
+
+    // Generate the utterance from the distribution determined by perceived hearts.
+    var said = sample(utteranceDistribution(perceived_hearts))
+
+    // CONDITIONS
+    // Patrick actually felt that Nathan's dance deserved 3 out of 5 hearts.
+    condition(hearts === 3)
+    // "Your dance was bad," Patrick said to Nathan.
+    observe(said, "bad")
+
+    // QUERIES
+    // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal === "honest",
+        query2: goal === "nice",
+        query3: goal === "mean"
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

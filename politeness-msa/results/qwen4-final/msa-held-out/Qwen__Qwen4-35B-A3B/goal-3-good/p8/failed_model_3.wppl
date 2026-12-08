@@ -1,0 +1,80 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp6t1yvw70.wppl:87
+
+86|   // "Your app was good," Colin said to Greg.
+87|   observe(colin_utterance_distribution(colins_hearts('colin'), goal), "good")
+    --^
+88|
+*/
+<START_WEBPPL_MODEL>
+// Colin's actual feeling about Greg's app, on a scale from 1 heart (worst) to 5 hearts (best).
+var colins_hearts = mem(function(who) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// The set of utterances Colin could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Colin's communicative goal prior: honest, nice, or mean.
+var colin_goal_prior = function() {
+  categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.3, 0.2]})
+}
+
+// How well each word describes a given number of hearts, measured empirically.
+// literal_meaning({word: 'good', hearts: 3}) returns how well that word describes
+// something with that many hearts (between 0 and 1).
+// Given Colin's true hearts and his communicative goal, compute the distribution over utterances.
+// Each goal shifts the perceived hearts level:
+//   - honest: follow the true feeling exactly
+//   - nice: shift upward (overestimate positively by 1 heart)
+//   - mean: shift downward (underestimate negatively by 1 heart)
+var colin_utterance_distribution = function(hearts, goal) {
+  var perceived_hearts = goal == 'nice' ? Math.min(hearts + 1, 5) :
+                        goal == 'mean' ? Math.max(hearts - 1, 1) :
+                        hearts
+
+  // Compute probabilities for each utterance based on how well it matches the perceived hearts
+  var probs = map(function(word) {
+    return literal_meaning({word: word, hearts: perceived_hearts})
+  }, utterances)
+
+  // Normalize to ensure valid distribution
+  var total = sum(probs)
+  var normalized_probs = map(function(p) { return p / total }, probs)
+
+  return categorical({vs: utterances, ps: normalized_probs})
+}
+
+var model = function() {
+  // Draw Colin's goal
+  var goal = colin_goal_prior()
+
+  // CONDITIONS
+  // Colin actually felt that Greg's app deserved 3 out of 5 hearts.
+  condition(colins_hearts('colin') == 3)
+  // "Your app was good," Colin said to Greg.
+  observe(colin_utterance_distribution(colins_hearts('colin'), goal), "good")
+
+  // QUERIES
+  // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

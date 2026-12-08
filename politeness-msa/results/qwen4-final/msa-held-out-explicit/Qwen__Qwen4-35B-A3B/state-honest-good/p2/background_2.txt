@@ -1,0 +1,102 @@
+# score: 0.0
+<START_SCRATCHPAD>
+Albert baked cookies and asked Frank how they tasted. Frank had just eaten one, so he formed a genuine impression of the cookie's quality on a hearts scale from 1 (terrible) to 5 (amazing). This true feeling is independent of what Frank decides to say.
+
+When Frank chooses what to tell Albert, he balances several communicative goals whose relative weights vary by person and situation: honesty (saying words that match his true feeling), niceness (saying words that make Albert feel good), and meanness (saying words that make Albert feel bad). In this case, Frank wanted to be honest, meaning the weight on honesty is high relative to the other goals.
+
+Given Frank's true feeling (hearts) and his goal weights, he selects one of five utterances — terrible, bad, okay, good, amazing — with probability proportional to how well each word matches his feeling (via literal_meaning) adjusted by the importance of each goal. A highly honest speaker will pick the word closest to their true rating; a nice speaker would shift upward; a mean speaker would shift downward.
+
+We then observe that Frank said "good." We want to reason backward: given that Frank valued honesty and chose the word "good," what was his actual felt hearts value? The pragmatic listener infers the hearts level by considering which hearts values would have made "good" a likely choice for an honest speaker.
+
+Concept dependencies:
+- frank_goal_weights determines the relative importance of honesty, niceness, and meanness for Frank in this situation.
+- frank_felt_hearts is Frank's true feeling about the cookie, drawn from a prior over 1–5 hearts.
+- frank_said depends on frank_felt_hearts and frank_goal_weights: it is a distribution over the five possible utterances, scored by how well each word describes the feeling weighted by goal importance.
+- frank_wanted_to_be_honest checks whether the honesty weight dominates Frank's goal profile.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- frank_goal_weights
+- frank_felt_hearts
+- frank_said
+  - depends on: frank_felt_hearts, frank_goal_weights
+- frank_wanted_to_be_honest
+  - depends on: frank_goal_weights
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper functions
+var argMax = function(f, ar){ return maxWith(f, ar)[0]; };
+var max = function(f, ar){ return maxWith(f, ar)[1]; };
+var argMin = function(f, ar){ return minWith(f, ar)[0]; };
+var min = function(f, ar){ return minWith(f, ar)[1]; };
+var mean = function(ar){ return sum(ar) / ar.length; };
+
+// Model
+var model = function(){
+
+  // Frank's goal weights: how much he cares about being honest, nice, and mean
+  var honesty_weight = mem(function(){ return Beta(2, 2)(); });
+  var niceness_weight = mem(function(){ return Beta(2, 2)(); });
+  var meanness_weight = mem(function(){ return Beta(2, 2)(); });
+
+  var frank_goal_weights = {
+    honesty: honesty_weight(),
+    niceness: niceness_weight(),
+    meanness: meanness_weight()
+  };
+
+  // Frank's true feeling about the cookie: 1 to 5 hearts
+  var frank_felt_hearts = mem(function(){
+    return uniformDraw([1, 2, 3, 4, 5]);
+  })();
+
+  // The five possible utterances and their heart-level associations
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var utterance_hearts = [1, 2, 3, 4, 5];
+
+  // What Frank says: choose utterance with probability proportional to
+  // how well each word matches his feeling, weighted by his goals.
+  // Honesty pushes toward the word matching his true feeling.
+  // Niceness pushes toward higher-rated words (making Albert feel good).
+  // Meanness pushes toward lower-rated words (making Albert feel bad).
+  var frank_said_dist = function(){
+    var log_probs = map(function(u){
+      var hearts_for_u = utterance_hearts[utterances.indexOf(u)];
+      // How literally accurate is this word for his true feeling
+      var accuracy = literal_meaning({word: u, hearts: frank_felt_hearts});
+      // Niceness: prefer words that are positive (higher hearts) regardless of truth
+      var niceness_score = hearts_for_u / 5;
+      // Meanness: prefer words that are negative (lower hearts) regardless of truth
+      var meanness_score = 1 - hearts_for_u / 5;
+      // Combined utility
+      var utility = frank_goal_weights.honesty * accuracy 
+                    + frank_goal_weights.niceness * niceness_score
+                    + frank_goal_weights.meanness * meanness_score;
+      return utility;
+    }, utterances);
+
+    // Convert utilities to probabilities via softmax-like normalization
+    var total = sum(log_probs);
+    var probs = map(function(lp){ return lp / total; }, log_probs);
+    return categorical(probs, utterances);
+  };
+
+  // Function to check if Frank wanted to be honest (honesty weight is dominant)
+  var frank_wanted_to_be_honest = function(){
+    return frank_goal_weights.honesty >= frank_goal_weights.niceness 
+           && frank_goal_weights.honesty >= frank_goal_weights.meanness;
+  };
+
+  // CONDITIONS
+  condition(frank_wanted_to_be_honest());
+  observe(frank_said_dist(), "good");
+
+  // QUERIES
+  Query 1: On a scale from 1 to 5 hearts, how do you think Frank actually felt about Albert's cookie?
+  return frank_felt_hearts;
+};
+
+Infer({method: 'rejection', samples: 10000, model: model});
+```
+<END_SCRATCHPAD>

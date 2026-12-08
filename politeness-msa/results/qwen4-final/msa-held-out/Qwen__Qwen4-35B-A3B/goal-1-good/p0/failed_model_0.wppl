@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpwvr7swc6.wppl:101
+
+100|     // "Your solo was good," Molly said to Kara.
+101|     observe(molly_said(), "good")
+     ----^
+102|
+*/
+<START_WEBPPL_MODEL>
+// Helper: maps a word to how well it describes a given number of hearts (0 to 1 scale).
+// Provided by the environment: literal_meaning({word: 'good', hearts: 4}) -> probability
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Molly's private evaluation of the solo on a hearts scale from 1 (worst) to 5 (best).
+    var molly_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Molly's communicative goal: honest (report truthfully), nice (spare feelings), or mean (be harsher).
+    var molly_goal = mem(function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    })
+
+    // The set of words Molly could use to describe the solo.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Molly's hearts rating and her goal, choose what word she says.
+    // For each candidate utterance, compute how well it matches the true hearts level
+    // adjusted by the goal, then sample proportionally with some noise.
+    var molly_said = mem(function() {
+        var hearts = molly_hearts()
+        var goal = molly_goal()
+
+        // Compute match scores for each utterance against the true hearts level.
+        var match_scores = map(function(utt) {
+            return literal_meaning({word: utt, hearts: hearts})
+        }, utterances)
+
+        // Adjust scores based on Molly's communicative goal.
+        var adjusted_scores = mapIndexed(function(i, score) {
+            if (goal == 'honest') {
+                // Honest: say what you truly think; use the match score directly.
+                return Math.pow(score, 3) + 0.01
+            } else if (goal == 'nice') {
+                // Nice: inflate positivity — boost positive words, suppress negative ones.
+                // This makes Molly say something more positive than she truly feels.
+                var positivity_boost = i / (utterances.length - 1)  // 0 for terrible, 1 for amazing
+                return Math.pow(score, 1.5) * (0.3 + 0.7 * positivity_boost) + 0.01
+            } else {
+                // Mean: deflate positivity — boost negative words, suppress positive ones.
+                // This makes Molly say something more negative than she might otherwise.
+                var negativity_boost = 1 - i / (utterances.length - 1)  // 1 for terrible, 0 for amazing
+                return Math.pow(score, 1.5) * (0.3 + 0.7 * negativity_boost) + 0.01
+            }
+        }, match_scores)
+
+        // Normalize to probabilities and sample.
+        var total = sum(adjusted_scores)
+        var probs = map(function(s) { return s / total }, adjusted_scores)
+        return categorical({vs: utterances, ps: probs})
+    })
+
+    // CONDITIONS
+    // Molly actually felt that Kara's solo deserved 1 out of 5 hearts.
+    condition(molly_hearts() == 1)
+
+    // "Your solo was good," Molly said to Kara.
+    observe(molly_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Molly said, how likely do you think it is that Molly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Molly said, how likely do you think it is that Molly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Molly said, how likely do you think it is that Molly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: molly_goal() == 'honest',
+        query2: molly_goal() == 'nice',
+        query3: molly_goal() == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

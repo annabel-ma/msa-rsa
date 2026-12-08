@@ -1,0 +1,109 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 123: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4867,
+  lineNumber: 123,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model of Stephanie's word choice given her true feeling and communicative goals
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of words Stephanie could use
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Stephanie's actual felt rating: how many hearts the cookie deserved (1-5 scale)
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each goal matters to Stephanie in this situation (0 to 1 scale)
+    // These are independent continuous values drawn from a bell-shaped prior centered around 0.5
+    var goal_weights = mem(function() {
+        return {
+            honest: (uniform(0, 1) + uniform(0, 1)) / 2,
+            nice: (uniform(0, 1) + uniform(0, 1)) / 2,
+            mean: (uniform(0, 1) + uniform(0, 1)) / 2
+        }
+    })
+
+    // Temperature parameter for softmax over word utilities
+    var temperature = 0.5
+
+    // Utility of saying each candidate word, given the true feeling and goal weights
+    // Uses literal_meaning which maps a word and hearts count to a 0-1 score
+    var word_utility = function(word) {
+        var h = hearts()
+        var gw = goal_weights()
+
+        // How well the word describes the true feeling (honesty component)
+        var honesty_score = literal_meaning({word: word, hearts: h})
+
+        // Niceness: how positively the word frames things relative to truth
+        // Using a higher hearts value makes the word seem more positive
+        var niceness_score = literal_meaning({word: word, hearts: 5})
+
+        // Meanness: how negatively the word frames things relative to truth
+        // Using a lower hearts value makes the word seem more negative
+        var meanness_score = 1 - literal_meaning({word: word, hearts: 1})
+
+        // Combined utility is weighted sum of all three goals
+        return gw.honest * honesty_score + gw.nice * niceness_score + gw.mean * meanness_score
+    }
+
+    // Stephanie's utterance: chosen via softmax over word utilities
+    // Returns a distribution so that observe() can be used on it
+    var stephanie_said = mem(function() {
+        var utilities = map(function(w) { return word_utility(w) }, words)
+        // Softmax selection
+        var max_util = Math.max.apply(null, utilities)
+        var exp_utilities = map(function(u) { return Math.exp((u - max_util) / temperature) }, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) { return e / total }, exp_utilities)
+        return categorical({ps: probs, vs: words})
+    })
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's cookie deserved 2 out of 5 hearts.
+    condition(hearts() === 2)
+
+    // "Your cookie was good," Stephanie said to Barbara.
+    observe(stephanie_said(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var gw = goal_weights()
+    var dominant_goal = argMax(function(g) { return gw[g] }, ['honest', 'nice', 'mean'])
+
+    return {
+        query1: dominant_goal === 'honest',
+        query2: dominant_goal === 'nice',
+        query3: dominant_goal === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+The key fix: `stephanie_said()` now returns `categorical({ps: probs, vs: words})`, which is a proper WebPPL distribution object. This means `observe(stephanie_said(), "good")` works correctly because `observe` expects a distribution as its first argument and calls `.score("good")` on it internally. Previously, the code was returning the result of calling the distribution (a plain string), which doesn't have a `.score` method.
+<END_WEBPPL_MODEL>

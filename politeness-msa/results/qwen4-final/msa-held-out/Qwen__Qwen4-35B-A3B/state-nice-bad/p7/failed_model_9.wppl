@@ -1,0 +1,87 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmptisrcinc.wppl:98
+
+97|     // "Your poem was bad," Mika said to Hailey.
+98|     observe(said_by_mika(), 'bad')
+    ----^
+99|
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the rational speech act framework with politeness/social considerations.
+
+var model = function() {
+    // Mika's true feeling about the poem, on a scale of 1 (worst) to 5 (best) hearts.
+    var hearts_about_poem = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Mika wanted to be nice (social motivation).
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // What Mika actually said, depending on true feeling and desire to be nice.
+    // A nice speaker shifts their word upward (more positive).
+    var said_by_mika = mem(function() {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var hearts = hearts_about_poem()
+        var is_nice = wanted_to_be_nice('mika')
+
+        // The base likelihood of each word given the true feeling,
+        // based on how well each word describes the feeling via literal_meaning.
+        var base_log_probs = map(function(word) {
+            return Math.log(literal_meaning({word: word, hearts: hearts}) + 0.01)
+        }, words)
+
+        // If Mika wants to be nice, add bonus for more positive words
+        // relative to the true feeling.
+        var niceness_adjustment = mapIndexed(function(i, word) {
+            if (!is_nice) return 0
+            // Word index i corresponds to positivity level i+1 (1..5), hearts is 1..5.
+            var shift = (i + 1) - hearts
+            return shift > 0 ? shift * 1.5 : 0
+        }, words)
+
+        // Combine base likelihoods with niceness adjustment using softmax.
+        var adjusted = mapIndexed(function(i, bp) {
+            return bp + niceness_adjustment[i]
+        }, base_log_probs)
+
+        // Normalize to get probabilities.
+        var max_adj = max(function(w) { return w }, adjusted)
+        var exp_vals = map(function(a) { return Math.exp(a - max_adj) }, adjusted)
+        var total = sum(exp_vals)
+        var probs = map(function(e) { return e / total }, exp_vals)
+
+        // Factor with the log-probability of the chosen word
+        var word_index = categorical({vs: _.range(words.length), ps: probs})
+        factor(adjusted[word_index])
+        return words[word_index]
+    })
+
+    // CONDITIONS
+    // Mika wanted to be nice.
+    condition(wanted_to_be_nice('mika'))
+
+    // "Your poem was bad," Mika said to Hailey.
+    observe(said_by_mika(), 'bad')
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Mika actually felt about Hailey's poem?
+    return {
+        query1: hearts_about_poem()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,137 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // Patrick's prior expectation about how good the poem might be, on a hearts scale from 1 (worst) to 5 (best).
+  var heartsPrior = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // The latent quality of the poem on a continuous scale. Higher quality poems tend to receive higher hearts ratings.
+  var poem_quality = mem(function() {
+    return gaussian(3, 1)
+  })
+
+  // Patrick's actual feeling about the poem, in hearts (1-5). Formed by combining his prior with the poem's quality.
+  var hearts = mem(function({poem}) {
+    var prior = heartsPrior()
+    var quality = poem_quality()
+    // Shift the prior toward the quality signal; weight quality more heavily since Patrick has actually read the poem.
+    var raw = 0.3 * prior + 0.7 * quality
+    // Clamp to the valid hearts range and round to nearest integer heart value.
+    return Math.min(Math.max(Math.round(raw), 1), 5)
+  })
+
+  // Patrick's communicative goal when answering Nathan's question.
+  // Prior: most people default toward being honest or nice rather than mean.
+  var goalPrior = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+  })
+
+  // The set of possible utterance words Patrick could use.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given Patrick's actual hearts rating and his communicative goal, what word does he say?
+  // An honest speaker picks the word whose literal meaning best matches his true feeling.
+  // A nice speaker shifts upward, preferring words that are more positive than his true feeling warrants.
+  // A mean speaker shifts downward, choosing words harsher than his true feeling justifies.
+  var speaker_said = mem(function({speaker, listener, word}) {
+    var h = hearts({poem: 'poem'})
+    var g = goalPrior()
+
+    // Compute a utility for saying each candidate word under each goal.
+    // literal_meaning returns how well a word describes a feeling given a number of hearts (0 to 1).
+    var wordUtilities = map(function(candidateWord) {
+      var matchScore = literal_meaning({word: candidateWord, hearts: h})
+      if (g === 'honest') {
+        // Honest: pick the word that best matches the true feeling.
+        return matchScore
+      } else if (g === 'nice') {
+        // Nice: boost positive words, especially when the true feeling is low.
+        var positivityBonus = (literal_meaning({word: candidateWord, hearts: 5}) - 0.5) * 2
+        return matchScore + 0.5 * positivityBonus
+      } else {
+        // Mean: boost negative words, especially when the true feeling is high.
+        var negativityBonus = (0.5 - literal_meaning({word: candidateWord, hearts: 1})) * 2
+        return matchScore + 0.5 * negativityBonus
+      }
+    }, words)
+
+    // Convert utilities to probabilities via softmax-like weighting.
+    var maxUtil = max(function(x) { return x }, wordUtilities)
+    var expUtilities = map(function(u) { return Math.exp(2 * (u - maxUtil)) }, wordUtilities)
+    var totalExp = sum(expUtilities)
+    var probs = map(function(eu) { return eu / totalExp }, expUtilities)
+
+    // Return as a distribution so that observe() can call .score() on it.
+    return Infer({method: 'enumerate', model: function() {
+      return categorical({vs: words, ps: probs})
+    }})
+  })
+
+  // CONDITIONS
+  // Patrick actually felt that Nathan's poem deserved 3 out of 5 hearts.
+  condition(hearts({poem: 'poem'}) == 3)
+  // "Your poem was good," Patrick said to Nathan.
+  observe(speaker_said({speaker: 'patrick', listener: 'nathan', word: 'good'}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  var g = goalPrior()
+  return {
+    query1: g == 'honest',
+    query2: g == 'nice',
+    query3: g == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

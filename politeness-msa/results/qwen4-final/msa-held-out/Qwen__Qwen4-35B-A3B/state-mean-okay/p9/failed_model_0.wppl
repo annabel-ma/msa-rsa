@@ -1,0 +1,102 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpjlz2j6p9.wppl:113
+
+112|     // "Your dance was okay," Bob said to John.
+113|     observe(bob_said, "okay")
+     ----^
+114|
+*/
+<START_WEBPPL_MODEL>
+// Source: Inspired by Frank, M.C. (2016) "Pragmatic language interpretation as probabilistic inference," and the literal_meaning helper from the WebPPL RSA framework.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The set of possible utterances Bob could use to describe the dance.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Bob's true feeling about the dance on a 1-to-5 heart scale (1=worst, 5=best).
+    // Prior: uniform over hearts since we have no strong prior about how good tap dances generally are.
+    var bob_true_feeling_prior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Whether Bob wanted to be mean (a dispositional tendency).
+    // Prior: roughly balanced between mean and kind.
+    var wanted_to_be_mean = function(person) {
+        return flip(0.5)
+    }
+
+    // Bob's actual felt hearts about John's dance.
+    var bob_felt_hearts = mem(function() {
+        return bob_true_feeling_prior()
+    })
+
+    // A pragmatic/mean speaker chooses an utterance based on their true feeling and their desire to be mean.
+    // When Bob wants to be mean, he is more likely to pick words that make John think the dance was worse than it actually was.
+    // We model this by shifting the weight toward lower-hearts words when Bob is mean.
+    var mean_speaker_utterance_distribution = function(hearts, is_mean) {
+        // Compute the probability of each utterance given Bob's true feeling and meanness.
+        // Use literal_meaning to get the base probability of each word for the true feeling,
+        // then modulate by meanness: if mean, boost lower-rated words and suppress higher-rated ones.
+        return Infer({method: 'enumerate', model: function() {
+            var utt = categorical({ps: [1, 1, 1, 1, 1], vs: utterances})
+            // Base likelihood: how well does this word match Bob's true feeling?
+            var lm = literal_meaning({word: utt, hearts: hearts})
+            // If Bob wants to be mean, add extra weight to words that rate LOWER than his true feeling.
+            // Map words to their implied heart values for comparison.
+            var word_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+            var implied_hearts = word_hearts[utt]
+            var is_understatement = implied_hearts < hearts ? 1 : 0
+            var is_overstatement = implied_hearts > hearts ? 1 : 0
+            // Factor in the base meaning match
+            factor(Math.log(lm + 0.01))
+            // If mean, boost understatement (saying something worse than truth) and penalize overstatement
+            if (is_mean) {
+                if (is_understatement) {
+                    factor(1.5) // Mean people prefer to understate
+                }
+                if (is_overstatement) {
+                    factor(-1.5) // Mean people avoid overstating
+                }
+            } else {
+                // Kind speakers stay closer to the truth; slight preference for accurate words
+                if (!is_understatement && !is_overstatement) {
+                    factor(0.5)
+                }
+            }
+            return utt
+        }})
+    }
+
+    // What Bob said depends on his true feeling and whether he wanted to be mean.
+    var bob_said = mem(function() {
+        var dist = mean_speaker_utterance_distribution(bob_felt_hearts(), wanted_to_be_mean('bob'))
+        return categorical({ps: dist.ps, vs: dist.vs})
+    })
+
+    // CONDITIONS
+    // Bob wanted to be mean.
+    condition(wanted_to_be_mean('bob'))
+    // "Your dance was okay," Bob said to John.
+    observe(bob_said, "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bob actually felt about John's dance?
+    return {
+        query1: bob_felt_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

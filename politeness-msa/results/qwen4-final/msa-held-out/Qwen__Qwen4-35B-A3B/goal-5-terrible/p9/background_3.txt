@@ -1,0 +1,118 @@
+# score: 6.0
+<START_SCRATCHPAD>
+The scenario involves a speaker (Zack) who has seen a movie and is asked by the filmmaker (Steven) for their opinion. Zack's true feeling about the movie is on a 1-to-5 heart scale, where 5 hearts means the best possible rating. The condition tells us Zack actually felt 5 out of 5 hearts — the movie was amazing in his view.
+
+However, Zack said "terrible," which is the most negative utterance available. This creates a large discrepancy between what Zack truly felt and what he communicated. We need to model why Zack might choose to say something so far from his true belief.
+
+Zack has a goal when speaking: he could be trying to be honest (truthfully conveying his feelings), nice (sparing Steven's feelings or telling him what he wants to hear), or mean (deliberately trying to hurt or deceive Steven). Each goal would lead to different speech behavior given his true 5-heart feeling.
+
+An honest speaker with 5 hearts would almost certainly say "amazing" or at least "good." A nice speaker might also say something positive, perhaps downplaying slightly but not calling it terrible. A mean speaker might deliberately lie and say something negative despite knowing it's good — perhaps to crush Steven's spirits or because they dislike him.
+
+Given that Zack said "terrible" while actually feeling 5 hearts, the pragmatic listener should strongly infer that Zack's goal was NOT honest or nice, and likely was mean. But we should model this probabilistically, allowing for small probabilities of unexpected behavior.
+
+The model structure:
+- Zack's true feeling (hearts): conditioned to be 5
+- Zack's goal: categorical over {honest, nice, mean} with some prior
+- Given the goal and the true feeling, Zack chooses an utterance according to a distribution that depends on how well the utterance matches his true feeling (for honest/nice goals) or goes against it (for mean goals)
+- We observe that Zack said "terrible"
+
+The utterance choices map onto the 5-heart scale using literal_meaning: "terrible" maps low (around 0 for 5 hearts), "bad" maps somewhat low, "okay" maps middle, "good" maps high, "amazing" maps very high.
+
+For an honest speaker, the probability of saying each word is proportional to how well that word describes their true feeling. For a nice speaker, there's a bias toward positive words regardless of true feeling. For a mean speaker, there's a bias toward negative words regardless of true feeling.
+
+<START_CONCEPT_TRACE>
+- zacks_hearts
+- zack_goal_prior
+- zack_said
+  - depends on: zacks_hearts, zack_goal_prior
+</START_CONCEPT_TRACE>
+</END_SCRATCHPAD>
+
+Here is my natural language description of the causal structure:
+
+---
+
+**Causal Model Description**
+
+Zack has a true feeling about Steven's movie, measured on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is drawn from a uniform prior over {1, 2, 3, 4, 5}, though here we condition it to be 5.
+
+Before speaking, Zack adopts a communicative goal. His goal is drawn from a categorical prior over three options: "honest," "nice," and "mean," each with equal probability (1/3) before any evidence.
+
+Given his true feeling and his goal, Zack selects an utterance from the set {"terrible", "bad", "okay", "good", "amazing"}. The probability of each utterance depends on how well it matches his true feeling under his goal:
+
+- **Honest goal**: Zack tries to accurately convey his feeling. The probability of saying a particular word is proportional to `literal_meaning({word: w, hearts: h})`, where h is his true feeling. Words that closely match his actual sentiment are more likely.
+
+- **Nice goal**: Zack tries to be kind or sparing. He biases toward positive utterances ("good," "amazing") regardless of his true feeling, but still gives some weight to accuracy. The probability of each word is a mixture: mostly driven by positivity, with a smaller component reflecting his true feeling.
+
+- **Mean goal**: Zack tries to be cruel or deceptive. He biases toward negative utterances ("terrible," "bad") regardless of his true feeling, perhaps to hurt Steven or manipulate him. The probability of each word is a mixture: mostly driven by negativity, with a smaller component reflecting his true feeling.
+
+We then observe that Zack said "terrible." The queries ask us to compute the posterior probability of each goal given this observation and the known true feeling of 5 hearts.
+
+---
+
+```webppl
+// Helper: get the utterance distribution for Zack given his hearts and goal
+
+var utteranceDist = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  // How well each word matches the true feeling
+  var matchProbs = map(function(w) { return literal_meaning({word: w, hearts: hearts}); }, words);
+  
+  if (goal === 'honest') {
+    // Proportional to how well the word matches the true feeling
+    var total = sum(matchProbs) + 0.01 * words.length; // small uniform floor
+    var probs = map(function(p) { return (p + 0.01) / total; }, matchProbs);
+    return categorical(probs, words);
+  } else if (goal === 'nice') {
+    // Bias toward positive words, with some weight on truth
+    // Positive words: good, amazing; neutral: okay; negative: bad, terrible
+    var niceWeights = [0.05, 0.1, 0.25, 0.3, 0.3]; // base preference for niceness
+    var combined = mapIndexed(function(i, p) {
+      return 0.6 * niceWeights[i] + 0.4 * (p + 0.01);
+    }, matchProbs);
+    var totalCombined = sum(combined);
+    var probs = map(function(c) { return c / totalCombined; }, combined);
+    return categorical(probs, words);
+  } else { // mean
+    // Bias toward negative words, with some weight on truth
+    var meanWeights = [0.3, 0.3, 0.25, 0.1, 0.05]; // base preference for meanness
+    var combined = mapIndexed(function(i, p) {
+      return 0.6 * meanWeights[i] + 0.4 * (p + 0.01);
+    }, matchProbs);
+    var totalCombined = sum(combined);
+    var probs = map(function(c) { return c / totalCombined; }, combined);
+    return categorical(probs, words);
+  }
+};
+
+var model = function() {
+  // Zack's true feeling about the movie
+  var hearts = mem(function() {
+    return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+  });
+  condition(hearts === 5);
+
+  // Zack's goal
+  var goal = mem(function() {
+    return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+  });
+
+  // Zack's utterance given hearts and goal
+  var said = memo(function() {
+    return Infer({method: 'enumerate', model: function() {
+      return utteranceDist(hearts, goal);
+    }});
+  });
+
+  observe(said, 'terrible');
+
+  return {
+    q1_honest: goal === 'honest',
+    q2_nice: goal === 'nice',
+    q3_mean: goal === 'mean'
+  };
+};
+
+Infer({method: 'rejection', samples: 5000, model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,147 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 91: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3390,
+  lineNumber: 91,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// Prior distribution over how many hearts someone feels about a monologue (1-5 scale)
+var actual_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// The set of possible utterances for describing quality
+var utterance_set = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Goal shift in heart-levels: honest = no shift, nice = +2 (overstate positively), mean = -2 (understate negatively)
+var goal_shift = function(goal) {
+  return goal == 'honest' ? 0 : goal == 'nice' ? 2 : -2
+}
+
+// Given actual hearts and a goal, compute probability of each utterance.
+// The goal shifts the perceived heart level; literal_meaning maps that shifted level to word probabilities.
+var utterance_probs = function(hearts, goal) {
+  var shifted = Math.max(1, Math.min(5, hearts + goal_shift(goal)))
+  var raw = map(function(word) {
+    return literal_meaning({word: word, hearts: shifted})
+  }, utterance_set)
+  // Normalize so probabilities sum to 1
+  var total = sum(raw)
+  return map(function(p) { return p / total }, raw)
+}
+
+var model = function() {
+  // Justine actually felt that Kelly's monologue deserved 4 out of 5 hearts.
+  var hearts = mem(actual_hearts_prior)
+  condition(hearts == 4)
+
+  // Draw Justine's communicative goal
+  var goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+  })
+
+  // "Your monologue was bad," Justine said to Kelly.
+  observe(categorical({vs: utterance_set, ps: utterance_probs(hearts, goal)}), "bad")
+
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 2000})
+viz(posterior)
+
+</START_WEBPPL_MODEL>
+
+Wait — the problem is that `condition(hearts == 4)` fails because with SMC, all particles are drawn first and then conditioned. If none of the 2000 particles happen to draw `hearts == 4`, they all get zero weight. But actually, with a uniform prior over 5 values and 2000 particles, we'd expect ~400 to have hearts==4. So that shouldn't be the issue...
+
+Let me re-read the error more carefully. The error says "All particles have zero weight" and points to `condition(hearts == 4)`. This could happen if `literal_meaning` returns 0 for all words when hearts=4 and goal='nice' (shifted to 6, clamped to 5), making the `observe` call fail for those particles, AND somehow all particles end up with zero weight.
+
+Actually wait — the real issue might be that `utterance_probs` can produce a zero probability for "bad" given certain combinations, causing `observe` to zero out those particles. But with honest goal and hearts=4, "bad" should still have some nonzero probability via `literal_meaning`.
+
+Hmm, let me reconsider. The actual problem might be simpler: maybe `literal_meaning` returns very small but nonzero values, or perhaps the combination of conditions makes everything zero. Let me look again...
+
+Actually, I think the issue might be that `literal_meaning` could return exactly 0 for some word/heart combinations, and if ALL words get 0 probability for a given (hearts, goal) pair, then `total` would be 0, causing division by zero → NaN probabilities → zero weight.
+
+But more likely, the fix needed is to ensure the model doesn't hard-condition on a continuous-like variable in a way that kills all particles. Since `hearts` is discrete (1-5), conditioning on `hearts == 4` should work fine with enough particles. 
+
+Let me reconsider: perhaps the issue is that `literal_meaning` returns 0 for "bad" at hearts=4 under all goals, making the observe impossible. Let me add noise/floor to the utterance probabilities to prevent zeros.
+
+<START_WEBPPL_MODEL>
+
+// Prior distribution over how many hearts someone feels about a monologue (1-5 scale)
+var actual_hearts_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// The set of possible utterances for describing quality
+var utterance_set = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Goal shift in heart-levels: honest = no shift, nice = +2 (overstate positively), mean = -2 (understate negatively)
+var goal_shift = function(goal) {
+  return goal == 'honest' ? 0 : goal == 'nice' ? 2 : -2
+}
+
+// Given actual hearts and a goal, compute probability of each utterance.
+// The goal shifts the perceived heart level; literal_meaning maps that shifted level to word probabilities.
+// We add a small floor to avoid zero probabilities.
+var utterance_probs = function(hearts, goal) {
+  var shifted = Math.max(1, Math.min(5, hearts + goal_shift(goal)))
+  var raw = map(function(word) {
+    return literal_meaning({word: word, hearts: shifted}) + 0.01
+  }, utterance_set)
+  // Normalize so probabilities sum to 1
+  var total = sum(raw)
+  return map(function(p) { return p / total }, raw)
+}
+
+var model = function() {
+  // Justine actually felt that Kelly's monologue deserved 4 out of 5 hearts.
+  var hearts = mem(actual_hearts_prior)
+  condition(hearts == 4)
+
+  // Draw Justine's communicative goal
+  var goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.5, 0.35, 0.15]})
+  })
+
+  // "Your monologue was bad," Justine said to Kelly.
+  observe(categorical({vs: utterance_set, ps: utterance_probs(hearts, goal)}), "bad")
+
+  // Query 1: Based on what Justine said, how likely do you think it is that Justine's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Justine said, how likely do you think it is that Justine's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Justine said, how likely do you think it is that Justine's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+
+var posterior = Infer({model: model, method: "SMC", particles: 2000})
+viz(posterior)
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

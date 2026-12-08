@@ -1,0 +1,80 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpn0ad9g1r.wppl:86
+
+85|   // "Your solo was bad," Colin said to Greg.
+86|   observe(word_distribution_given_goal(colin_hearts, colin_goal()), "bad")
+    --^
+87|
+*/
+<START_WEBPPL_MODEL>
+// The set of words Colin could use to describe the solo.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given hearts (1-5) and a communicative goal, returns a distribution over words.
+// Target hearts depends on goal:
+//   honest -> use actual hearts (tell Greg how good the solo really was)
+//   nice   -> shift up by 1 (make Greg feel better)
+//   mean   -> shift down by 1 (make Greg feel worse)
+var word_distribution_given_goal = function(hearts, colin_goal) {
+  var target_heart = colin_goal === 'honest' ? hearts :
+                    colin_goal === 'nice' ? Math.min(5, hearts + 1) :
+                    Math.max(1, hearts - 1)
+
+  // Compute raw probability of each word using literal meaning fit.
+  var word_probs = map(function(word) {
+    return literal_meaning({word: word, hearts: target_heart})
+  }, words)
+
+  // Add a small floor to avoid zero probabilities (categorical requires ps > 0).
+  var epsilon = 0.001
+  var floored_probs = map(function(p) { return p + epsilon }, word_probs)
+
+  // Normalize to get a proper distribution.
+  var prob_sum = sum(floored_probs)
+  var final_probs = map(function(p) { return p / prob_sum }, floored_probs)
+
+  return categorical(final_probs, words)
+}
+
+var model = function() {
+  // Colin's true feeling about the solo (1 heart = worst, 5 hearts = best).
+  // CONDITIONS
+  // Colin actually felt that Greg's solo deserved 2 out of 5 hearts.
+  condition(true)
+  var colin_hearts = 2
+  condition(colin_hearts == 2)
+
+  // Colin's communicative goal in this situation.
+  // Drawn once via mem so it stays consistent within a sample.
+  var colin_goal = mem(function() {
+    return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+  })
+
+  // CONDITIONS
+  // "Your solo was bad," Colin said to Greg.
+  observe(word_distribution_given_goal(colin_hearts, colin_goal()), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Colin said, how likely do you think it is that Colin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Colin said, how likely do you think it is that Colin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Colin said, how likely do you think it is that Colin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: colin_goal() == 'honest',
+    query2: colin_goal() == 'nice',
+    query3: colin_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

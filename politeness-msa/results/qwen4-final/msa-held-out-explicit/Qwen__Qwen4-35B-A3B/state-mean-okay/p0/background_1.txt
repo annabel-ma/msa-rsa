@@ -1,0 +1,71 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Victoria has just seen Jasmine's presentation and is asked by Jasmine how it was. Victoria's actual feeling about the presentation is drawn from a prior distribution over heart ratings (1 to 5 hearts), representing how good she genuinely thought the presentation was.
+
+Victoria has three communicative goals that influence her word choice: being honest (telling Jasmine the truth), being nice (making Jasmine feel good), and being mean (making Jasmine feel bad). Each goal has a weight that varies per person and situation. In this case, we are told Victoria wanted to be mean, meaning the "mean" goal dominates her decision-making.
+
+Given her true feeling (hearts) and her goals, Victoria selects a word from the set {terrible, bad, okay, good, amazing}. The probability of choosing each word depends on how well that word matches her true feeling (via literal_meaning) modulated by her active goals. If she wants to be mean, she will tend to pick words that rate lower than her true feeling — making Jasmine feel worse than the presentation deserved. If she were honest, she'd pick the word that best matches her true feeling. If she were nice, she'd pick a word more positive than her true feeling.
+
+Jasmine does not know Victoria's true feelings or goals; she only hears the word "okay." A pragmatic listener (us, reasoning about the situation) infers Victoria's true feeling by considering what feeling would lead someone with mean intentions to say "okay." If Victoria truly felt the presentation was amazing (5 hearts) but wanted to be mean, saying "okay" (which maps to roughly 3 hearts in literal meaning) represents a significant downgrading — consistent with mean behavior. If Victoria truly felt it was terrible (1 heart) and wanted to be mean, she might have said something even worse, so "okay" would be less likely as a mean utterance.
+
+The key inference is: given that Victoria wanted to be mean and said "okay," her true feeling was likely higher than "okay" suggests, because a mean person would downgrade their assessment.
+
+Concepts and dependencies:
+- victoria_prior_feeling: Victoria's base-rate feeling about presentations (uniform over 1-5 hearts before seeing the presentation)
+- victoria_posterior_feeling: Victoria's actual feeling after having seen the presentation (some distribution centered around middle but uncertain)
+- victoria_goals: Which goal (honest, nice, mean) dominates Victoria's communication, conditioned on here
+- literal_meaning: Maps each word to how well it describes a given heart level (provided helper)
+- victoria_word_choice: Given Victoria's true feeling and goals, the distribution over words she could say
+- victoria_said: The distribution over what Victoria could say, marginalizing over her uncertainty about her own feeling (but actually she knows her feeling, so it's just the word choice given her true feeling and goals)
+- victoria_felt_hearts: The query — Victoria's actual heart rating inferred from observing her word choice and knowing her goal
+
+Dependencies:
+- victoria_prior_feeling feeds into victoria_posterior_feeling (though since we don't observe the presentation quality, we can model posterior as same as prior or slightly adjusted)
+- victoria_goals depends on nothing (conditioned externally)
+- victoria_word_choice depends on victoria_posterior_feeling, victoria_goals, literal_meaning
+- victoria_said depends on victoria_word_choice
+- victoria_felt_hearts depends on victoria_posterior_feeling
+
+Actually, let me reconsider the structure. Since Victoria has seen the presentation, her feeling is some draw from a prior. We don't know the presentation quality, so her feeling is uncertain to us. She knows her own feeling though. So:
+
+1. victoria_true_feeling: drawn from a prior over 1-5 hearts (our uncertainty about how good the presentation was)
+2. victoria_goals: which goal dominates (honest/nice/mean) - conditioned to be 'mean'
+3. victoria_word_choice: given true feeling and goals, distribution over words using literal_meaning and goal weights
+4. victoria_said: the word distribution (same as word_choice since Victoria knows her feeling)
+5. Observe victoria_said == "okay"
+6. Query victoria_felt_hearts = victoria_true_feeling
+
+For the word choice model: 
+- Honest: choose word w with probability proportional to literal_meaning(w, true_hearts)
+- Nice: choose word w with probability proportional to literal_meaning(w, true_hearts + shift_up) — i.e., favor more positive words
+- Mean: choose word w with probability proportional to literal_meaning(w, true_hearts - shift_down) — i.e., favor more negative words
+
+More precisely, the speaker utility for saying word w when feeling h hearts with goal g:
+- For honest: utility = literal_meaning({word: w, hearts: h})
+- For nice: utility = literal_meaning({word: w, hearts: 5}) * some_weight + literal_meaning({word: w, hearts: h}) * (1-some_weight), essentially shifting toward positive
+- For mean: utility shifted toward negative
+
+A cleaner approach: the speaker picks word w with probability proportional to exp(alpha * utility(w, h, goal)), where utility incorporates the goal. For mean, the utility of a word is higher if it under-rates the presentation relative to true feeling.
+
+Let me think about this differently. The standard pragmatic speaker model:
+- Each word w has a "literal fit" = literal_meaning({word: w, hearts: h})
+- Being honest means picking the word with highest literal fit
+- Being nice means adding a bonus to positive words (good, amazing)
+- Being mean means adding a bonus to negative words (terrible, bad)
+
+So the utility for word w given feeling h and goal g:
+- honest: literal_meaning({word: w, hearts: h})
+- nice: literal_meaning({word: w, hearts: h}) + bonus_for_positive_words(w)
+- mean: literal_meaning({word: w, hearts: h}) + bonus_for_negative_words(w)
+
+Or alternatively, for mean: the speaker prefers words whose implied hearts are lower than the true hearts. The utility could be: literal_meaning({word: w, hearts: h}) weighted by how much the word under-rates the true feeling.
+
+I'll use a softmax model where:
+- P(say w | feeling h, goal g) ∝ exp(α * score(w, h, g))
+- score(w, h, honest) = literal_meaning({word: w, hearts: h})
+- score(w, h, nice) = literal_meaning({word: w, hearts: h}) + 0.3 * (implied_hearts(w) - 3)/2  [bonus for positive words]
+- score(w, h, mean) = literal_meaning({word: w, hearts: h}) - 0.3 * (implied_hearts(w) - 3)/2  [penalty for positive words / bonus for negative words]
+
+Where implied_hearts maps: terrible=1, bad=2, okay=3, good=4, amazing=5.
+
+<END_SCRATCHPAD>

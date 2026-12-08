@@ -1,0 +1,76 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpozo5l7rk.wppl:87
+
+86|   // "Your dance was bad," Fiona said to Yvonne.
+87|   observe(said_dance_was({speaker: 'fiona', word: 'bad'}), "Your dance was bad")
+    --^
+88|
+*/
+<START_WEBPPL_MODEL>
+// Source: Conceptual model of pragmatic communication with politeness bias
+
+var model = function() {
+    // Dance quality is a latent variable that influences how Fiona actually feels.
+    var dance_quality = mem(function() {
+      return uniformDraw([1, 2, 3, 4, 5]) // on a scale of 1 (worst) to 5 (best)
+    })
+
+    // Fiona's actual feeling about the dance, in hearts (1=terrible to 5=amazing).
+    // Her feeling is influenced by the dance quality but has some personal noise.
+    var fiona_actual_feeling = mem(function({person}) {
+      var q = dance_quality()
+      var noise = uniformDraw([-1, 0, 0, 0, 1])
+      return Math.max(1, Math.min(5, q + noise))
+    })
+
+    // Whether Fiona wants to be nice (social motivation to say something positive).
+    var wanted_to_be_nice = mem(function(person) {
+      return flip(0.5)
+    })
+
+    // Given Fiona's actual feeling and whether she wants to be nice,
+    // what word does she choose? The words map to hearts via literal_meaning:
+    // terrible~1 heart, bad~2 hearts, okay~3 hearts, good~4 hearts, amazing~5 hearts.
+    // When wanting to be nice, her word choice is biased upward (overstates quality).
+    var said_dance_was = function({speaker, word}) {
+      var feeling = fiona_actual_feeling({person: 'yvonne'})
+      var nice = wanted_to_be_nice('fiona')
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+      var target_hearts = mapIndexed(function(i, w) {
+        return nice ? Math.min(5, i + 2) : i + 1
+      }, words)
+      var probs = map(function(th) {
+        return Math.exp(-Math.abs(feeling - th))
+      }, target_hearts)
+      var total = sum(probs)
+      var norm_probs = map(function(p) { return p / total }, probs)
+      var idx = words.indexOf(word)
+      factor(norm_probs[idx])
+      return word
+    }
+
+  // CONDITIONS
+  // Fiona wanted to be nice.
+  condition(wanted_to_be_nice('fiona'))
+  // "Your dance was bad," Fiona said to Yvonne.
+  observe(said_dance_was({speaker: 'fiona', word: 'bad'}), "Your dance was bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Fiona actually felt about Yvonne's dance?
+  return {
+    query1: fiona_actual_feeling({person: 'yvonne'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

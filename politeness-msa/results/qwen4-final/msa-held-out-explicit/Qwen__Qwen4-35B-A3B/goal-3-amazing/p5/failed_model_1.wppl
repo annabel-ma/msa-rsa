@@ -1,0 +1,125 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpe1nzt9wd.wppl:131
+
+130|   // "Your solo was amazing," Wendy said to Emma.
+131|   observe(wendys_said('wendy'), "amazing")
+     --^
+132|
+*/
+<START_WEBPPL_MODEL>
+// Source: Based on the Rational Speech Act (RSA) framework applied to politeness and honesty in communication.
+// The model reasons about how a speaker's internal feeling, communicative goals, and word meanings interact to produce an utterance.
+
+var model = function() {
+
+  // BACKGROUND KNOWLEDGE
+
+  // Wendy's actual feeling about Emma's solo, on a scale from 1 heart (worst) to 5 hearts (best).
+  var wendys_hearts = mem(function({person}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Wendy's goal weights for this situation. Each goal has a weight drawn from a Dirichlet-like distribution.
+  // Being honest means wanting to accurately convey true feelings.
+  // Being nice means wanting the listener to feel good.
+  // Being mean means wanting the listener to feel bad.
+  var wendys_goal_weights = mem(function({person}) {
+    // Draw three weights from a symmetric Dirichlet distribution (concentration parameter 1)
+    // using exponential(1) draws (equivalent to Gamma(1,1)) normalized to sum to 1.
+    var g1 = exponential(1)
+    var g2 = exponential(1)
+    var g3 = exponential(1)
+    var total = g1 + g2 + g3
+    return {honest: g1 / total, nice: g2 / total, mean: g3 / total}
+  })
+
+  // Wendy's dominant goal is whichever goal has the highest weight.
+  var wendys_goal = mem(function({person}) {
+    var weights = wendys_goal_weights({person: person})
+    var goals = ['honest', 'nice', 'mean']
+    var weight_values = [weights.honest, weights.nice, weights.mean]
+    return argMax(function(g) { return weight_values[goals.indexOf(g)] }, goals)
+  })
+
+  // The set of possible words Wendy could use to describe the solo.
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // What Wendy actually said depends on her hearts, her goal weights, and the meaning of each word.
+  // An honest speaker chooses words that match their true feeling (high literal_meaning score).
+  // A nice speaker inflates: prefers more positive words than their feeling warrants.
+  // A mean speaker deflates: prefers more negative words than their feeling warrants.
+  // When multiple goals are active, they compete proportionally to their weights.
+  var wendys_said = mem(function({person}) {
+    var hearts = wendys_hearts({person: person})
+    var weights = wendys_goal_weights({person: person})
+
+    // Compute how well each word matches the true feeling (honesty component).
+    var honest_scores = map(function(w) {
+      return literal_meaning({word: w, hearts: hearts})
+    }, words)
+
+    // Nice component: prefer words that are more positive than the true feeling.
+    // We shift the "target" hearts upward (toward 5) to see which words would be
+    // appropriate if the feeling were inflated.
+    var nice_target = Math.min(hearts + 2, 5)
+    var nice_scores = map(function(w) {
+      return literal_meaning({word: w, hearts: nice_target})
+    }, words)
+
+    // Mean component: prefer words that are more negative than the true feeling.
+    // Shift the target downward (toward 1).
+    var mean_target = Math.max(hearts - 2, 1)
+    var mean_scores = map(function(w) {
+      return literal_meaning({word: w, hearts: mean_target})
+    }, words)
+
+    // Combine the three goal-driven scores weighted by the goal weights.
+    // Use a softmax-style combination: raise each component score to the power of its weight.
+    var combined_log_scores = mapIndexed(function(i, w) {
+      return weights.honest * Math.log(honest_scores[i] + 0.001) +
+             weights.nice   * Math.log(nice_scores[i]   + 0.001) +
+             weights.mean   * Math.log(mean_scores[i]   + 0.001)
+    }, words)
+
+    // Normalize via softmax to get a probability distribution over words.
+    var max_log = max(function(x) { return x }, combined_log_scores)
+    var exp_scores = map(function(s) { return Math.exp(s - max_log) }, combined_log_scores)
+    var sum_exp = sum(exp_scores)
+    var word_probs = map(function(s) { return s / sum_exp }, exp_scores)
+
+    // Sample a word directly using factor instead of returning a distribution,
+    // so that observe() can work properly with the result.
+    var chosen_word = categorical({vs: words, ps: word_probs})
+    return chosen_word
+  })
+
+  // CONDITIONS
+  // Wendy actually felt that Emma's solo deserved 3 out of 5 hearts.
+  condition(wendys_hearts('wendy') == 3)
+  // "Your solo was amazing," Wendy said to Emma.
+  observe(wendys_said('wendy'), "amazing")
+
+  // QUERIES
+  // Query 1: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Wendy said, how likely do you think it is that Wendy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: wendys_goal('wendy') == 'honest',
+    query2: wendys_goal('wendy') == 'nice',
+    query3: wendys_goal('wendy') == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,105 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 107: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4065,
+  lineNumber: 107,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+// Helper: map a heart level (1-5) to a verbal label distribution using literal_meaning
+var hearts_to_words = function(hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  return categorical(map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words), words)
+}
+
+// Helper: pick a word that is strictly worse than what honesty would produce
+var mean_word = function(hearts) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var honest_probs = map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words)
+  // Only consider words with lower heart ratings than the true feeling
+  var mean_candidates = filter(function(i) { return i < hearts - 1 }, _.range(words.length))
+  if (mean_candidates.length == 0) {
+    // Already at the bottom; no more negative words available
+    return words[0]
+  }
+  var candidate_words = map(function(i) { return words[i] }, mean_candidates)
+  var candidate_probs = map(function(i) { return honest_probs[i] }, mean_candidates)
+  var total = sum(candidate_probs)
+  return categorical(divide(map(function(p) { return p / total }, candidate_probs), candidate_probs), candidate_words)
+}
+
+var model = function() {
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's solo?
+  // chris_felt_about_solo({person: 'chris', soloist: 'sean'})
+
+  // Chris's genuine feeling about the solo, on a scale of 1 heart (worst) to 5 hearts (best).
+  // Most performances are decent but not extraordinary, so middle values are more common.
+  var chris_felt_about_solo = mem(function({person, soloist}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Chris wants to be mean — a dispositional factor independent of performance quality.
+  var wanted_to_be_mean = mem(function(person) {
+    return flip(0.3)
+  })
+
+  // What Chris says to Sean depends on their true feeling and whether they want to be mean.
+  // If not mean: report honestly via literal_meaning mapping.
+  // If mean: strategically choose a word corresponding to a lower heart level.
+  var chris_said_to_sean = function({person, soloist}) {
+    var hearts = chris_felt_about_solo({person: person, soloist: soloist})
+    var is_mean = wanted_to_be_mean(person)
+    return is_mean ? mean_word(hearts) : hearts_to_words(hearts)
+  }
+
+  // CONDITIONS
+  // Chris wanted to be mean.
+  condition(wanted_to_be_mean('chris'))
+  // "Your solo was okay," Chris said to Sean.
+  observe(chris_said_to_sean({person: 'chris', soloist: 'sean'}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Chris actually felt about Sean's solo?
+  return {
+    query1: chris_felt_about_solo({person: 'chris', soloist: 'sean'})
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+
+**Key modeling decisions:**
+
+1. **`chris_felt_about_solo`**: Uniform over {1,2,3,4,5} hearts — a simple prior reflecting no strong assumptions about typical audience reactions.
+
+2. **`wanted_to_be_mean`**: A Bernoulli(0.3) — some baseline probability of wanting to be mean, independent of performance quality. Conditioned to `true`.
+
+3. **`chris_said_to_sean`**: The core strategic reasoning:
+   - **Honest path**: Uses `literal_meaning` to map heart levels to word distributions (e.g., 3 hearts → mostly "okay").
+   - **Mean path**: Selects only from words corresponding to *strictly lower* heart levels than the true feeling, weighted by their natural probabilities. This captures intentional downward distortion.
+
+4. **Sean's inference**: Since Chris is known to be mean, hearing "okay" implies Chris likely felt *better* than "okay" — perhaps 4 or 5 hearts — since a mean Chris would downgrade their assessment. The posterior reflects this upward adjustment.
+<END_WEBPPL_MODEL>

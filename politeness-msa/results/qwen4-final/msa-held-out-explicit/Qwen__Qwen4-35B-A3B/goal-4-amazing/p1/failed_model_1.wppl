@@ -1,0 +1,93 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpyj7qktsj.wppl:100
+
+ 99|     // "Your dance was amazing," Lucy said to Sarah.
+100|     observe(speechDistribution(lucys_feeling(), lucys_goal()), "amazing")
+     ----^
+101|
+*/
+<START_WEBPPL_MODEL>
+// Model of Lucy's speech about Sarah's tap dance performance
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The set of possible utterances Lucy could use
+    var utterances = ["terrible", "bad", "okay", "good", "amazing"]
+
+    // Lucy's true feeling about the dance, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior is uniform over the five levels since we have no prior information.
+    var lucys_feeling = mem(function() {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Lucy's dominant communicative goal: honest (tell the truth), nice (make them feel good), or mean (make them feel bad).
+    // Roughly uniform prior since it varies by person and situation.
+    var lucys_goal = mem(function() {
+        return categorical({ps: [1/3, 1/3, 1/3], vs: ["honest", "nice", "mean"]})
+    })
+
+    // Given a feeling (in hearts) and a goal, compute the distribution over utterances.
+    // We use literal_meaning to get how well each word describes a feeling at a given heart level.
+    // For honesty: pick the word whose literal meaning best matches the true feeling.
+    // For niceness: shift toward words that describe a higher feeling than reality (inflate upward).
+    // For meanness: shift toward words that describe a lower feeling than reality (deflate downward).
+    var speechDistribution = function(hearts, goal) {
+        // Compute how well each utterance literally describes the true feeling
+        var honestScores = map(function(utt) {
+            return literal_meaning({word: utt, hearts: hearts})
+        }, utterances)
+
+        // For nice: evaluate words against an inflated feeling (shift up by 1.5 hearts)
+        var niceHearts = Math.min(hearts + 1.5, 5)
+        var niceScores = map(function(utt) {
+            return literal_meaning({word: utt, hearts: niceHearts})
+        }, utterances)
+
+        // For mean: evaluate words against a deflated feeling (shift down by 1.5 hearts)
+        var meanHearts = Math.max(hearts - 1.5, 1)
+        var meanScores = map(function(utt) {
+            return literal_meaning({word: utt, hearts: meanHearts})
+        }, utterances)
+
+        // Select the appropriate score vector based on goal
+        var scores = goal === "honest" ? honestScores : goal === "nice" ? niceScores : meanScores
+
+        // Convert scores to a probability distribution using softmax-like normalization
+        // Add a small epsilon to avoid zero probabilities
+        var eps = 0.01
+        var shiftedScores = map(function(s) { return s + eps }, scores)
+        var totalScore = sum(shiftedScores)
+        var probs = map(function(s) { return s / totalScore }, shiftedScores)
+
+        return categorical({ps: probs, vs: utterances})
+    }
+
+    // CONDITIONS
+    // Lucy actually felt that Sarah's dance deserved 4 out of 5 hearts.
+    condition(lucys_feeling() == 4)
+    // "Your dance was amazing," Lucy said to Sarah.
+    observe(speechDistribution(lucys_feeling(), lucys_goal()), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Lucy said, how likely do you think it is that Lucy's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: lucys_goal() == "honest",
+        query2: lucys_goal() == "nice",
+        query3: lucys_goal() == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

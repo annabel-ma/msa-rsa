@@ -1,0 +1,106 @@
+# score: 9.0
+<START_SCRATCHPAD>
+
+The speaker (Diana) has tasted the cookie and formed a genuine feeling about it, represented as a number of hearts from 1 to 5. This true feeling is independent of any communicative goals.
+
+When choosing what to say, Diana has a dominant goal that shapes her utterance. The goal is drawn from three options: honest, nice, or mean. Each person may weight these differently, but in any given situation one goal tends to dominate.
+
+Given the true feeling (hearts) and the chosen goal, Diana selects a word from the set {terrible, bad, okay, good, amazing}. The probability of each word depends on how well it matches the true feeling under the active goal:
+- Under the **honest** goal, Diana picks the word whose literal meaning best matches the actual hearts value — she reports truthfully.
+- Under the **nice** goal, Diana shifts her choice upward — she picks words that are more positive than the truth would warrant, making Ann feel good.
+- Under the **mean** goal, Diana shifts her choice downward — she picks words that are more negative than the truth would warrant, making Ann feel bad.
+
+The shift magnitude reflects how strongly the goal overrides accuracy. A pragmatic listener (Ann), hearing the word, would update beliefs about the true feeling by reasoning backwards through this speaker model. However, in our case we condition on the true hearts directly.
+
+After observing the utterance, we can infer which goal was most likely at play by considering which goal would have made that utterance most probable given the known true feeling.
+
+<START_CONCEPT_TRACE>
+- diana_hearts
+  - fixed by condition
+
+- diana_goal
+  - prior over {honest, nice, mean}
+
+- diana_said
+  - depends on: diana_hearts, diana_goal
+</END_CONCEPT_TRACE>
+
+</END_SCRATCHPAD>
+
+```webppl
+// Helper: get the index of a word in the scale
+var wordIndex = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  return indexOf(words, word);
+};
+
+// Given hearts (1-5) and a goal, return a distribution over words
+var speakerModel = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heartIdx = hearts - 1; // 0-indexed
+
+  if (goal === 'honest') {
+    // Puts most weight on the word matching the true feeling
+    var probs = mapN(function(i) {
+      var dist = Math.abs(i - heartIdx);
+      return dist === 0 ? 0.7 : dist === 1 ? 0.15 : 0.05;
+    }, 5);
+    var total = sum(probs);
+    return categorical(map(function(p) { return p / total; }, probs), words);
+  } else if (goal === 'nice') {
+    // Shifts toward more positive words
+    var probs = mapN(function(i) {
+      var dist = i - heartIdx; // positive means word is more positive than truth
+      if (dist >= 2) return 0.6;
+      if (dist === 1) return 0.3;
+      if (dist === 0) return 0.08;
+      return 0.005;
+    }, 5);
+    var total = sum(probs);
+    return categorical(map(function(p) { return p / total; }, probs), words);
+  } else { // mean
+    // Shifts toward more negative words
+    var probs = mapN(function(i) {
+      var dist = heartIdx - i; // positive means word is more negative than truth
+      if (dist >= 2) return 0.6;
+      if (dist === 1) return 0.3;
+      if (dist === 0) return 0.08;
+      return 0.005;
+    }, 5);
+    var total = sum(probs);
+    return categorical(map(function(p) { return p / total; }, probs), words);
+  }
+};
+
+var model = function() {
+  // CONDITIONS
+  // Diana actually felt that Ann's cookie deserved 1 out of 5 hearts.
+  var diana_hearts = mem(function() { return 1; });
+  condition(diana_hearts() == 1);
+
+  // Diana's goal
+  var diana_goal = mem(function() {
+    return categorical([0.4, 0.4, 0.2], ['honest', 'nice', 'mean']);
+  });
+
+  // What Diana said
+  var diana_said = mem(function() {
+    return sample(speakerModel(diana_hearts(), diana_goal()));
+  });
+
+  observe(diana_said, "amazing");
+
+  // QUERIES
+  Var.query('Query 1: Based on what Diana said, how likely do you think it is that Diana\'s goal was to be honest? (from 0 = impossible to 1 = extremely likely)',
+    diana_goal() == 'honest');
+
+  Var.query('Query 2: Based on what Diana said, how likely do you think it is that Diana\'s goal was to be nice? (from 0 = impossible to 1 = extremely likely)',
+    diana_goal() == 'nice');
+
+  Var.query('Query 3: Based on what Diana said, how likely do you think it is that Diana\'s goal was to be mean? (from 0 = impossible to 1 = extremely likely)',
+    diana_goal() == 'mean');
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

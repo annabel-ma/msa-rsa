@@ -1,0 +1,150 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Helper: map words to heart levels
+var word_to_hearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+var all_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Emma's true feeling about the dance (1-5 hearts), uniform prior since we have no info
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Utility of saying a given word, combining three goals:
+// - Honesty: how well the word matches the true feeling (using literal_meaning)
+// - Niceness: higher heart-level words make the person feel good
+// - Meanness: lower heart-level words make the person feel bad
+var utility_of_word = function({word, hearts, weights}) {
+  var word_heart = word_to_hearts[word]
+
+  // Honesty component: how accurately the word describes the true feeling
+  var honesty_utility = literal_meaning({word: word, hearts: hearts})
+
+  // Niceness component: normalized so higher hearts = better (range roughly 0 to 1)
+  var niceness_utility = (word_heart - 1) / 4
+
+  // Meanness component: normalized so lower hearts = better (range roughly 0 to 1)
+  var meanness_utility = (5 - word_heart) / 4
+
+  return weights.honesty * honesty_utility +
+         weights.niceness * niceness_utility +
+         weights.meanness * meanness_utility
+}
+
+var model = function() {
+  // Draw Emma's true feeling about the dance (1-5 hearts)
+  var hearts = heartsPrior()
+
+  // Goal weights for Emma in this situation: honesty, niceness, meanness
+  // Each weight is drawn independently; positive values via exponential of normal
+  var weights = mem(function({person}) {
+    var honesty_weight = Math.exp(gaussian(0, 1))
+    var niceness_weight = Math.exp(gaussian(0, 1))
+    var meanness_weight = Math.exp(gaussian(0, 1))
+    return {honesty: honesty_weight, niceness: niceness_weight, meanness: meanness_weight}
+  })
+
+  var emma_weights = weights({person: 'emma'})
+
+  // Whether a person wanted to be mean (meanness weight is highest relative to others)
+  var wanted_to_be_mean = function(person) {
+    var w = weights({person: person})
+    return w.meanness > w.honesty && w.meanness > w.niceness
+  }
+
+  // What Emma said to Wendy about Wendy's dance
+  // Given hearts and goal weights, picks a word via softmax over utilities
+  var what_emma_said = function({person}) {
+    var w = weights({person: person})
+    var utilities = map(function(word) {
+      return utility_of_word({word: word, hearts: hearts, weights: w})
+    }, all_words)
+
+    // Softmax over utilities with temperature parameter
+    var temperature = 1.0
+    var max_utility = max(function(wt) {return wt}, utilities)
+    var log_probs = map(function(u) {
+      return u / temperature - max_utility / temperature
+    }, utilities)
+    var probs = map(function(lp) {
+      return Math.exp(lp)
+    }, log_probs)
+    var total = sum(probs)
+    var normalized_probs = map(function(p) {
+      return p / total
+    }, probs)
+
+    // Wrap in Infer so observe() can call .score() on the result
+    return Infer({method: 'enumerate', model: function() {
+      categorical({vs: all_words, ps: normalized_probs})
+    }})
+  }
+
+  // Query: How Emma actually felt about the dance (hearts value 1-5)
+  var emma_felt_about_dance = function() {
+    return hearts
+  }
+
+  // CONDITIONS
+  // Emma wanted to be mean.
+  condition(wanted_to_be_mean('emma'))
+  // "Your dance was terrible," Emma said to Wendy.
+  observe(what_emma_said({person: 'wendy'}), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Emma actually felt about Wendy's dance?
+  return {
+    query1: emma_felt_about_dance()
+  }
+}
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

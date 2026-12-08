@@ -1,0 +1,82 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpp9ppfxz2.wppl:93
+
+92|   // "Your painting was good," Kara said to Molly.
+93|   observe(speaker_utterance(hearts(), wanted_to_be_nice()), "good")
+    --^
+94|
+*/
+<START_WEBPPL_MODEL>
+// Source: Frank & Goodman (2012) RSA model, adapted for politeness/niceness inflation.
+
+// Kara's genuine feeling about the painting, on a scale from 1 heart (worst) to 5 hearts (best).
+var hearts_prior = function() {
+  // Uniform prior over five levels of appreciation.
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Mapping from heart level to the word that conveys exactly that level.
+var word_from_hearts = function(hearts_level) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  return words[hearts_level - 1]
+}
+
+// Given a true feeling and whether Kara wants to be nice, choose what she says.
+// If she does NOT want to be nice, she reports her honest opinion (the word matching her true feeling).
+// If she DOES want to be nice, she inflates upward: she picks a word whose conveyed level is at least
+// as high as her true feeling, with a bias toward saying something nicer than she truly feels.
+var speaker_utterance = cache(function(hearts_level, nice) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  if (!nice) {
+    // Honest speaker: always says the word matching her true feeling.
+    return word_from_hearts(hearts_level)
+  } else {
+    // Nice speaker: can only say something at least as positive as her true feeling.
+    // She considers all words from her true feeling upward.
+    var possible_words = _.slice(words, hearts_level - 1)
+    // Bias toward inflating: higher-indexed (more positive) words get more weight.
+    // We use a simple weighting where each option gets probability proportional to its rank among the allowed options.
+    var weights = mapIndexed(function(i, w) { return i + 1 }, possible_words)
+    var total_weight = sum(weights)
+    var probs = map(function(wt) { return wt / total_weight }, weights)
+    return categorical({vs: possible_words, ps: probs})
+  }
+})
+
+var model = function() {
+  // Whether Kara wanted to be nice (boolean).
+  var wanted_to_be_nice = mem(function() {
+    return flip(0.5)
+  })
+
+  // Kara's true feeling about the painting (1-5 hearts).
+  var hearts = mem(function() {
+    return hearts_prior()
+  })
+
+  // CONDITIONS
+  // Kara wanted to be nice.
+  condition(wanted_to_be_nice())
+
+  // "Your painting was good," Kara said to Molly.
+  observe(speaker_utterance(hearts(), wanted_to_be_nice()), "good")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kara actually felt about Molly's painting?
+  return {
+    query1: hearts()
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

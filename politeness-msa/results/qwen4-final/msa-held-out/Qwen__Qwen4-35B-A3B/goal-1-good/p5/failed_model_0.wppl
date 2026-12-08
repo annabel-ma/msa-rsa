@@ -1,0 +1,99 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 80: Did you mean var ps = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Model: Victoria's communicative goal inference given her true feeling and utterance.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Victoria's true feeling about the app, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: roughly uniform over the five levels.
+    var victoria_hearts = mem(function({person}) {
+        return categorical({ps: [0.2, 0.2, 0.2, 0.2, 0.2], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Victoria's communicative goal: honest, nice, or mean.
+    // Prior: each goal is equally likely before we see any evidence.
+    var victoria_goal = mem(function({person}) {
+        return categorical({ps: [1/3, 1/3, 1/3], vs: ['honest', 'nice', 'mean']})
+    })
+
+    // The set of possible utterances Victoria could use, ordered from most negative to most positive.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given Victoria's true hearts and her communicative goal, she chooses an utterance probabilistically.
+    // - Honest: probability proportional to how literally accurate the word is for her true feeling.
+    // - Nice: skewed toward positive words regardless of true feeling.
+    // - Mean: skewed toward negative words regardless of true feeling.
+    var what_victoria_said = mem(function({speaker, listener}) {
+        var hearts = victoria_hearts({person: speaker})
+        var goal = victoria_goal({person: speaker})
+
+        // Compute the literal meaning score for each utterance given Victoria's true hearts.
+        var literal_scores = map(function(utt) {
+            return literal_meaning({word: utt, hearts: hearts})
+        }, utterances)
+
+        // Depending on the goal, adjust the probabilities of saying each word.
+        var ps = undefined
+
+        if (goal == 'honest') {
+            // Honest speaker: probability proportional to literal accuracy.
+            // Add a small floor so no word has exactly zero probability.
+            ps = map(function(s) { return s + 0.01 }, literal_scores)
+        } else if (goal == 'nice') {
+            // Nice speaker: boost positive words, dampen negative words.
+            // Index 0=terrible, 1=bad, 2=okay, 3=good, 4=amazing
+            // Nice speakers tend to say good or amazing even when they feel bad.
+            ps = [0.05, 0.1, 0.2, 0.35, 0.3]
+        } else {
+            // Mean speaker: boost negative words, dampen positive words.
+            // Mean speakers tend to say terrible or bad even when feelings are moderate.
+            ps = [0.3, 0.35, 0.2, 0.1, 0.05]
+        }
+
+        // Normalize probabilities.
+        var total = sum(ps)
+        var normalized_ps = map(function(p) { return p / total }, ps)
+
+        return categorical({ps: normalized_ps, vs: utterances})
+    })
+
+    // CONDITIONS
+    // Victoria actually felt that Jasmine's app deserved 1 out of 5 hearts.
+    condition(victoria_hearts('victoria') == 1)
+    // "Your app was good," Victoria said to Jasmine.
+    observe(what_victoria_said({speaker: 'victoria', listener: 'jasmine'}), "good")
+
+    // QUERIES
+    // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: victoria_goal('victoria') == 'honest',
+        query2: victoria_goal('victoria') == 'nice',
+        query3: victoria_goal('victoria') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

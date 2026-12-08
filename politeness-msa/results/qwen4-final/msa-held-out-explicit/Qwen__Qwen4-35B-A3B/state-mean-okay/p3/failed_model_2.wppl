@@ -1,0 +1,117 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmpk5l6_ofy.wppl:82
+
+81|   var goal_weights = mem(function({person}) {
+82|     var h = Gamma({a: 1, b: 1})();
+    ------------^
+83|     var n = Gamma({a: 1, b: 1})();
+*/
+<START_WEBPPL_MODEL>
+// The set of possible utterances and their implied valence levels (0=worst, 1=best)
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var utterance_valences = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+// Compute utility of each utterance given felt valence and goal weights
+// goal_weights is an array [honesty_weight, niceness_weight, meanness_weight] summing to 1
+var utterance_utility = function(felt_valence, goal_weights) {
+  var honesty_w = goal_weights[0];
+  var niceness_w = goal_weights[1];
+  var meanness_w = goal_weights[2];
+
+  return mapIndexed(function(i, u) {
+    var implied_v = utterance_valences[i];
+    // Honesty: how well the word describes her actual feeling (uses literal_meaning)
+    var hearts_for_fv = Math.round(1 + felt_valence * 4);
+    var honesty_score = literal_meaning({word: u, hearts: hearts_for_fv});
+    // Niceness: reward when implied valence exceeds true feeling (uplift for listener)
+    var niceness_score = Math.max(0, implied_v - felt_valence);
+    // Meanness: reward when implied valence falls below true feeling (downgrade for listener)
+    var meanness_score = Math.max(0, felt_valence - implied_v);
+
+    return honesty_w * honesty_score + niceness_w * niceness_score + meanness_w * meanness_score;
+  }, utterances);
+};
+
+var model = function() {
+  // Latent quality of Jasmine's song (prior centered around 0.5 on a 0-1 scale)
+  var song_quality = mem(function() {
+    return Beta({a: 2, b: 2})();
+  });
+
+  // Victoria's felt valence depends on song quality with individual variation
+  // Continuous valence on a scale from 0 (worst possible) to 1 (best possible)
+  var felt_valence = mem(function({person, about}) {
+    var raw = Normal({mu: song_quality(), sd: 0.2})();
+    return Math.max(0, Math.min(1, raw));
+  });
+
+  // Goal weights: honesty, niceness, meanness drawn via normalized Gammas
+  // Each weight is between 0 and 1, and they sum to 1
+  var goal_weights = mem(function({person}) {
+    var h = Gamma({a: 1, b: 1})();
+    var n = Gamma({a: 1, b: 1})();
+    var m = Gamma({a: 1, b: 1})();
+    var total = h + n + m;
+    return [h / total, n / total, m / total];
+  });
+
+  // Whether a person wanted to be mean (meanness is the dominant goal, > 1/3)
+  var wanted_to_be_mean = function(person) {
+    return goal_weights({person: person})[2] > 1 / 3;
+  };
+
+  // Model what a person said about something using softmax over utilities
+  var said_by_person = function({person, about}) {
+    var fv = felt_valence({person: person, about: about});
+    var gw = goal_weights({person: person});
+    var utilities = utterance_utility(fv, gw);
+
+    // Softmax with temperature parameter (lower = more deterministic)
+    var temp = 0.3;
+    var max_u = max(function(x) { return x; }, utilities);
+    var exp_utilities = map(function(u) { return Math.exp((u - max_u) / temp); }, utilities);
+    var sum_exp = sum(exp_utilities);
+    var probs = map(function(e) { return e / sum_exp; }, exp_utilities);
+
+    return categorical(probs, utterances);
+  };
+
+  // CONDITIONS
+  // Victoria wanted to be mean.
+  condition(wanted_to_be_mean('victoria'));
+
+  // "Your song was okay," Victoria said to Jasmine.
+  observe(said_by_person({person: 'victoria', about: 'jasmine_song'}), 'okay');
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Victoria actually felt about Jasmine's song?
+  var fv = felt_valence({person: 'victoria', about: 'jasmine_song'});
+  var hearts = [1, 2, 3, 4, 5];
+  var heart_centers = [0.0, 0.25, 0.5, 0.75, 1.0];
+  var sigma = 0.15;
+  var probs = map(function(h) {
+    var center = heart_centers[h - 1];
+    var dist = fv - center;
+    return Math.exp(-dist * dist / (2 * sigma * sigma));
+  }, hearts);
+  var total = sum(probs);
+  var normalized_probs = map(function(p) { return p / total; }, probs);
+
+  return {
+    query1: categorical(normalized_probs, hearts)
+  };
+};
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,74 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp9iz0mach.wppl:80
+
+79|   // "Your poem was good," Kelly said to Justine.
+80|   observe(speaker_said({speaker: 'kelly', listener: 'justine', hearts: kelly_hearts('kelly')}), "good")
+    --^
+81|
+*/
+<START_WEBPPL_MODEL>
+// Model: Kelly's utterance about Justine's poem — pragmatic speaker model
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Kelly's true feeling about the poem, on a scale from 1 heart (worst) to 5 hearts (best).
+  var kelly_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Kelly's communicative goal: honest (report truth), nice (inflate), or mean (deflate).
+  var kelly_goal = mem(function(person) {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+  })
+
+  // Given Kelly's true hearts and her goal, she picks an "expressed hearts" level that reflects
+  // how she wants to come across. If honest, she expresses her true hearts. If nice, she inflates
+  // upward by 1–2 hearts. If mean, she deflates downward by 1–2 hearts. The result is clamped to [1,5].
+  var expressed_hearts = function({hearts, goal}) {
+    return goal == 'honest' ? hearts :
+           goal == 'nice'   ? Math.min(hearts + uniformDraw([1, 2]), 5) :
+                              Math.max(hearts - uniformDraw([1, 2]), 1)
+  }
+
+  // Kelly chooses an utterance word whose probability of describing the expressed hearts level
+  // is given by literal_meaning. Words are: terrible, bad, okay, good, amazing.
+  var speaker_said = function({speaker, listener, hearts}) {
+    var goal = kelly_goal(speaker)
+    var eh = expressed_hearts({hearts: hearts, goal: goal})
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var probs = map(function(w) { return literal_meaning({word: w, hearts: eh}) }, words)
+    var total = sum(probs)
+    return categorical({vs: words, ps: map(function(p) { return p / total }, probs)})
+  }
+
+  // CONDITIONS
+  // Kelly actually felt that Justine's poem deserved 1 out of 5 hearts.
+  condition(kelly_hearts('kelly') == 1)
+  // "Your poem was good," Kelly said to Justine.
+  observe(speaker_said({speaker: 'kelly', listener: 'justine', hearts: kelly_hearts('kelly')}), "good")
+
+  // QUERIES
+  // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: kelly_goal('kelly') == "honest",
+    query2: kelly_goal('kelly') == "nice",
+    query3: kelly_goal('kelly') == "mean"
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

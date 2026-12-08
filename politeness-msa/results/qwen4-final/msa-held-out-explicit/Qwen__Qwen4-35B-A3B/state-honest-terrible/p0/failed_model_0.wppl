@@ -1,0 +1,116 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpgs1f_bzh.wppl:127
+
+126|   // "Your painting was terrible," Grace said to Heather.
+127|   observe(speaker('grace', 'heather'), "terrible")
+     --^
+128|
+*/
+<START_WEBPPL_MODEL>
+// Model: Grace's communicative goals (honesty, niceness, meanness) shape her word choice.
+// We use the literal_meaning helper to map words to heart levels.
+
+var model = function() {
+  // felt_hearts: Grace's true feeling about Heather's painting, on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior is slightly skewed toward middle/upper since most people find creative work at least somewhat acceptable.
+  var felt_hearts = mem(function(athlete) {
+    return categorical({
+      ps: [0.10, 0.20, 0.30, 0.25, 0.15],
+      vs: [1, 2, 3, 4, 5]
+    })
+  })
+
+  // honesty_weight: how much Grace cares about accurately conveying her true feeling (0 to 1).
+  var honesty_weight = mem(function(person) {
+    return beta(5, 2) // prior skewed high; most people have some baseline honesty
+  })
+
+  // niceness_weight: how much Grace wants Heather to feel good (0 to 1).
+  var niceness_weight = mem(function(person) {
+    return beta(3, 3) // symmetric prior around 0.5
+  })
+
+  // meanness_weight: how much Grace wants to make Heather feel bad (0 to 1).
+  var meanness_weight = mem(function(person) {
+    return beta(1, 5) // prior skewed low; most people aren't mean
+  })
+
+  // wanted_to_be_honest: returns true if honesty is the dominant goal for this person.
+  var wanted_to_be_honest = function(person) {
+    return honesty_weight(person) > niceness_weight(person) &&
+           honesty_weight(person) > meanness_weight(person)
+  }
+
+  // The set of possible utterances and their corresponding "ideal" heart levels.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var ideal_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+  // word_meaning: uses literal_meaning to get how well each word describes a given heart level.
+  // Returns a number between 0 and 1.
+  var word_meaning = function(word, hearts) {
+    return literal_meaning({word: word, hearts: hearts})
+  }
+
+  // speaker: Grace chooses an utterance based on her true feeling and her communicative goals.
+  // Utility for each word combines:
+  //   - Honesty: how well the word matches her true feeling (higher = better)
+  //   - Niceness: how positive the word is for the listener (higher = better)
+  //   - Meanness: how negative the word is for the listener (higher = better)
+  var speaker = function(person, listener) {
+    var hearts = felt_hearts(person)
+    var h_wt = honesty_weight(person)
+    var n_wt = niceness_weight(person)
+    var m_wt = meanness_weight(person)
+
+    // Compute utility for each candidate utterance
+    var utilities = map(function(word) {
+      // How well does this word match the true feeling? (honesty component)
+      var match = word_meaning(word, hearts)
+
+      // How positive is this word for the listener? (niceness component)
+      // More positive words (higher ideal_hearts) are nicer.
+      var positivity = (ideal_hearts[word] - 1) / 4 // maps 1->0, 5->1
+      var niceness_utility = positivity
+
+      // How negative is this word for the listener? (meanness component)
+      var negativity = 1 - positivity
+      var meanness_utility = negativity
+
+      // Combined utility weighted by goals
+      return h_wt * match + n_wt * niceness_utility + m_wt * meanness_utility
+    }, utterances)
+
+    // Normalize utilities to probabilities via softmax-like approach
+    var max_util = max(function(x) { return x }, utilities)
+    var exp_utilities = map(function(u) { return Math.exp(5 * (u - max_util)) }, utilities)
+    var total = sum(exp_utilities)
+    var probs = map(function(eu) { return eu / total }, exp_utilities)
+
+    return categorical({vs: utterances, ps: probs})
+  }
+
+  // CONDITIONS
+  // Grace wanted to be honest.
+  condition(wanted_to_be_honest('grace'))
+  // "Your painting was terrible," Grace said to Heather.
+  observe(speaker('grace', 'heather'), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Grace actually felt about Heather's painting?
+  return {
+    query1: felt_hearts('grace')
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,121 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpreqn71oz.wppl:132
+
+131|     // "Your cookie was terrible," Wendy said to Emma.
+132|     observe(what_wendy_said({speaker: 'wendy', listener: 'emma'}), "terrible")
+     ----^
+133|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Wendy's true feeling about the cookie, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Prior: uniform over 1-5 hearts.
+    var wendys_feeling_hearts = mem(function({speaker}) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Wendy's communicative goal weights: honesty, niceness, and meanness.
+    // Each weight is drawn independently from a distribution that can vary by person and situation.
+    // We use Dirichlet-like sampling via normal distributions normalized to sum to 1.
+    var goal_weights = mem(function({speaker}) {
+      var raw_honesty = Math.max(gaussian(1, 0.5), 0.01)
+      var raw_niceness = Math.max(gaussian(1, 0.5), 0.01)
+      var raw_meanness = Math.max(gaussian(1, 0.5), 0.01)
+      var total = raw_honesty + raw_niceness + raw_meanness
+      return {
+        honesty: raw_honesty / total,
+        niceness: raw_niceness / total,
+        meanness: raw_meanness / total
+      }
+    })
+
+    // The emotional effect of each word on the listener (Emma), on a scale from -1 (very bad feelings) to +1 (very good feelings).
+    // "terrible" makes Emma feel very bad, "amazing" makes her feel very good, etc.
+    var word_emotional_effect = function({word}) {
+      var effects = {
+        terrible: -1.0,
+        bad: -0.5,
+        okay: 0.0,
+        good: 0.5,
+        amazing: 1.0
+      }
+      return effects[word]
+    }
+
+    // The utterances Wendy could say.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // What Wendy said: a distribution over utterances given her true feeling and goal weights.
+    // For each candidate utterance, we compute a utility that combines:
+    //   (1) Honesty: how well the word matches her true feeling (via literal_meaning).
+    //   (2) Niceness: how much the word would make Emma feel good (positive emotional effect).
+    //   (3) Meanness: how much the word would make Emma feel bad (negative emotional effect).
+    // The final probability is proportional to exp(alpha * weighted_utility).
+    var what_wendy_said = function({speaker, listener}) {
+      var hearts = wendys_feeling_hearts({speaker: speaker})
+      var weights = goal_weights({speaker: speaker})
+      var alpha = 5 // temperature parameter controlling rationality/consistency
+
+      var log_probs = map(function(word) {
+        // How accurately does this word describe her true feeling? (0 to 1)
+        var honesty_score = literal_meaning({word: word, hearts: hearts})
+
+        // How much does this word affect Emma emotionally? (-1 to 1)
+        var emotional_effect = word_emotional_effect({word: word})
+
+        // Niceness reward: higher when the word makes Emma feel good
+        var niceness_reward = Math.max(emotional_effect, 0)
+
+        // Meanness reward: higher when the word makes Emma feel bad
+        var meanness_reward = Math.max(-emotional_effect, 0)
+
+        // Combined utility
+        var utility = weights.honesty * honesty_score +
+                      weights.niceness * niceness_reward +
+                      weights.meanness * meanness_reward
+
+        return alpha * utility
+      }, utterances)
+
+      // Convert to probabilities via softmax
+      var max_logit = max(function(x){return x}, log_probs)
+      var unnormalized = map(function(lp) { return Math.exp(lp - max_logit) }, log_probs)
+      var total_mass = sum(unnormalized)
+      var probs = map(function(u) { return u / total_mass }, unnormalized)
+
+      return categorical({vs: utterances, ps: probs})
+    }
+
+    // Whether Wendy wanted to be mean: her meanness goal dominates her other goals.
+    var wants_to_be_mean = function(speaker) {
+      var weights = goal_weights({speaker: speaker})
+      return weights.meanness > weights.honesty && weights.meanness > weights.niceness
+    }
+
+    // CONDITIONS
+    // Wendy wanted to be mean.
+    condition(wants_to_be_mean('wendy'))
+    // "Your cookie was terrible," Wendy said to Emma.
+    observe(what_wendy_said({speaker: 'wendy', listener: 'emma'}), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Wendy actually felt about Emma's cookie?
+    return {
+      query1: wendys_feeling_hearts({speaker: 'wendy'})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

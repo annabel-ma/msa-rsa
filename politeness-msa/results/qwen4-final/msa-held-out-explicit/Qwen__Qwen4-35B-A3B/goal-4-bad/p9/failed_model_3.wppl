@@ -1,0 +1,114 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpp_pey8bs.wppl:119
+
+118|   // Robert actually felt that Oliver's solo deserved 4 out of 5 hearts.
+119|   condition(hearts_robert == 4)
+     --^
+120|   // "Your solo was bad," Robert said to Oliver.
+*/
+<START_WEBPPL_MODEL>
+// Prior over how many hearts someone feels about a performance (1 = worst, 5 = best)
+var robert_hearts = cache(function(speaker) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+})
+
+// Goal weights: Dirichlet-style draw over three non-negative weights for honest, nice, and mean goals.
+// Returns the dominant goal label based on which weight is largest.
+var robert_goal = cache(function(speaker) {
+  return mem(function() {
+    var w_honest = gamma(1, 1)
+    var w_nice = gamma(1, 1)
+    var w_mean = gamma(1, 1)
+    var total = w_honest + w_nice + w_mean
+    return categorical({
+      ps: [w_honest / total, w_nice / total, w_mean / total],
+      vs: ['honest', 'nice', 'mean']
+    })
+  })
+})
+
+// Distribution over what a speaker could say given their true feeling and communicative goals.
+// Under honesty: probability proportional to literal_meaning(word, hearts).
+// Under niceness: probability proportional to literal_meaning(word, 5) - prefers upbeat words.
+// Under meanness: probability proportional to literal_meaning(word, 1) - prefers harsh words.
+// Final distribution is a weighted mixture of these three goal-driven distributions.
+var speaker_said = cache(function({speaker, listener, hearts}) {
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Probability of each word under the honesty goal (tracks true feeling)
+  var honest_probs = map(function(u) {
+    return Math.max(literal_meaning({word: u, hearts: hearts}), 0.01)
+  }, utterances)
+
+  // Probability of each word under the niceness goal (makes listener feel great -> 5 hearts)
+  var nice_probs = map(function(u) {
+    return Math.max(literal_meaning({word: u, hearts: 5}), 0.01)
+  }, utterances)
+
+  // Probability of each word under the meanness goal (makes listener feel terrible -> 1 heart)
+  var mean_probs = map(function(u) {
+    return Math.max(literal_meaning({word: u, hearts: 1}), 0.01)
+  }, utterances)
+
+  // Normalize each component distribution so they sum to 1
+  var normalize = function(ps) {
+    var s = sum(ps)
+    return map(function(p) { return p / s }, ps)
+  }
+
+  var h_norm = normalize(honest_probs)
+  var n_norm = normalize(nice_probs)
+  var m_norm = normalize(mean_probs)
+
+  // Draw goal weights from a Dirichlet-like distribution
+  var w_honest = gamma(1, 1)
+  var w_nice = gamma(1, 1)
+  var w_mean = gamma(1, 1)
+  var total_w = w_honest + w_nice + w_mean
+
+  // Weighted mixture of the three goal-driven utterance distributions
+  var mixed_probs = mapIndexed(function(i, _) {
+    return (w_honest * h_norm[i] + w_nice * n_norm[i] + w_mean * m_norm[i]) / total_w
+  }, utterances)
+
+  return categorical({vs: utterances, ps: mixed_probs})
+})
+
+var model = function() {
+  // Sample Robert's actual feeling first (uniform prior over 1-5)
+  var hearts_robert = robert_hearts('robert')
+
+  // Sample Robert's dominant communicative goal
+  var goal_robert = robert_goal('robert')
+
+  // CONDITIONS
+  // Robert actually felt that Oliver's solo deserved 4 out of 5 hearts.
+  condition(hearts_robert == 4)
+  // "Your solo was bad," Robert said to Oliver.
+  observe(speaker_said({speaker: 'robert', listener: 'oliver', hearts: hearts_robert}), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Robert said, how likely do you think it is that Robert's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Robert said, how likely do you think it is that Robert's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Robert said, how likely do you think it is that Robert's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_robert == 'honest',
+    query2: goal_robert == 'nice',
+    query3: goal_robert == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

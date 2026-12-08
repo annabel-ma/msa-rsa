@@ -1,0 +1,86 @@
+<START_WEBPPL_MODEL>
+
+// Helper: map each utterance word to its heart level (1-5)
+var word_to_hearts = function(word) {
+  return word === 'terrible' ? 1 :
+         word === 'bad'      ? 2 :
+         word === 'okay'     ? 3 :
+         word === 'good'     ? 4 :
+                              5
+}
+
+// Fiona's genuine internal reaction to the dance, on a scale of 1 heart (worst) to 5 hearts (best).
+var actual_feeling = mem(function(person) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Communicative goal weights that vary from person to person and situation to situation.
+var honesty_weight = mem(function(person) {
+  return gamma({shape: 2, rate: 0.5, scale: 1})
+})
+
+var niceness_weight = mem(function(person) {
+  return gamma({shape: 2, rate: 0.5, scale: 1})
+})
+
+var meanness_weight = mem(function(person) {
+  return gamma({shape: 2, rate: 0.5, scale: 1})
+})
+
+// Fiona wanted to be nice: niceness weight is dominant among her goals.
+var wanted_to_be_nice = function(person) {
+  var h = honesty_weight(person)
+  var n = niceness_weight(person)
+  var m = meanness_weight(person)
+  return n > h && n > m
+}
+
+// The set of possible utterances
+var utterance_options = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Utility of saying a given word, balancing honesty, niceness, and meanness goals.
+// Honesty: word should match true feeling (literal_meaning measures how well a word describes a feeling).
+// Niceness: word should describe the feeling more positively than it truly was.
+// Meanness: word should describe the feeling more negatively than it truly was.
+var word_utility = function(hearts, word, h_w, n_w, m_w) {
+  var word_h = word_to_hearts(word)
+  var honest_score = literal_meaning({word: word, hearts: hearts})
+  var nice_score = Math.max(0, (word_h - hearts) / 4)
+  var mean_score = Math.max(0, (hearts - word_h) / 4)
+  return h_w * honest_score + n_w * nice_score - m_w * mean_score
+}
+
+// Pragmatic speaker: chooses a word by weighting utilities of all options.
+var said = function(speaker_name, listener_name) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = actual_feeling(speaker_name)
+    var h_w = honesty_weight(speaker_name)
+    var n_w = niceness_weight(speaker_name)
+    var m_w = meanness_weight(speaker_name)
+    var utilities = map(function(w) { return word_utility(hearts, w, h_w, n_w, m_w) }, utterance_options)
+    var max_u = max(function(x) { return x }, utilities)
+    var softmax_utilities = map(function(u) { return Math.exp(5 * (u - max_u)) }, utilities)
+    return categorical(softmax_utilities, utterance_options)
+  }})
+}
+
+var model = function() {
+  // CONDITIONS
+  // Fiona wanted to be nice.
+  condition(wanted_to_be_nice('fiona'))
+  // "Your dance was bad," Fiona said to Yvonne.
+  observe(said('fiona', 'yvonne'), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Fiona actually felt about Yvonne's dance?
+  return {
+    query1: actual_feeling('fiona')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

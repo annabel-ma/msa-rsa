@@ -1,0 +1,104 @@
+/* ERROR:
+Error: Parameter "shape" missing from Gamma distribution.
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:123
+
+122|                     if (!parameterOptionalFlags[i]) {
+123|                         throw new Error('Parameter "' + p + '" missing from ' + this.meta.name + ' distribution.');
+     ------------------------------^
+124|                     }
+
+    at /tmp/tmp_w6g06k5.wppl:52
+
+51|     var greg_prior_goals = mem(function(person) {
+52|         var raw_honesty = gamma({a: 2, b: 2}) + 0.01
+    --------------------------^
+53|         var raw_niceness = gamma({a: 2, b: 2}) + 0.01
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Greg's actual feeling about the app, on a scale of 1 heart (worst) to 5 hearts (best).
+    var greg_feeling = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Greg's goal weights: how much he cares about being honest, nice, or mean.
+    // Each goal weight is drawn from a Beta distribution; we normalize them.
+    var greg_prior_goals = mem(function(person) {
+        var raw_honesty = gamma({a: 2, b: 2}) + 0.01
+        var raw_niceness = gamma({a: 2, b: 2}) + 0.01
+        var raw_meanness = gamma({a: 2, b: 2}) + 0.01
+        var total = raw_honesty + raw_niceness + raw_meanness
+        return {
+            honesty: raw_honesty / total,
+            niceness: raw_niceness / total,
+            meanness: raw_meanness / total
+        }
+    })
+
+    var greg_goals = function(person) {
+        return greg_prior_goals(person)
+    }
+
+    // Whether the person prioritizes honesty above all other goals.
+    var wanted_to_be_honest = function(person) {
+        var goals = greg_goals(person)
+        return goals.honesty > goals.niceness && goals.honesty > goals.meanness
+    }
+
+    // The set of possible utterances.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Pragmatic speaker model: given a feeling and goals, choose an utterance.
+    // The utility of each utterance is computed using literal_meaning to see
+    // how well it matches the true feeling, weighted by the speaker's goals.
+    // Being honest means picking words that match the true feeling.
+    // Being nice means picking words that make the listener feel good (high hearts).
+    // Being mean means picking words that make the listener feel bad (low hearts).
+    var speaker = function({person, feeling, goals}) {
+        return Infer({method: 'enumerate', model: function() {
+            var utt = categorical({vs: utterances, ps: [1/5, 1/5, 1/5, 1/5, 1/5]})
+
+            // How well does this word describe the true feeling? (0 to 1)
+            var truth_match = literal_meaning({word: utt, hearts: feeling})
+
+            // Honesty utility: how accurately the word conveys the true feeling.
+            var honesty_util = truth_match
+
+            // Niceness utility: how positive the word makes things sound.
+            // Words like 'amazing' (5 hearts) are very nice; 'terrible' (1 heart) is not nice.
+            var niceness_util = literal_meaning({word: utt, hearts: 5})
+
+            // Meanness utility: how negative the word makes things sound.
+            var meanness_util = literal_meaning({word: utt, hearts: 1})
+
+            // Overall utility is a weighted combination of goals.
+            var total_util = goals.honesty * honesty_util +
+                             goals.niceness * niceness_util +
+                             goals.meanness * meanness_util
+
+            // Add noise via factor with some temperature to avoid being perfectly deterministic.
+            factor(total_util * 5)
+
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Greg wanted to be honest.
+    condition(wanted_to_be_honest('greg'))
+    // "Your app was terrible," Greg said to Colin.
+    observe(speaker({person: 'greg', feeling: greg_feeling('greg'), goals: greg_goals('greg')}), "terrible")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Greg actually felt about Colin's app?
+    return {
+        query1: greg_feeling('greg')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

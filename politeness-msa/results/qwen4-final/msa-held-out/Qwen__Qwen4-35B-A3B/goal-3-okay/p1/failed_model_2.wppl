@@ -1,0 +1,87 @@
+/* ERROR:
+ReferenceError: i is not defined
+    at /tmp/tmpnarw1tp5.wppl:92
+
+91|             var word = uniformDraw(words)
+92|             factor(normalized_probs[i])
+    ------------------------------------^
+93|             return word
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Jake actually felt that Kevin's recital performance deserved some number of hearts (1-5 scale).
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Jake has a communicative goal that influences their choice of words.
+    var goalPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    }
+
+    var goal = mem(function() {
+        return goalPrior()
+    })
+
+    // Given Jake's true feeling (hearts) and goal, Jake selects a word from the set.
+    // An honest speaker uses words proportional to literal meaning.
+    // A nice speaker shifts toward positive words; a mean speaker shifts toward negative words.
+    var jake_said = function() {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var h = hearts()
+        var g = goal()
+
+        // Compute how well each word literally matches the true feeling (0 to 1 scale).
+        var base_scores = map(function(word) {
+            return literal_meaning({word: word, hearts: h})
+        }, words)
+
+        // Modulate by goal: shift weight toward or away from positive words.
+        var modulated_scores = mapIndexed(function(i, p) {
+            var positivity = i / 4 // 0 for terrible, 1 for amazing
+            if (g === 'nice') {
+                // Nice speakers boost positive words and dampen negative ones.
+                return Math.max(p, 0.001) * (1 + 2 * positivity)
+            } else if (g === 'mean') {
+                // Mean speakers boost negative words and dampen positive ones.
+                return Math.max(p, 0.001) * (1 + 2 * (1 - positivity))
+            } else {
+                // Honest speakers use words proportional to literal meaning.
+                return Math.max(p, 0.001)
+            }
+        }, base_scores)
+
+        // Normalize to get a valid probability distribution.
+        var total = sum(modulated_scores)
+        var normalized_probs = map(function(p) { return p / total }, modulated_scores)
+
+        // Build distribution via Infer to ensure it is a proper distribution object.
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            factor(normalized_probs[i])
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Jake actually felt that Kevin's recital performance deserved 3 out of 5 hearts.
+    condition(hearts() === 3)
+    // "Your recital performance was okay," Jake said to Kevin.
+    observe(jake_said(), "okay")
+
+    // QUERIES
+    // Query 1: Based on what Jake said, how likely do you think it is that Jake's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Jake said, how likely do you think it is that Jake's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Jake said, how likely do you think it is that Jake's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goal() === "honest",
+        query2: goal() === "nice",
+        query3: goal() === "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

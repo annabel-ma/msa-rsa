@@ -1,0 +1,102 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpzc3u24d8.wppl:109
+
+108|     // "Your song was good," Rebecca said to Cheryl.
+109|     observe(rebecca_said('rebecca'), "good")
+     ----^
+110|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Rebecca's true feeling about the song, on a 1-5 heart scale (1=worst, 5=best).
+    var rebecca_hearts = mem(function({person}) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+    })
+
+    // Rebecca's communicative goal: 'honest', 'nice', or 'mean'.
+    // Prior: roughly equal, with 'nice' slightly more common in social situations.
+    var rebecca_goal = mem(function({person}) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.35, 0.45, 0.2]})
+    })
+
+    // The set of words Rebecca could use to describe the song.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given hearts and goal, Rebecca picks a word from {terrible, bad, okay, good, amazing}.
+    // For honest goal, uses literal_meaning to map hearts to words probabilistically.
+    // For nice goal, shifts toward positive words. For mean goal, shifts toward negative words.
+    var rebecca_said = function({person}) {
+      var hearts = rebecca_hearts({person: person})
+      var goal = rebecca_goal({person: person})
+
+      if (goal === 'honest') {
+        // Use literal_meaning to get how well each word matches her true feeling.
+        // Convert to probabilities via softmax-like weighting.
+        var scores = map(function(word) {
+          return literal_meaning({word: word, hearts: hearts})
+        }, words)
+        // Add small noise floor so no word has zero probability
+        var noisy_scores = map(function(s) { return s + 0.01 }, scores)
+        var total = sum(noisy_scores)
+        var probs = map(function(s) { return s / total }, noisy_scores)
+        return categorical({vs: words, ps: probs})
+      } else if (goal === 'nice') {
+        // Shift toward positive words regardless of true feeling.
+        // Weight words by their positivity, with some influence from true hearts.
+        var scores = mapIndexed(function(i, word) {
+          // Positivity weight: terrible=0, bad=1, okay=2, good=3, amazing=4
+          var positivity = i
+          // Blend between pure positivity and true feeling
+          var blended = 0.7 * positivity + 0.3 * (hearts - 1)
+          return Math.exp(blended * 0.8)
+        }, words)
+        var total = sum(scores)
+        var probs = map(function(s) { return s / total }, scores)
+        return categorical({vs: words, ps: probs})
+      } else {
+        // Mean: shift toward negative words regardless of true feeling.
+        // Weight words by negativity, with some influence from true hearts.
+        var scores = mapIndexed(function(i, word) {
+          // Negativity weight: terrible=4, bad=3, okay=2, good=1, amazing=0
+          var negativity = 4 - i
+          // Blend between pure negativity and true feeling
+          var blended = 0.7 * negativity + 0.3 * (hearts - 1)
+          return Math.exp(blended * 0.8)
+        }, words)
+        var total = sum(scores)
+        var probs = map(function(s) { return s / total }, scores)
+        return categorical({vs: words, ps: probs})
+      }
+    }
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's song deserved 1 out of 5 hearts.
+    condition(rebecca_hearts('rebecca') == 1)
+    // "Your song was good," Rebecca said to Cheryl.
+    observe(rebecca_said('rebecca'), "good")
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: rebecca_goal('rebecca') == 'honest',
+        query2: rebecca_goal('rebecca') == 'nice',
+        query3: rebecca_goal('rebecca') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,123 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// Source: Based on the Rational Speech Act / politeness theory framework for speaker meaning.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Victoria's true feeling about the monologue, measured in hearts (1=worst to 5=best).
+    var victoria_hearts = mem(function(person) {
+      return categorical({vs: [1, 2, 3, 4, 5], ps: [0.1, 0.15, 0.2, 0.25, 0.3]})
+    })
+
+    // Victoria's communicative goal before speaking. Prior probabilities reflect that most people
+    // default to honesty, but sometimes aim to be nice or mean.
+    var victoria_goal = mem(function(person) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.25, 0.15]})
+    })
+
+    // The set of words Victoria could use to describe the monologue.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given a goal and true hearts, compute how well each word fits that goal.
+    // - Honest: the word should match her true feeling (high literal_meaning for her hearts).
+    // - Nice: she inflates positivity — words with higher literal_meaning than warranted are preferred.
+    // - Mean: she deflates positivity — words with lower literal_meaning than warranted are preferred.
+    var goal_word_score = function(hearts, goal, word) {
+      var lm = literal_meaning({word: word, hearts: hearts})
+      if (goal == 'honest') {
+        // Honest speakers pick the word that best matches their true feeling.
+        return lm
+      } else if (goal == 'nice') {
+        // Nice speakers say something more positive than they feel.
+        // They prefer words whose literal meaning is above their true feeling level.
+        var true_lm = literal_meaning({word: 'okay', hearts: hearts})
+        return Math.max(lm, 0) * (lm >= true_lm ? 1.5 : 0.3)
+      } else {
+        // Mean speakers say something more negative than they feel.
+        // They prefer words whose literal meaning is below their true feeling level.
+        var true_lm_mean = literal_meaning({word: 'okay', hearts: hearts})
+        return Math.max(lm, 0) * (lm <= true_lm_mean ? 1.5 : 0.3)
+      }
+    }
+
+    // What Victoria said depends on her true feeling and her goal.
+    // She picks from the available words, weighted by how well each fits her goal given her feeling.
+    var victoria_said = mem(function({speaker, hearts}) {
+      var goal = speaker == 'victoria' ? victoria_goal('victoria') : null
+      // We need to infer over goals since the listener doesn't know the goal.
+      // But as a distribution over what she could say, we marginalize over goals.
+      // Actually, per the RSA/politeness framework, the speaker knows their own goal.
+      // So victoria_said conditions on the actual goal.
+      return Infer({method: 'enumerate', model: function() {
+        var g = victoria_goal(speaker)
+        var scores = map(function(w) { return goal_word_score(hearts, g, w) }, utterances)
+        var total = sum(scores) + 0.001
+        var probs = map(function(s) { return s / total }, scores)
+        var chosen = categorical({vs: utterances, ps: probs})
+        return chosen
+      }})
+    })
+
+    // CONDITIONS
+    // Victoria actually felt that Jasmine's monologue deserved 5 out of 5 hearts.
+    condition(victoria_hearts('victoria') == 5)
+    // "Your monologue was bad," Victoria said to Jasmine.
+    observe(victoria_said({speaker: 'victoria', hearts: victoria_hearts('victoria')}), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Victoria said, how likely do you think it is that Victoria's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: victoria_goal('victoria') == "honest",
+      query2: victoria_goal('victoria') == "nice",
+      query3: victoria_goal('victoria') == "mean"
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

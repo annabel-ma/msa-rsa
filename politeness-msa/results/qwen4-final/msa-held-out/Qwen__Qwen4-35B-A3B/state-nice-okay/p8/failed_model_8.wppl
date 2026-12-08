@@ -1,0 +1,118 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 85: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3085,
+  lineNumber: 85,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Heather's actual feeling about Grace's recital performance, on a scale of 1 heart (worst) to 5 hearts (best).
+  var actual_feeling_hearts = mem(function({person, topic}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Heather wanted to be nice (binary).
+  var wanted_to_be_nice = mem(function({person}) {
+    return flip(0.5)
+  })
+
+  // Given Heather's true feeling and whether she wanted to be nice, compute the distribution
+  // over what she could say. If she wants to be nice, she inflates her assessment by one step;
+  // otherwise she reports honestly.
+  var speaker_said = function({speaker, topic}) {
+    var hearts = actual_feeling_hearts({person: speaker, topic: topic})
+    var nice = wanted_to_be_nice({person: speaker})
+    var bias = nice ? 1 : 0
+    var adjusted_hearts = Math.min(hearts + bias, 5)
+    var all_utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var raw_ps = map(function(utt) {
+      return literal_meaning({word: utt, hearts: adjusted_hearts}) + 0.001
+    }, all_utterances)
+    var total = sum(raw_ps)
+    var normalized_ps = map(function(p) { return p / total }, raw_ps)
+    return categorical({vs: all_utterances, ps: normalized_ps})
+  }
+
+  // CONDITIONS
+  // Heather wanted to be nice.
+  condition(wanted_to_be_nice('heather'))
+  // "Your recital performance was okay," Heather said to Grace.
+  observe(speaker_said({speaker: 'heather', topic: 'grace_recital'}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's recital performance?
+  return {
+    query1: actual_feeling_hearts({person: 'heather', topic: 'grace_recital'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — I see the issue now. In the original code, `wanted_to_be_nice` takes `{person}` as argument but the condition calls it as `wanted_to_be_nice('heather')`. Let me also look at the parse: the condition says `condition(wanted_to_be_nice('heather'))` — passing a string directly, not an object. So the function signature needs to match. Let me fix this properly:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Heather's actual feeling about Grace's recital performance, on a scale of 1 heart (worst) to 5 hearts (best).
+  var actual_feeling_hearts = mem(function({person, topic}) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Whether Heather wanted to be nice (binary).
+  var wanted_to_be_nice = mem(function(person) {
+    return flip(0.5)
+  })
+
+  // Given Heather's true feeling and whether she wanted to be nice, compute the distribution
+  // over what she could say. If she wants to be nice, she inflates her assessment by one step;
+  // otherwise she reports honestly.
+  var speaker_said = function({speaker, topic}) {
+    var hearts = actual_feeling_hearts({person: speaker, topic: topic})
+    var nice = wanted_to_be_nice(speaker)
+    var bias = nice ? 1 : 0
+    var adjusted_hearts = Math.min(hearts + bias, 5)
+    var all_utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var raw_ps = map(function(utt) {
+      return literal_meaning({word: utt, hearts: adjusted_hearts}) + 0.001
+    }, all_utterances)
+    var total = sum(raw_ps)
+    var normalized_ps = map(function(p) { return p / total }, raw_ps)
+    return categorical({vs: all_utterances, ps: normalized_ps})
+  }
+
+  // CONDITIONS
+  // Heather wanted to be nice.
+  condition(wanted_to_be_nice('heather'))
+  // "Your recital performance was okay," Heather said to Grace.
+  observe(speaker_said({speaker: 'heather', topic: 'grace_recital'}), "okay")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's recital performance?
+  return {
+    query1: actual_feeling_hearts({person: 'heather', topic: 'grace_recital'})
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

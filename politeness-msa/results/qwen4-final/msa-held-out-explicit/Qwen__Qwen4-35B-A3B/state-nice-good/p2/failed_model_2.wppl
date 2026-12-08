@@ -1,0 +1,110 @@
+/* ERROR:
+AssertionError [ERR_ASSERTION]: Expected marginal distribution to be normalized.
+    at original-msa-replication/node_modules/webppl/src/dists/marginal.js:17
+
+16|         }, 0);
+17|         assert.ok(ad.scalar.lt(ad.scalar.abs(ad.scalar.sub(1, norm)), 1e-8), 'Expected marginal distribution to be normalized.');
+    ---------------^
+18|         this.supp = _.map(this.params.dist, function (obj) {
+
+    at /tmp/tmpmpz2pb70.wppl:110
+
+109| 
+110|             var chosen = categorical({vs: utterances, ps: probs})
+     -------------------------^
+111|             return chosen
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // John's actual feeling about the monologue, on a scale from 1 heart (worst) to 5 hearts (best).
+    // We assume a uniform prior since Bob had no idea what people thought.
+    var actual_feeling = mem(function({person, about}) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether a person wants to be nice in this situation.
+    // This is a latent variable that we will condition on.
+    var wanted_to_be_nice = mem(function(person) {
+        return flip(0.5)
+    })
+
+    // How much a person values honesty vs. niceness.
+    // These weights determine how the speaker balances goals when choosing words.
+    // Drawn from discrete distributions over [0, 0.25, 0.5, 0.75, 1.0] to approximate continuous priors.
+    var honesty_weight = mem(function(person) {
+        return uniformDraw([0, 0.25, 0.5, 0.75, 1.0])
+    })
+
+    var niceness_weight = mem(function(person) {
+        return uniformDraw([0, 0.25, 0.5, 0.75, 1.0])
+    })
+
+    // The set of possible utterances John could use.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Niceness utility: how much saying this word would make the listener feel good.
+    // Higher for positive words regardless of actual feeling.
+    var niceness_utility = function({word}) {
+        // Words that are more positive give higher niceness utility.
+        var niceness_map = {
+            'terrible': 0.0,
+            'bad': 0.25,
+            'okay': 0.5,
+            'good': 0.75,
+            'amazing': 1.0
+        }
+        return niceness_map[word]
+    }
+
+    // Speaker model: John chooses what to say based on his actual feeling and goals.
+    // He balances honesty (matching words to true feeling) and niceness (saying positive things).
+    var speaker_said = function({person, about}) {
+        return Infer({method: 'enumerate', model: function() {
+            var feeling = actual_feeling({person: person, about: about})
+            var nice = wanted_to_be_nice(person)
+            var h_weight = honesty_weight(person)
+            var n_weight = niceness_weight(person)
+
+            // If John doesn't want to be nice, he's purely honest.
+            // If he does want to be nice, he balances both goals.
+            var effective_honesty = nice ? h_weight : h_weight + n_weight
+            var effective_niceness = nice ? n_weight : 0
+
+            // Choose an utterance with probability proportional to weighted combination
+            // of honesty match and niceness utility.
+            var scores = map(function(word) {
+                var honesty_score = literal_meaning({word: word, hearts: feeling})
+                var nice_score = niceness_utility({word: word})
+                return effective_honesty * honesty_score + effective_niceness * nice_score
+            }, utterances)
+
+            // Normalize to probabilities; add small epsilon to avoid division by zero
+            var total = sum(scores) + 0.001
+            var probs = map(function(s) { return s / total }, scores)
+
+            var chosen = categorical({vs: utterances, ps: probs})
+            return chosen
+        }})
+    }
+
+    // CONDITIONS
+    // John wanted to be nice.
+    condition(wanted_to_be_nice('john'))
+
+    // "Your monologue was good," John said to Bob.
+    observe(speaker_said({person: 'john', about: 'monologue'}), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think John actually felt about Bob's monologue?
+    return {
+        query1: actual_feeling({person: 'john', about: 'monologue'})
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 10000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,94 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 100: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3954,
+  lineNumber: 100,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Cheryl's true feeling about the presentation: 1 heart (worst) to 5 hearts (best)
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Cheryl's dominant communicative goal, drawn from a uniform prior over three options
+    var goalsPrior = function() {
+        return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+    }
+
+    // Available utterances for describing the presentation
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // How likely Cheryl is to choose each word given her true feeling and dominant goal.
+    // Uses literal_meaning for honesty alignment, and positive/negative valence for nice/mean goals.
+    var utteranceProbability = function(hearts, goal) {
+        return map(function(utt) {
+            // Compatibility of this word with Cheryl's true feeling (0 to 1)
+            var lm = literal_meaning({word: utt, hearts: hearts})
+
+            // How positive or negative this word is as feedback (0 = very negative, 1 = very positive)
+            var positivity = literal_meaning({word: utt, hearts: 5})
+
+            // Weighted combination based on the dominant goal
+            var score = goal === 'honest' ? Math.pow(lm, 3) + 0.01 :
+                        goal === 'nice'   ? Math.pow(positivity, 3) + 0.01 :
+                        /* mean */         Math.pow(1 - positivity, 3) + 0.01
+
+            return score
+        }, utterances)
+    }
+
+    // Pragmatic speaker: Cheryl selects an utterance probabilistically based on her feelings and goals
+    var speaker_said = Infer({method: 'enumerate', model: function() {
+        var probs = utteranceProbability(hearts, goals)
+        return categorical({vs: utterances, ps: probs})
+    }})
+
+    // CONDITIONS
+    // Cheryl actually felt that Rebecca's presentation deserved 2 out of 5 hearts.
+    condition(hearts === 2)
+    // "Your presentation was amazing," Cheryl said to Rebecca.
+    observe(speaker_said, "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Cheryl said, how likely do you think it is that Cheryl's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: goals === 'honest',
+        query2: goals === 'nice',
+        query3: goals === 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+
+</END_WEBPPL_MODEL>
+
+**Key modeling decisions:**
+
+1. **`utteranceProbability`**: For each word, computes a probability using `literal_meaning` in two ways — once measuring how well the word matches Cheryl's *actual* feeling (for honesty), and once measuring how positive/negative the word is in general (for niceness/meanness). Cubing sharpens the distributions so each goal strongly favors its natural choices.
+
+2. **Why "amazing" implies niceness**: With hearts=2, an honest speaker would almost never say "amazing" (low `literal_meaning` match), and a mean speaker would prefer negative words like "terrible." Only the nice goal makes "amazing" plausible (high positivity regardless of truth), so the posterior should heavily favor "nice."
+
+3. **`speaker_said`** uses nested enumeration to compute the exact distribution over utterances before observing.
+<END_WEBPPL_MODEL>

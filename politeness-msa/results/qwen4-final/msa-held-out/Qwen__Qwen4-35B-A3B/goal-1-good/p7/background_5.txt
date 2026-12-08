@@ -1,0 +1,233 @@
+# score: 8.0
+<START_SCRATCHPAD>
+In this scenario, a speaker (Rebecca) has heard a song composed by someone else (Cheryl) and is asked for their opinion. Rebecca has an internal feeling about the song, which can be described on a scale from 1 heart (worst) to 5 hearts (best). Rebecca then chooses what to say to Cheryl based on her goal and her true feeling.
+
+Rebecca's goal in responding could be to be honest (telling the truth), to be nice (protecting Cheryl's feelings), or to be mean (deliberately hurting Cheryl's feelings). Each goal influences how she maps her internal feeling to an utterance.
+
+The available utterances are: terrible, bad, okay, good, amazing — corresponding to roughly 1 through 5 hearts respectively.
+
+When Rebecca's goal is to be honest, she says something that matches her true feeling closely — e.g., if she felt 1 heart, she would likely say "terrible." When her goal is to be nice, she tends to overstate positively — e.g., if she felt 1 heart, she might say "okay" or "good" to soften the blow. When her goal is to be mean, she might understate — e.g., if she felt 3 hearts, she might say "terrible" to be unnecessarily harsh.
+
+The listener (or observer) does not know Rebecca's goal or her true feeling directly but can reason about both from what she said. Here we condition on her true feeling being 1 heart and observe that she said "good," which should make it very unlikely her goal was honest (since saying "good" for a 1-heart experience is dishonest) and more likely her goal was nice (upgrading positively to be kind).
+
+The model uses the `literal_meaning` function to determine how well each word maps to each heart level. The speaker's choice of word depends on her goal, which modulates how she maps her hearts to words. A pragmatic listener reasons backward from the observed utterance to infer the goal.
+
+Key causal structure:
+- Rebecca's true feeling (hearts) is drawn from a prior.
+- Rebecca's goal (honest, nice, mean) is drawn from a prior.
+- Given her hearts and goal, Rebecca chooses an utterance using a distribution influenced by how literal_meaning maps words to hearts, with the goal determining whether she shifts toward truthfulness, positivity, or negativity.
+- We observe what she said and condition on her hearts.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- rebecca_hearts
+- rebecca_goal
+- utterance_distribution
+  - depends on: rebecca_hearts, rebecca_goal
+- rebecca_said
+  - depends on: utterance_distribution
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: prior over goals
+var goalPrior = function() {
+  return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+};
+
+// Helper: prior over hearts (uniform over 1-5)
+var heartsPrior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+};
+
+// Given hearts and goal, compute the distribution over utterances
+// Uses literal_meaning to get how well each word matches the true hearts,
+// then adjusts based on goal.
+var utteranceDistribution = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var scores = map(function(w) {
+    var lm = literal_meaning({word: w, hearts: hearts});
+    // Adjust based on goal
+    if (goal === 'honest') {
+      // Be truthful: use literal meaning directly with some noise
+      return lm;
+    } else if (goal === 'nice') {
+      // Shift upward: boost words that are more positive than the truth
+      // Give extra weight to words above the true rating
+      var shift = 0.3;
+      return lm + shift * (words.indexOf(w) / 4);
+    } else { // mean
+      // Shift downward: boost words that are more negative than the truth
+      var shift = 0.3;
+      return lm + shift * (1 - words.indexOf(w) / 4);
+    }
+  }, words);
+  // Normalize to probabilities
+  var total = sum(scores);
+  var probs = map(function(s) { return s / total; }, scores);
+  return categorical(probs, words);
+};
+
+var model = function() {
+  // Rebecca's true feeling
+  var hearts = mem('rebecca_hearts', function() { return heartsPrior(); });
+  
+  // Rebecca's goal
+  var goal = mem('rebecca_goal', function() { return goalPrior(); });
+  
+  // What Rebecca says given her hearts and goal
+  var dist = utteranceDistribution(hearts, goal);
+  
+  return {hearts: hearts, goal: goal, dist: dist}
+};
+
+// CONDITIONS
+// Rebecca actually felt that Cheryl's song deserved 1 out of 5 hearts.
+condition(rebecca_hearts('rebecca') == 1);
+
+// "Your song was good," Rebecca said to Cheryl.
+observe(rebecca_said('rebecca'), "good");
+
+// QUERIES
+// Query 1: How likely do you think it is that Rebecca's goal was to be honest?
+rebecca_goal('rebecca') == 'honest'
+
+// Query 2: How likely do you think it is that Rebecca's goal was to be nice?
+rebecca_goal('rebecca') == 'nice'
+
+// Query 3: How likely do you think it is that Rebecca's goal was to be mean?
+rebecca_goal('rebecca') == 'mean'
+```
+
+Wait, I need to restructure this properly. The functions like `rebecca_hearts`, `rebecca_goal`, and `rebecca_said` need to be defined as functions that work within the model framework. Let me rewrite this more carefully following the patterns from the examples.
+
+```javascript
+// Prior over goals
+var goalPrior = cache(function() {
+  return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+});
+
+// Prior over hearts (uniform over 1-5)
+var heartsPrior = cache(function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+});
+
+// Given hearts and goal, compute distribution over utterances
+var utteranceDist = cache(function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var scores = mapIndexed(function(i, w) {
+    var lm = literal_meaning({word: w, hearts: hearts});
+    if (goal === 'honest') {
+      return lm;
+    } else if (goal === 'nice') {
+      // Shift toward more positive words
+      return lm + 0.3 * (i / 4);
+    } else {
+      // mean: shift toward more negative words
+      return lm + 0.3 * (1 - i / 4);
+    }
+  }, words);
+  var total = sum(scores);
+  var probs = map(function(s) { return Math.max(s, 0.001) / total; }, scores);
+  return categorical(probs, words)
+});
+
+// Functions to access variables
+var rebecca_hearts = function(person) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = mem('rebecca_hearts', function() { return heartsPrior(); });
+    return hearts;
+  }})
+};
+
+var rebecca_goal = function(person) {
+  return Infer({method: 'enumerate', model: function() {
+    var goal = mem('rebecca_goal', function() { return goalPrior(); });
+    return goal;
+  }})
+};
+
+var rebecca_said = function(person) {
+  return Infer({method: 'enumerate', model: function() {
+    var hearts = mem('rebecca_hearts', function() { return heartsPrior(); });
+    var goal = mem('rebecca_goal', function() { return goalPrior(); });
+    var dist = utteranceDist(hearts, goal);
+    return sample(dist);
+  }})
+};
+
+var model = function() {
+  var hearts = mem('rebecca_hearts', function() { return heartsPrior(); });
+  var goal = mem('rebecca_goal', function() { return goalPrior(); });
+  var said = sample(utteranceDist(hearts, goal));
+  return {hearts: hearts, goal: goal, said: said}
+};
+
+// CONDITIONS
+condition(rebecca_hearts('rebecca') == 1);
+observe(rebecca_said('rebecca'), "good");
+
+// QUERIES
+rebecca_goal('rebecca') == 'honest'
+rebecca_goal('rebecca') == 'nice'
+rebecca_goal('rebecca') == 'mean'
+```
+
+Hmm, but this approach with separate Infer calls won't work well because conditions and observations need to be inside a single model. Let me look at the examples more carefully and follow their pattern exactly.
+
+Looking at the examples again, the conditions and queries are written as standalone expressions that get evaluated within the model context. The functions like `rebecca_hearts`, `rebecca_goal`, `rebecca_said` should be defined to work within that context. Let me restructure:
+
+```javascript
+// Prior over goals
+var goalPrior = cache(function() {
+  return categorical([0.4, 0.35, 0.25], ['honest', 'nice', 'mean'])
+});
+
+// Prior over hearts (uniform over 1-5)
+var heartsPrior = cache(function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+});
+
+// Given hearts and goal, compute distribution over utterances
+var utteranceDist = cache(function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var scores = mapIndexed(function(i, w) {
+    var lm = literal_meaning({word: w, hearts: hearts});
+    if (goal === 'honest') {
+      return lm;
+    } else if (goal === 'nice') {
+      return lm + 0.3 * (i / 4);
+    } else {
+      return lm + 0.3 * (1 - i / 4);
+    }
+  }, words);
+  var total = sum(scores);
+  var probs = map(function(s) { return Math.max(s, 0.001) / total; }, scores);
+  return categorical(probs, words)
+});
+
+var rebecca_hearts = function(person) {
+  return mem('rebecca_hearts', function() { return heartsPrior(); })
+};
+
+var rebecca_goal = function(person) {
+  return mem('rebecca_goal', function() { return goalPrior(); })
+};
+
+var rebecca_said = function(person) {
+  var hearts = rebecca_hearts(person);
+  var goal = rebecca_goal(person);
+  return utteranceDist(hearts, goal)
+};
+
+// CONDITIONS
+condition(rebecca_hearts('rebecca') == 1);
+observe(rebecca_said('rebecca'), "good");
+
+// QUERIES
+rebecca_goal('rebecca') == 'honest'
+rebecca_goal('rebecca') == 'nice'
+rebecca_goal('rebecca') == 'mean'
+```
+<END_SCRATCHPAD>

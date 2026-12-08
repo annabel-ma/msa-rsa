@@ -1,0 +1,113 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Possible utterances and their corresponding heart levels
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utterance_hearts = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+
+    // Heather's actual feeling about Grace's song, on a scale from 1 heart (worst) to 5 hearts (best).
+    // Uniform prior since we have no information about the song's quality.
+    var actual_feeling_hearts = mem(function(speaker) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Communicative goals that vary by person and situation.
+    // Each goal has a weight determining how much it influences word choice.
+    var goal_weights = mem(function(speaker) {
+        return {
+            honesty: Math.abs(gaussian(0.5, 0.2)),   // How much they want to tell the truth
+            niceness: Math.abs(gaussian(0.3, 0.2)),   // How much they want to make the person feel good
+            meanness: Math.abs(gaussian(0.0, 0.1))    // How much they want to make the person feel bad
+        }
+    })
+
+    // Whether a given communicative goal was active/dominant for this speaker.
+    var wanted_to_be_nice = function(speaker) {
+        return goal_weights(speaker).niceness > goal_weights(speaker).honesty &&
+               goal_weights(speaker).niceness > goal_weights(speaker).meanness
+    }
+
+    // Heather chooses what to say based on her true feeling and communicative goals.
+    // The probability of each utterance depends on:
+    //   - Honesty: how well the word matches her true feeling (via literal_meaning)
+    //   - Niceness: how positive the word is (makes listener feel good)
+    //   - Meanness: how negative the word is (makes listener feel bad)
+    var said = function({speaker, listener}) {
+        return Infer({method: 'enumerate', model: function() {
+            var utt = uniformDraw(utterances)
+            var feeling = actual_feeling_hearts(speaker)
+            var weights = goal_weights(speaker)
+            var utt_h = utterance_hearts[utt]
+            // How accurately this word describes the true feeling (honesty component)
+            var honest_score = literal_meaning({word: utt, hearts: feeling})
+            // How positive this word is for the listener (niceness component)
+            var nice_score = (utt_h - 1) / 4
+            // How negative this word is for the listener (meanness component)
+            var mean_score = (5 - utt_h) / 4
+            var utility = weights.honesty * honest_score +
+                          weights.niceness * nice_score +
+                          weights.meanness * mean_score
+            factor(Math.max(utility, 0))
+            return utt
+        }})
+    }
+
+    // CONDITIONS
+    // Heather wanted to be nice.
+    condition(wanted_to_be_nice('heather'))
+    // "Your song was okay," Heather said to Grace.
+    observe(said({speaker: 'heather', listener: 'grace'}), "okay")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Heather actually felt about Grace's song?
+    return {
+        query1: actual_feeling_hearts('heather')
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

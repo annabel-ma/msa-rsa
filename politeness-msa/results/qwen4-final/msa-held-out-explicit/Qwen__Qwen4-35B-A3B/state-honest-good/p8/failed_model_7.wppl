@@ -1,0 +1,90 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpz8h3nm1v.wppl:97
+
+96|     // James wanted to be honest.
+97|     condition(wanted_to_be_honest(james_honesty))
+    ----^
+98|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map each utterance to its heart level (1=terrible, 2=bad, 3=okay, 4=good, 5=amazing)
+var utterance_heart_level = function(utt) {
+    var levels = {'terrible': 1, 'bad': 2, 'okay': 3, 'good': 4, 'amazing': 5}
+    return levels[utt]
+}
+
+// Utility of saying a given utterance, given true hearts and goal weights
+var utterance_utility = function({hearts, honesty, niceness, meanness, utt}) {
+    // How well this word matches the true feeling (0 to 1)
+    var accuracy = literal_meaning({word: utt, hearts: hearts})
+
+    // Bonus for making Kyle feel good if the word is positive relative to neutral (3)
+    var nice_bonus = Math.max(0, utterance_heart_level(utt) - 3) / 2.0
+
+    // Bonus for making Kyle feel bad if the word is negative relative to neutral (3)
+    var mean_bonus = Math.max(0, 3 - utterance_heart_level(utt)) / 2.0
+
+    // Weighted combination of goals
+    return honesty * accuracy + niceness * nice_bonus + meanness * mean_bonus
+}
+
+// Pragmatic speaker: chooses an utterance via softmax over utilities
+var speaker = cache(function({speaker, hearts, honesty, niceness, meanness}) {
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+    var utilities = map(function(utt) {
+        return utterance_utility({hearts: hearts, honesty: honesty, niceness: niceness, meanness: meanness, utt: utt})
+    }, utterances)
+    // Use temperature-scaled softmax to avoid overflow/underflow
+    var temperature = 2.0
+    var scaled_utilities = map(function(u) { return u / temperature }, utilities)
+    // Subtract max for numerical stability
+    var max_u = max(function(x) { return x }, scaled_utilities)
+    var shifted = map(function(u) { return u - max_u }, scaled_utilities)
+    var exp_vals = map(function(u) { return Math.exp(u) }, shifted)
+    var total = sum(exp_vals)
+    var probs = map(function(e) { return e / total }, exp_vals)
+    return categorical({vs: utterances, ps: probs})
+})
+
+// Whether James wanted to be honest (honesty above threshold)
+var wanted_to_be_honest = function(honesty_value) {
+    return honesty_value > 2
+}
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // James's actual feeling about the app: uniform prior from 1 to 5 hearts
+    var james_hearts = mem(uniformDraw([1, 2, 3, 4, 5]))
+
+    // Goal dimensions drawn independently from 0 to 4
+    var james_honesty = mem(uniformDraw([0, 1, 2, 3, 4]))
+    var james_niceness = mem(uniformDraw([0, 1, 2, 3, 4]))
+    var james_meanness = mem(uniformDraw([0, 1, 2, 3, 4]))
+
+    // CONDITIONS
+    // James wanted to be honest.
+    condition(wanted_to_be_honest(james_honesty))
+
+    // "Your app was good," James said to Kyle.
+    observe(speaker({speaker: 'james', hearts: james_hearts, honesty: james_honesty, niceness: james_niceness, meanness: james_meanness}), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think James actually felt about Kyle's app?
+    return {
+        query1: james_hearts
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

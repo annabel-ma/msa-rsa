@@ -1,0 +1,86 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp90zt9ezq.wppl:97
+
+96|     // "Your cake was bad," Oliver said to Robert.
+97|     observe(oliver_said(), "bad")
+    ----^
+98|
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Oliver's actual feeling about the cake, on a hearts scale from 1 (terrible) to 5 (amazing).
+    // Before tasting, Oliver has no prior knowledge of the cake quality, so we use a uniform prior over hearts.
+    var oliver_hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Whether Oliver wanted to be honest. We model this as a binary variable with a high prior for honesty.
+    var honest = mem(function() {
+        return flip(0.8)
+    })
+
+    // The probability that Oliver uses each word given his true feeling and whether he is being honest.
+    // An honest speaker picks the word that best matches their feeling, with some noise.
+    // A dishonest speaker distorts away from their true feeling.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given a hearts level (1-5), compute the probability distribution over words.
+    // When honest, the word distribution is peaked at the matching word with Gaussian-like falloff.
+    // When not honest, the distribution is shifted or flattened.
+    var word_distribution_given_hearts = function(hearts, is_honest) {
+        // literal_meaning maps each word to how well it describes a feeling of a given hearts level.
+        // It returns a value between 0 and 1.
+        var probs = map(function(word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+            if (is_honest) {
+                // Honest speakers are more likely to pick the word that matches their feeling.
+                // Use a sharpened version of the literal meaning to create a peaked distribution.
+                return Math.pow(lm, 3) + 0.01
+            } else {
+                // Dishonest speakers flatten the distribution or shift it.
+                // They might exaggerate or downplay.
+                return lm * 0.5 + 0.1
+            }
+        }, words)
+        // Normalize probabilities
+        var total = sum(probs)
+        return map(function(p) { return p / total }, probs)
+    }
+
+    // What Oliver actually said, depending on his hearts and honesty.
+    // This returns a distribution (not a sample), so observe() can call .score() on it.
+    var oliver_said = function() {
+        var is_honest = honest()
+        var hearts = oliver_hearts()
+        var probs = word_distribution_given_hearts(hearts, is_honest)
+        return categorical({ps: probs, vs: words})
+    }
+
+    // CONDITIONS
+    // Oliver wanted to be honest.
+    condition(honest())
+
+    // "Your cake was bad," Oliver said to Robert.
+    observe(oliver_said(), "bad")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Oliver actually felt about Robert's cake?
+    return {
+        query1: oliver_hearts()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

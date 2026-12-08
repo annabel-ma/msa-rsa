@@ -1,0 +1,92 @@
+/* ERROR:
+Error: Score exceeded upper bound.
+    at original-msa-replication/node_modules/webppl/src/inference/rejection.js:73
+
+72|   Rejection.prototype.error = function(errType) {
+73|     var err = new Error(errType);
+    --------------^
+74|     if (this.throwOnError) {
+
+    at /tmp/tmp9qc621n7.wppl:106
+
+105|     return {
+106|         query1: Infer({method:'rejection', samples:1000, model:function(){ var g = categorical([0.33,0.33,0.34], ['honest','nice','mean']); factor(g == 'honest' ? 1 : 0); return g; }}),
+     ----------------^
+107|         query2: Infer({method:'rejection', samples:1000, model:function(){ var g = categorical([0.33,0.33,0.34], ['honest','nice','mean']); factor(g == 'nice' ? 1 : 0); return g; }}),
+*/
+<START_WEBPPL_MODEL>
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var sentiments = [0, 0.25, 0.5, 0.75, 1]
+
+// Speaker model: distribution over what Patrick could say given his feeling and goals
+var speaker_said_model = function(h, hw, nw, mw) {
+    var total_weight = hw + nw + mw + 0.001
+
+    // Score each utterance as a weighted combination of three goals
+    var scores = mapIndexed(function(i, utt) {
+        // Honest: how well the word describes the true feeling
+        var honest_score = literal_meaning({word: utt, hearts: h})
+        // Nice: prefer positive words regardless of true feeling
+        var nice_score = sentiments[i]
+        // Mean: prefer negative words regardless of true feeling
+        var mean_score = 1 - sentiments[i]
+        // Weighted combination
+        return (hw * honest_score + nw * nice_score + mw * mean_score) / total_weight
+    }, utterances)
+
+    // Convert scores to probabilities via softmax with temperature
+    var max_score = max(function(x) {return x}, scores)
+    var exp_scores = map(function(s) {return Math.exp(5 * (s - max_score))}, scores)
+    var sum_exp = sum(exp_scores)
+    var probs = map(function(e) {return e / sum_exp}, exp_scores)
+
+    return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+    // Patrick's true feeling about the poem (1-5 hearts scale)
+    var hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Goal weights: how much each goal matters to Patrick in this situation (0-5 scale)
+    var honest_weight = mem(function() {
+        return uniformDraw([0, 1, 2, 3, 4, 5])
+    })
+
+    var nice_weight = mem(function() {
+        return uniformDraw([0, 1, 2, 3, 4, 5])
+    })
+
+    var mean_weight = mem(function() {
+        return uniformDraw([0, 1, 2, 3, 4, 5])
+    })
+
+    // Wrap speaker model in Infer so observe() gets a proper distribution
+    var speaker_said = function() {
+        return Infer({method: 'enumerate', model: function() {
+            return speaker_said_model(hearts('patrick'), honest_weight(), nice_weight(), mean_weight())
+        }})
+    }
+
+    // CONDITIONS
+    // Patrick actually felt that Nathan's poem deserved 4 out of 5 hearts.
+    condition(hearts('patrick') == 4)
+    // "Your poem was terrible," Patrick said to Nathan.
+    observe(speaker_said(), 'terrible')
+
+    // QUERIES
+    // Query 1: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Patrick said, how likely do you think it is that Patrick's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: Infer({method:'rejection', samples:1000, model:function(){ var g = categorical([0.33,0.33,0.34], ['honest','nice','mean']); factor(g == 'honest' ? 1 : 0); return g; }}),
+        query2: Infer({method:'rejection', samples:1000, model:function(){ var g = categorical([0.33,0.33,0.34], ['honest','nice','mean']); factor(g == 'nice' ? 1 : 0); return g; }}),
+        query3: Infer({method:'rejection', samples:1000, model:function(){ var g = categorical([0.33,0.33,0.34], ['honest','nice','mean']); factor(g == 'mean' ? 1 : 0); return g; }})
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "rejection", samples: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

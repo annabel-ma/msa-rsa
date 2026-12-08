@@ -1,0 +1,69 @@
+<START_WEBPPL_MODEL>
+// Helper: the five possible utterances Ann could use.
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: map each word to a "hearts" value that best represents it (1-5 scale).
+var word_to_hearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+// ann_speech: given the actual hearts felt and the speaker's goal, returns a distribution over what they would say.
+// An honest speaker picks the word whose literal meaning best matches their true feeling.
+// A nice speaker upgrades — avoids saying something worse than the truth, may soften.
+// A mean speaker downgrades — avoids saying something better than the truth, may exaggerate negativity.
+var ann_speech = function(hearts, goal) {
+  return Infer({method: 'enumerate', model: function() {
+    var utterance = uniformDraw(words)
+    var lm = literal_meaning({word: utterance, hearts: hearts})
+    if (goal === 'honest') {
+      // Honest: pick the word that best matches the true feeling.
+      factor(lm * 10)
+    } else if (goal === 'nice') {
+      // Nice: avoid words that are more negative than the truth; prefer positive-sounding words.
+      var word_h = word_to_hearts[utterance]
+      // Penalize saying something worse than the truth
+      factor(word_h >= hearts ? lm * 10 : -20)
+      // Bonus for being more positive than the truth (upgrading)
+      factor(word_h > hearts ? 3 : 0)
+    } else if (goal === 'mean') {
+      // Mean: avoid words that are more positive than the truth; prefer very negative words.
+      var word_h = word_to_hearts[utterance]
+      // Penalize saying something better than the truth
+      factor(word_h <= hearts ? lm * 10 : -20)
+      // Bonus for being more negative than the truth (downgrading)
+      factor(word_h < hearts ? 3 : 0)
+    }
+    return utterance
+  }})
+}
+
+var model = function() {
+  // Ann actually felt that Diana's app deserved 1 out of 5 hearts.
+  var ann_hearts = mem(function() { return categorical({ps: [1/5, 1/5, 1/5, 1/5, 1/5], vs: [1, 2, 3, 4, 5]}) })
+  condition(ann_hearts() == 1)
+
+  // Ann's goal is drawn from a prior over honest, nice, or mean.
+  var ann_goal = mem(function() { return categorical({ps: [1/3, 1/3, 1/3], vs: ['honest', 'nice', 'mean']}) })
+
+  // "Your app was terrible," Ann said to Diana.
+  observe(ann_speech(1, ann_goal()), 'terrible')
+
+  // Query 1: Based on what Ann said, how likely do you think it is that Ann's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Ann said, how likely do you think it is that Ann's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Ann said, how likely do you think it is that Ann's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: ann_goal() == 'honest',
+    query2: ann_goal() == 'nice',
+    query3: ann_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: 'enumerate'});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

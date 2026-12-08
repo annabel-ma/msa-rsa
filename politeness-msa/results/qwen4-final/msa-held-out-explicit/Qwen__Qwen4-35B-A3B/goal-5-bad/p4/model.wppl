@@ -1,0 +1,72 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // The five possible utterances and their corresponding heart values
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Kara actually felt that Molly's presentation deserved 5 out of 5 hearts.
+    var kara_feeling = mem(function() { return 5 })
+
+    // Goal strengths vary from person to person and situation to situation.
+    // Each goal has a strength drawn from a Beta distribution over [0, 1].
+    // Using uniformDraw on discrete grid points instead of beta (which is not available).
+    var honest_goal_strength = mem(function() { return uniformDraw([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]) })
+    var nice_goal_strength = mem(function() { return uniformDraw([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]) })
+    var mean_goal_strength = mem(function() { return uniformDraw([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]) })
+
+    // Which goal is dominant (has the highest strength)
+    var kara_goal = mem(function(goal_name) {
+        var h = honest_goal_strength()
+        var n = nice_goal_strength()
+        var m = mean_goal_strength()
+        return goal_name == 'honest' ? (h >= n && h >= m) :
+               goal_name == 'nice'   ? (n > h && n >= m) :
+                                       (m > h && m > n)
+    })
+
+    // Kara's speech depends on her feeling and her goal strengths.
+    // For each candidate word, we compute how well it serves each goal:
+    //   - Honest: literal_meaning measures how accurately the word describes her true feeling
+    //   - Nice:   literal_meaning measures how positive the word is (makes Molly feel good)
+    //   - Mean:   inverse of literal_meaning (makes Molly feel bad)
+    // The probability of choosing each word is proportional to the weighted sum of these utilities.
+    var kara_speech = function() {
+        return Infer({method: 'enumerate', model: function() {
+            var feeling = kara_feeling()
+            var h_str = honest_goal_strength()
+            var n_str = nice_goal_strength()
+            var m_str = mean_goal_strength()
+
+            var word = uniformDraw(words)
+            var lm = literal_meaning({word: word, hearts: feeling})
+            var honesty_utility = lm
+            var niceness_utility = lm
+            var meanness_utility = 1 - lm
+            factor(h_str * honesty_utility +
+                   n_str * niceness_utility +
+                   m_str * meanness_utility)
+            return word
+        }})
+    }
+
+    // CONDITIONS
+    // Kara actually felt that Molly's presentation deserved 5 out of 5 hearts.
+    condition(kara_feeling() == 5)
+    // "Your presentation was bad," Kara said to Molly.
+    observe(kara_speech(), "bad")
+
+    // QUERIES
+    // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: kara_goal('honest'),
+        query2: kara_goal('nice'),
+        query3: kara_goal('mean')
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

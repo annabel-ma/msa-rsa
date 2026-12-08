@@ -1,0 +1,160 @@
+# score: 7.0
+<START_SCRATCHPAD>
+In this scenario, Kara has read Molly's review and is being asked by Molly how it was. We need to model the causal chain from Kara's true feelings through her communicative choice to what she actually says.
+
+Kara's true feeling about the review is represented as a number of hearts on a 1-to-5 scale (1 = worst, 2 = bad, 3 = okay, 4 = good, 5 = amazing). This is given as evidence: Kara felt 4 hearts.
+
+Kara's goal in responding can be one of three options: honest, nice, or mean. Each goal has a prior probability. The goal determines how Kara chooses her utterance given her true feeling.
+
+An honest speaker maps her true feeling to the word that best matches it using the literal meaning function. A nice speaker inflates their assessment — they tend to say something more positive than they truly feel, perhaps because they want to spare the listener's feelings or maintain social harmony. A mean speaker deflates their assessment — they might say something negative even if the review was decent, perhaps out of spite or jealousy.
+
+Given the goal, the speaker selects from the five possible utterances (terrible, bad, okay, good, amazing) with probabilities determined by how well each word matches a modified version of their true feeling. For an honest speaker, the modification is identity. For a nice speaker, the effective hearts are shifted upward. For a mean speaker, the effective hearts are shifted downward. The probability of saying each word is proportional to its literal meaning value at the (possibly modified) heart level.
+
+Molly, upon hearing "amazing," must reason backward: given that Kara said "amazing," which goal is most likely? Molly knows Kara read the review but does not know exactly what Kara felt. However, since we (the observer) have the additional evidence that Kara felt 4 hearts, we can update our beliefs about which goal would lead to saying "amazing" when the true feeling is 4 hearts. Saying "amazing" when you truly feel 4 hearts is somewhat inconsistent with honesty (since 4 hearts maps most naturally to "good"), somewhat consistent with niceness (which inflates), and inconsistent with meanness (which deflates).
+
+The key factors are:
+- The prior over goals (honest, nice, mean)
+- How each goal transforms the mapping from true feeling to utterance probability
+- The literal meaning function that connects heart levels to word choices
+
+<START_CONCEPT_TRACE>
+- karas_hearts
+  - depends on: nothing (base parameter, conditioned on evidence)
+
+- goalPrior
+  - depends on: nothing
+
+- goal
+  - depends on: goalPrior
+
+- modify_hearts_for_goal
+  - depends on: goal
+
+- utteranceProbabilities
+  - depends on: karas_hearts, modify_hearts_for_goal
+
+- kara_said_to_molly
+  - depends on: utteranceProbabilities
+
+- probability_karas_goal_is_honest
+  - depends on: goal, kara_said_to_molly, karas_hearts
+
+- probability_karas_goal_is_nice
+  - depends on: goal, kara_said_to_molly, karas_hearts
+
+- probability_karas_goal_is_mean
+  - depends on: goal, kara_said_to_molly, karas_hearts
+<END_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: get the set of possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Helper: get the set of possible goals
+var goals = ['honest', 'nice', 'mean'];
+
+// Kara's true feeling (hearts from 1 to 5)
+var karas_hearts = function(who) {
+  return mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+};
+
+// Prior over goals
+var goalPrior = function() {
+  return categorical([0.6, 0.3, 0.1], goals);
+};
+
+// The goal
+var goal = function() {
+  return mem(goalPrior);
+};
+
+// Modify hearts based on goal: honest = no change, nice = shift up, mean = shift down
+var modify_hearts_for_goal = function(hearts, g) {
+  if (g === 'honest') {
+    return hearts;
+  } else if (g === 'nice') {
+    // Nice speakers inflate: shift up by 1 (capped at 5)
+    return Math.min(hearts + 1, 5);
+  } else {
+    // Mean speakers deflate: shift down by 1 (floored at 1)
+    return Math.max(hearts - 1, 1);
+  }
+};
+
+// Compute probability of each utterance given modified hearts
+var utteranceProbabilities = function(hearts, g) {
+  var modifiedHearts = modify_hearts_for_goal(hearts, g);
+  // Use literal_meaning to get how well each word describes the modified feeling
+  var meanings = map(function(word) {
+    return literal_meaning({word: word, hearts: modifiedHearts});
+  }, utterances);
+  // Normalize to get probabilities (add small epsilon to avoid zeros)
+  var total = sum(meanings) + 0.001 * utterances.length;
+  var probs = map(function(m) {
+    return (m + 0.001) / total;
+  }, meanings);
+  return categorical(probs, utterances);
+};
+
+// What Kara says to Molly given the situation
+var kara_said_to_molly = function(args) {
+  var h = karas_hearts(args.speaker);
+  var g = goal();
+  return utteranceProbabilities(h, g);
+};
+
+// Query functions: compute posterior probability of each goal
+var probability_karas_goal_is_honest = function(args) {
+  var model = function() {
+    var h = karas_hearts(args.speaker);
+    var g = goal();
+    var dist = utteranceProbabilities(h, g);
+    observe(dist, "amazing");
+    return g;
+  };
+  var post = Infer({method: 'enumerate', model: model});
+  return post.prime({})['honest'] || 
+         Infer({method: 'enumerate', model: function() {
+           var h = karas_hearts(args.speaker);
+           var g = goal();
+           var dist = utteranceProbabilities(h, g);
+           observe(dist, "amazing");
+           factor(g === 'honest' ? 1 : 0);
+           return g;
+         }}).score('honest');
+};
+
+var probability_karas_goal_is_nice = function(args) {
+  return Infer({method: 'enumerate', model: function() {
+    var h = karas_hearts(args.speaker);
+    var g = goal();
+    var dist = utteranceProbabilities(h, g);
+    observe(dist, "amazing");
+    return g;
+  }}).is('nice').probability();
+};
+
+var probability_karas_goal_is_mean = function(args) {
+  return Infer({method: 'enumerate', model: function() {
+    var h = karas_hearts(args.speaker);
+    var g = goal();
+    var dist = utteranceProbabilities(h, g);
+    observe(dist, "amazing");
+    return g;
+  }}).is('mean').probability();
+};
+
+// CONDITIONS
+condition(karas_hearts('kara') == 4);
+observe(kara_said_to_molly({speaker: 'kara', listener: 'molly'}), "amazing");
+
+// QUERIES
+probability_karas_goal_is_honest({speaker: 'kara'});
+probability_karas_goal_is_nice({speaker: 'kara'});
+probability_karas_goal_is_mean({speaker: 'kara'});
+```
+<END_SCRATCHPAD>

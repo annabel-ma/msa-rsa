@@ -1,0 +1,115 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 115: Did you mean var meanness_goal = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:276:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsInnerStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:268:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:263:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of words Bill could use, and the goal functions
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How positive a word is on a scale from -1 (very negative) to 1 (very positive)
+var word_positivity = function(word) {
+    var positivity_map = {
+        'terrible': -1.0,
+        'bad': -0.5,
+        'okay': 0.0,
+        'good': 0.5,
+        'amazing': 1.0
+    }
+    return positivity_map[word]
+}
+
+// The speaker model: given hearts and goals, choose a word
+var speaker = function({person, hearts}) {
+    var honesty = honesty_goal(person)
+    var niceness = niceness_goal(person)
+    var meanness = meanness_goal(person)
+    
+    // Build log-probability for each candidate word
+    var log_probs = map(function(w) {
+        // How well does this word match the true feeling? (literal meaning)
+        var literal_match = literal_meaning({word: w, hearts: hearts})
+        
+        // Niceness bonus: more positive words get a boost proportional to niceness goal
+        var niceness_bonus = niceness * Math.max(0, word_positivity(w))
+        
+        // Meanness penalty: more negative words get a boost proportional to meanness goal
+        var meanness_bonus = meanness * Math.max(0, -word_positivity(w))
+        
+        // Honesty pushes toward the best-matching word
+        var honesty_factor = honesty * literal_match
+        
+        // Combine: base from literal match scaled by honesty, plus social goals
+        return honesty_factor + niceness_bonus + meanness_bonus
+    }, words)
+    
+    // Normalize to probabilities via softmax
+    var max_log = max(function(x){return x}, log_probs)
+    var probs = map(function(lp) { return Math.exp(lp - max_log) }, log_probs)
+    var sum_probs = sum(probs)
+    var normalized_probs = map(function(p) { return p / sum_probs }, probs)
+    
+    return categorical({vs: words, ps: normalized_probs})
+}
+
+// Goal functions: each person's goals are drawn independently per situation
+var honesty_goal = cache(function(person) {
+    return mem(function() { return uniform(0, 1) })()
+})
+
+var niceness_goal = cache(function(person) {
+    return mem(function() { return uniform(0, 1) })()
+})
+
+var meanness_goal = cache(function(person) {
+    return mem(function() { return uniform(0, 1) })()
+})
+
+var model = function() {
+    // Bill's true feeling about the poem: 1 heart (worst) to 5 hearts (best)
+    var hearts = mem(function() { return uniformDraw([1, 2, 3, 4, 5]) })()
+    
+    // Bill's communicative goals in this situation
+    var bill_honesty = mem(function() { return uniform(0, 1) })()
+    var bill_niceness = mem(function() { return uniform(0, 1) })()
+    var bill_meanness = mem(function() { return uniform(0, 1) })()
+    
+    // Override goal functions to use the current sample
+    honesty_goal = function(person) { return bill_honesty }
+    niceness_goal = function(person) { return bill_niceness }
+    meanness_goal = function(person) { return bill_meanness }
+    
+    // CONDITIONS
+    // Bill wanted to be honest.
+    condition(bill_honesty > 0.5)
+    
+    // "Your poem was amazing," Bill said to Tom.
+    observe(speaker({person: 'bill', hearts: hearts}), "amazing")
+    
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Bill actually felt about Tom's poem?
+    return {
+        query1: hearts
+    }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

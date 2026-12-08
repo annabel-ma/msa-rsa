@@ -1,0 +1,94 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpvs9zei9h.wppl:105
+
+104|   // "Your review was terrible," Kevin said to Jake.
+105|   observe(kevin_said_to_jake(), "terrible")
+     --^
+106|
+*/
+<START_WEBPPL_MODEL>
+// Prior over Kevin's true feeling about the review (1 to 5 hearts)
+var kevin_feeling_prior = function() {
+  return uniformDraw([1, 2, 3, 4, 5])
+}
+
+// Communicative goal levels drawn from continuous uniform [0, 1]
+var niceness_level_prior = function() {
+  return uniform(0, 1)
+}
+
+var honesty_level_prior = function() {
+  return uniform(0, 1)
+}
+
+var meanness_level_prior = function() {
+  return uniform(0, 1)
+}
+
+// Utility of saying 'utterance' when Kevin truly felt 'feeling' hearts,
+// given his communicative goals. Balances honesty, niceness, and meanness.
+var utterance_utility = function({utterance, feeling, niceness, honesty, meanness}) {
+  var hearts = utterance.hearts
+  // How honest is this utterance? High when it matches the true feeling.
+  var honesty_score = 1 - Math.abs(feeling - hearts) / 4
+  // How nice is this utterance? High when it makes the person feel better than they truly felt.
+  var niceness_score = (hearts - feeling + 2) / 6
+  // How mean is this utterance? High when it makes the person feel worse than they truly felt.
+  var meanness_score = (feeling - hearts + 2) / 6
+  return honesty * honesty_score + niceness * niceness_score + meanness * meanness_score
+}
+
+// Distribution over what Kevin could say to Jake, given his feeling and goals.
+var kevin_said_to_jake_fn = function({feeling, niceness, honesty, meanness}) {
+  var utterances = [
+    {word: 'terrible', hearts: 1},
+    {word: 'bad',      hearts: 2},
+    {word: 'okay',     hearts: 3},
+    {word: 'good',     hearts: 4},
+    {word: 'amazing',  hearts: 5}
+  ]
+  var utilities = map(function(u) {
+    return utterance_utility({utterance: u, feeling: feeling, niceness: niceness, honesty: honesty, meanness: meanness})
+  }, utterances)
+  var words = map(function(u) { return u.word }, utterances)
+  return categorical(utilities, words)
+}
+
+var model = function() {
+  // Latent variables
+  var kevin_feeling = kevin_feeling_prior()
+  var niceness_level = niceness_level_prior()
+  var honesty_level = honesty_level_prior()
+  var meanness_level = meanness_level_prior()
+
+  // Helper that captures current latents via closure
+  var kevin_said_to_jake = function() {
+    return kevin_said_to_jake_fn({feeling: kevin_feeling, niceness: niceness_level, honesty: honesty_level, meanness: meanness_level})
+  }
+
+  // CONDITIONS
+  // Kevin wanted to be nice.
+  condition(niceness_level > 0.7)
+
+  // "Your review was terrible," Kevin said to Jake.
+  observe(kevin_said_to_jake(), "terrible")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Kevin actually felt about Jake's review?
+  return {
+    query1: kevin_feeling
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 5000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

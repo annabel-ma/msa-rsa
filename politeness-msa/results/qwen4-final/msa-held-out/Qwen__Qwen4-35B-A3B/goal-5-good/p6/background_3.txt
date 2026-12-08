@@ -1,0 +1,86 @@
+# score: 2.0
+<START_SCRATCHPAD>
+In this scenario, Grace gave a presentation and asked Heather for her opinion. We need to model how Heather's internal assessment of the presentation translates into an utterance, given different communicative goals.
+
+**Causal Structure:**
+
+1.  **Heather's Internal State**: The process begins with Heather's genuine assessment of the presentation. This is represented as a discrete variable `heathers_hearts` ranging from 1 (terrible) to 5 (amazing). In this specific instance, we are conditioning on this value being 5.
+
+2.  **Communicative Goal Selection**: Before speaking, Heather selects a goal. The possible goals are modeled as a categorical choice between "honest", "nice", or "mean". The probability of choosing each goal depends on general social dispositions but is independent of the hearts rating in the prior.
+
+3.  **Utterance Generation (The Speaker Model)**: Heather chooses a word ("terrible", "bad", "okay", "good", "amazing") to describe the presentation. This choice is probabilistic and depends on two factors:
+    *   **The true feeling (`hearts`)**: The objective quality of the presentation.
+    *   **The goal**: The intention behind the communication modifies how the true feeling is mapped to words.
+        *   If the goal is **Honest**, the word chosen strongly correlates with the hearts rating (e.g., 5 hearts -> "amazing").
+        *   If the goal is **Nice**, the speaker tends to exaggerate or soften the truth (e.g., 5 hearts might still elicit "good" if the speaker is conservative, or low hearts might be upgraded to "okay"). Specifically, "nice" implies a bias towards positive sentiment or avoiding harshness.
+        *   If the goal is **Mean**, the speaker might under-report quality or be sarcastic (though we will model this as a deviation from the literal truth, perhaps shifting ratings down).
+
+    We can model this using the provided helper function `literal_meaning({word: w, hearts: h})`. This function gives a baseline probability/alignment. To incorporate the goal, we can adjust the likelihood of selecting a specific word based on how well it fits the "goal-adjusted" expectation of the hearts. Alternatively, simpler approach: Define a distribution over words for each (Goal, Hearts) pair.
+    
+    *Refined Utterance Model*: 
+    For a given `hearts` value and a `goal`:
+    - Calculate the "ideal" alignment for each word using `literal_meaning`.
+    - Adjust these alignments based on the goal.
+        - **Honest**: Use `literal_meaning` directly (or with high temperature/sharpness).
+        - **Nice**: Shift the perceived hearts up slightly or boost the probability of positive words ("good", "amazing") even if the hearts aren't perfect. Or, more simply, if the goal is nice, the speaker avoids negative words. Since we are conditioning on hearts=5, "Nice" and "Honest" might look similar, but "Nice" might have a higher floor for positivity. However, the prompt implies we are inferring the goal *from* the statement "Good" despite hearts=5. If hearts=5, "Amazing" is the honest label. Saying "Good" suggests either she wasn't fully honest (maybe she thought it was only 4?) or she has a "Nice" goal where she doesn't want to over-praise? Actually, usually "Nice" implies upgrading. If she said "Good" (which is lower than "Amazing"), maybe she is being "Mean" (under-praising)? Or maybe she is just "Honest" but "Good" is the most natural mapping for 5? Wait, `literal_meaning` maps hearts to words. Let's assume standard mapping: 5->Amazing, 4->Good, 3->Okay, etc.
+        If Hearts=5 and she says "Good":
+        - Honest: Unlikely (should say Amazing).
+        - Nice: Unlikely (should upgrade to Amazing or stay Good if conservative?).
+        - Mean: Likely (Under-praising).
+        
+        *Correction*: The query asks about the likelihood of goals. We must define the likelihood $P(\text{Word} | \text{Hearts}, \text{Goal})$.
+        
+        Let's use a noise model or a shift model.
+        - **Honest**: Word distribution peaks at the word corresponding to `hearts`.
+        - **Nice**: Word distribution is shifted towards positive words (higher hearts).
+        - **Mean**: Word distribution is shifted towards negative words (lower hearts).
+        
+        We can implement this by defining a distribution over the 5 words. For a specific `hearts` value, we calculate the probability of each word.
+        - Base probability comes from `literal_meaning`.
+        - **Honest**: Proportional to `literal_meaning(word, hearts)`.
+        - **Nice**: Proportional to `literal_meaning(word, hearts + delta)` (clamped to 5) OR simply a mixture that favors positive words. Given the constraint of the helper function, we can interpret "Nice" as trying to make the listener feel good. If the truth is 5, saying "Good" is actually *less* enthusiastic than "Amazing". So if she said "Good" when it was a 5, she might be holding back (Mean?) or she is just being modest?
+        
+        Let's look at the standard pragmatics.
+        Truth: 5 (Amazing).
+        Utterance: "Good".
+        If Goal = Honest: She should say "Amazing". Saying "Good" is a mistake or she is unsure. Low probability.
+        If Goal = Nice: She wants to be positive. "Good" is positive. But "Amazing" is better. Why did she choose "Good"? Maybe she is "Nice" but not super expressive?
+        If Goal = Mean: She wants to bring Grace down. "Good" is worse than "Amazing". This fits the data (saying a sub-optimal positive word for a perfect score).
+        
+        Actually, let's look at the `literal_meaning` function again. It returns 0-1.
+        We can use this to construct the distribution.
+        $P(w | h, g) \propto \text{Base}(w, h) \times \text{GoalBias}(w, g)$?
+        
+        Let's try a simpler generative story for the code trace:
+        1. `heathers_hearts`: Drawn from 1..5. Conditioned to 5.
+        2. `heathers_goal`: Categorical ['honest', 'nice', 'mean']. Prior uniform.
+        3. `speaker_said`: Categorical over ['terrible', 'bad', 'okay', 'good', 'amazing'].
+           - Depends on `heathers_hearts` and `heathers_goal`.
+           - Logic:
+             - Determine a "perceived hearts" value based on goal.
+               - Honest: `hearts`.
+               - Nice: `min(5, hearts + 1)` (Upward shift/bias).
+               - Mean: `max(1, hearts - 1)` (Downward shift/bias).
+             - Sample word using `literal_meaning` on the `perceived hearts`.
+        
+        Wait, if Hearts=5.
+        Honest -> Perceived 5 -> Says "Amazing".
+        Nice -> Perceived 5 (capped) -> Says "Amazing".
+        Mean -> Perceived 4 -> Says "Good".
+        
+        If this logic holds, observing "Good" strongly implies "Mean".
+        
+        Is there another interpretation? Maybe "Nice" means "Don't say something extreme"? No, usually nice = supportive.
+        
+        Let's refine the "Nice" logic. Maybe "Nice" isn't a shift, but a filter? No, shift is standard in pragmatic models (like Dibs or Informative Speech Act models).
+        
+        Let's stick to the shift model for the concept trace. It captures the dependency clearly.
+        
+        Dependencies:
+        - `heathers_hearts` (Conditioned to 5)
+        - `heathers_goal` (Prior)
+        - `speaker_said` (Depends on Hearts, Goal). Uses `literal_meaning`.
+        
+        Queries ask for `heathers_goal`. We observe `speaker_said` == "good".
+        
+<END_SCRATCHPAD>

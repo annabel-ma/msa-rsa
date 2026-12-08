@@ -1,0 +1,99 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpvenow9yv.wppl:105
+
+104|   // "Your presentation was bad," Kara said to Molly.
+105|   observe(karas_utterance(), "bad")
+     --^
+106|
+*/
+<START_WEBPPL_MODEL>
+// Helper: convert a list of scores to a probability distribution via normalization
+var normalize = function(scores) {
+  var total = sum(scores)
+  return map(function(s) { return s / total }, scores)
+}
+
+// The five possible utterances, ordered from most negative to most positive
+var utterance_words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given a feeling (1-5 hearts), compute the utterance distribution for a given goal.
+// Uses literal_meaning to score each word, then adjusts by goal bias.
+// Returns a categorical distribution over utterance words.
+var utterance_distribution = function({feeling, goal}) {
+  // Compute raw scores for each word based on literal meaning
+  var base_scores = map(function(word) {
+    return Math.max(literal_meaning({word: word, hearts: feeling}), 0.01)
+  }, utterance_words)
+
+  // Adjust scores based on goal
+  var adjusted_scores = mapIndexed(function(i, score) {
+    if (goal === 'honest') {
+      // Honest speaker: no adjustment, just use literal meaning
+      return score
+    } else if (goal === 'nice') {
+      // Nice speaker: bonus for more positive words (higher index = more positive)
+      var positivity_bonus = i * 0.3
+      return score + positivity_bonus
+    } else {
+      // Mean speaker: bonus for more negative words (lower index = more negative)
+      var negativity_bonus = (4 - i) * 0.3
+      return score + negativity_bonus
+    }
+  }, base_scores)
+
+  // Return as a proper categorical distribution
+  return categorical({vs: utterance_words, ps: normalize(adjusted_scores)})
+}
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Kara's feeling about the presentation: how many hearts she felt it deserved (1-5).
+  // Prior is uniform over heart levels before seeing the presentation.
+  var karas_feeling = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Kara's communicative goal: honest, nice, or mean. Equally likely a priori.
+  var kara_goal = mem(function() {
+    return uniformDraw(['honest', 'nice', 'mean'])
+  })
+
+  // Kara chooses an utterance based on her true feeling and her goal.
+  // Returns the distribution (not a sample) so that observe() can call .score() on it.
+  var karas_utterance = mem(function() {
+    var feeling = karas_feeling()
+    var goal = kara_goal()
+    return utterance_distribution({feeling: feeling, goal: goal})
+  })
+
+  // CONDITIONS
+  // Kara actually felt that Molly's presentation deserved 2 out of 5 hearts.
+  condition(karas_feeling() == 2)
+  // "Your presentation was bad," Kara said to Molly.
+  observe(karas_utterance(), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: kara_goal() == 'honest',
+    query2: kara_goal() == 'nice',
+    query3: kara_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

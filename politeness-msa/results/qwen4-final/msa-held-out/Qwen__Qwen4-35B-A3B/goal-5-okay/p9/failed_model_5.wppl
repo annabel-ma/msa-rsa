@@ -1,0 +1,89 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmpxjcyq9hw.wppl:95
+
+94|   // "Your poem was okay," Mika said to Hailey.
+95|   observe(said, "okay")
+    --^
+96|
+*/
+<START_WEBPPL_MODEL>
+// Mika's true feeling about Hailey's poem: 1 heart (worst) to 5 hearts (best).
+var mika_hearts = mem(function(poem) {
+  return uniformDraw([1, 2, 3, 4, 5])
+})
+
+// Mika's communicative goal when speaking.
+var mika_goal = mem(function() {
+  return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+})
+
+// The five possible utterances Mika could use.
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Given a true hearts value and a goal, choose what to say.
+// For each candidate utterance, compute how well it matches the true feeling,
+// then adjust by the goal: honest speakers pick the best match, nice speakers
+// upgrade (prefer more positive words), mean speakers downgrade.
+var mika_said_to_hailey = function() {
+  var hearts = mika_hearts('haileys_poem')
+  var goal = mika_goal()
+
+  // Adjust the effective hearts based on goal.
+  // Honest: use actual hearts. Nice: inflate toward 5. Mean: deflate toward 1.
+  var effective_hearts = goal == 'honest' ? hearts :
+                         goal == 'nice' ? Math.min(hearts + 2, 5) :
+                                         Math.max(hearts - 2, 1)
+
+  // Compute how well each word matches the effective feeling.
+  var scores = map(function(word) {
+    return literal_meaning({word: word, hearts: effective_hearts})
+  }, utterances)
+
+  // Add small epsilon to avoid zero probabilities.
+  var adjusted_scores = map(function(s) { return s + 0.001 }, scores)
+
+  // Normalize to get a proper probability distribution.
+  var total = sum(adjusted_scores)
+  var probs = map(function(s) { return s / total }, adjusted_scores)
+
+  return categorical({vs: utterances, ps: probs})
+}
+
+var model = function() {
+  // Mika's true feeling and goal are drawn via mem so they stay consistent.
+  var hearts = mika_hearts('haileys_poem')
+  var goal = mika_goal()
+
+  // Mika chooses what to say based on her feeling and goal.
+  var said = mika_said_to_hailey()
+
+  // CONDITIONS
+  // Mika actually felt that Hailey's poem deserved 5 out of 5 hearts.
+  condition(mika_hearts('haileys_poem') == 5)
+  // "Your poem was okay," Mika said to Hailey.
+  observe(said, "okay")
+
+  // QUERIES
+  // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: mika_goal() == 'honest',
+    query2: mika_goal() == 'nice',
+    query3: mika_goal() == 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,81 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Steven's true feeling about the recital, on a scale from 1 heart (worst) to 5 hearts (best).
+    var stevens_hearts_prior = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Steven's communicative goals: which one dominates his communication style.
+    // Exactly one goal is active: nice, honest, or mean.
+    var stevens_goal = mem(function(goal) {
+        var goals = ['nice', 'honest', 'mean']
+        var prior_probs = [0.3, 0.6, 0.1]
+        var chosen = categorical({vs: goals, ps: prior_probs})
+        return chosen === goal
+    })
+
+    // Steven's speech: chooses among terrible, bad, okay, good, amazing based on
+    // his true feeling and his communicative goals.
+    var stevens_speech = mem(function() {
+        var hearts = stevens_hearts_prior()
+        var wants_nice = stevens_goal('nice')
+        var wants_honest = stevens_goal('honest')
+        var wants_mean = stevens_goal('mean')
+
+        var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+        // For each possible utterance, compute Steven's utility as a weighted sum
+        // of how well it serves each of his active goals.
+        var utilities = map(function(utt) {
+            var literal_fit = literal_meaning({word: utt, hearts: hearts})
+            var niceness = literal_meaning({word: utt, hearts: 5})
+            var meanness = literal_meaning({word: utt, hearts: 1})
+            return (wants_nice ? niceness : 0) +
+                   (wants_honest ? literal_fit : 0) +
+                   (wants_mean ? meanness : 0)
+        }, utterances)
+
+        // Convert utilities to probabilities via softmax with temperature scaling
+        var max_util = max(function(x) {return x}, utilities)
+        var exp_utilities = map(function(u) {return Math.exp(u - max_util)}, utilities)
+        var total = sum(exp_utilities)
+        var probs = map(function(e) {
+            var p = e / total
+            // Ensure no zero or NaN probabilities
+            return _.isNaN(p) || p <= 0 ? 0.0001 : p
+        }, exp_utilities)
+
+        // Re-normalize after clamping
+        var prob_sum = sum(probs)
+        var normalized_probs = map(function(p) { return p / prob_sum }, probs)
+
+        // Use Infer with factor to build a proper distribution object
+        return Infer({method: 'enumerate', model: function() {
+            var result = uniformDraw(utterances)
+            var idx = argMax(function(i) {return utterances[i]}, _.range(utterances.length))
+            // Find the index matching the drawn utterance using mapIndexed
+            var indices = mapIndexed(function(i, u) { return u === result ? i : -1 }, utterances)
+            var matched_idx = argMax(function(i) {return indices[i]}, _.range(indices.length))
+            factor(Math.log(normalized_probs[matched_idx]))
+            return result
+        }})
+    })
+
+    // CONDITIONS
+    // Steven wanted to be nice.
+    condition(stevens_goal('nice'))
+
+    // "Your recital performance was good," Steven said to Zack.
+    observe(stevens_speech(), "good")
+
+    // QUERIES
+    // Query 1: On a scale from 1 to 5 hearts, how do you think Steven actually felt about Zack's recital performance?
+    return {
+        query1: stevens_hearts_prior()
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

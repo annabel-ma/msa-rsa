@@ -1,0 +1,152 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 99: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseLabelledStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2420:19)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2513:35)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1823:31)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 3744,
+  lineNumber: 99,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: the set of possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each word matches a given heart level (0 to 1 scale)
+// Uses the provided literal_meaning helper which maps hearts (1-5) to words
+var literalMeaningOfUtterance = function(utterance, hearts) {
+  return literal_meaning({word: utterance, hearts: hearts})
+}
+
+// The distribution over what Hailey would say given her true feeling and niceness motivation.
+// Niceness shifts the effective hearts upward (she inflates her assessment).
+var utteranceDistribution = function(hearts, nice) {
+  // If she wants to be nice, she mentally inflates the painting's quality by some amount.
+  // We model the niceness shift as a random inflation in hearts (0 to +2 extra hearts).
+  var nicenessShift = nice ? uniformDraw([0, 0.5, 1, 1.5, 2]) : 0
+  var effectiveHearts = Math.min(hearts + nicenessShift, 5)
+
+  // Compute how well each utterance fits the (possibly inflated) feeling
+  var fitScores = map(function(u) {
+    return literalMeaningOfUtterance(u, effectiveHearts)
+  }, utterances)
+
+  // Convert to probabilities via normalization with a small floor to avoid zeros
+  var flooredScores = map(function(s) { return s + 0.001 }, fitScores)
+  var totalFit = sum(flooredScores)
+  var normalizedProbs = map(function(s) { return s / totalFit }, flooredScores)
+
+  return categorical({vs: utterances, ps: normalizedProbs})
+}
+
+// What Hailey said — returns the distribution over utterances
+var hailey_said = function(hearts, nice) {
+  return utteranceDistribution(hearts, nice)
+}
+
+var model = function() {
+  // Mika drew a painting; Hailey saw it. Her genuine feeling is on a 1-5 heart scale.
+  // Since Mika had no idea what people thought, we use a uniform prior over heart levels.
+  var hailey_felt_hearts = mem(uniformDraw([1, 2, 3, 4, 5]))
+
+  // Whether Hailey wanted to be nice (a social disposition)
+  var wanted_to_be_nice = mem(flip(0.7)) // most people have some baseline niceness desire
+
+  // CONDITIONS
+  // Hailey wanted to be nice.
+  condition(wanted_to_be_nice('hailey'))
+  // "Your painting was okay," Hailey said to Mika.
+  observe(hailey_said(hailey_felt_hearts, wanted_to_be_nice), 'okay')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Hailey actually felt about Mika's painting?
+  return {
+    query1: hailey_felt_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait, I need to re-examine the issue more carefully. The problem is that `normalizedProbs` could contain negative or zero values because `literal_meaning` might return values that cause issues. Also, looking at the translated conditions, `wanted_to_be_nice` should be called as a function with `'hailey'` as argument per the parse. Let me also make sure the probability vector is always valid. Let me rewrite properly:
+
+<START_WEBPPL_MODEL>
+// Helper: the set of possible utterances
+var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// How well each word matches a given heart level (0 to 1 scale)
+// Uses the provided literal_meaning helper which maps hearts (1-5) to words
+var literalMeaningOfUtterance = function(utterance, hearts) {
+  return literal_meaning({word: utterance, hearts: hearts})
+}
+
+// The distribution over what Hailey would say given her true feeling and niceness motivation.
+// Niceness shifts the effective hearts upward (she inflates her assessment).
+var utteranceDistribution = function(hearts, nice) {
+  // If she wants to be nice, she mentally inflates the painting's quality by some amount.
+  // We model the niceness shift as a random inflation in hearts (0 to +2 extra hearts).
+  var nicenessShift = nice ? uniformDraw([0, 0.5, 1, 1.5, 2]) : 0
+  var effectiveHearts = Math.min(hearts + nicenessShift, 5)
+
+  // Compute how well each utterance fits the (possibly inflated) feeling
+  var fitScores = map(function(u) {
+    return literalMeaningOfUtterance(u, effectiveHearts)
+  }, utterances)
+
+  // Add a small floor to ensure all probabilities are positive, then normalize
+  var flooredScores = map(function(s) { return Math.max(s, 0.001) }, fitScores)
+  var totalFit = sum(flooredScores)
+  var normalizedProbs = map(function(s) { return s / totalFit }, flooredScores)
+
+  return categorical({vs: utterances, ps: normalizedProbs})
+}
+
+// What Hailey said — returns the distribution over utterances
+var hailey_said = function(hearts, nice) {
+  return utteranceDistribution(hearts, nice)
+}
+
+// Whether a person wanted to be nice (social disposition)
+var wanted_to_be_nice = function(person) {
+  // Most people generally want to be nice; this is a general prior
+  return flip(0.7)
+}
+
+var model = function() {
+  // Mika drew a painting; Hailey saw it. Her genuine feeling is on a 1-5 heart scale.
+  // Since Mika had no idea what people thought, we use a uniform prior over heart levels.
+  var hailey_felt_hearts = mem(uniformDraw([1, 2, 3, 4, 5]))
+
+  // Whether Hailey wanted to be nice (a social disposition)
+  var wanted_to_be_nice_hailey = mem(wanted_to_be_nice('hailey'))
+
+  // CONDITIONS
+  // Hailey wanted to be nice.
+  condition(wanted_to_be_nice_hailey)
+  // "Your painting was okay," Hailey said to Mika.
+  observe(hailey_said(hailey_felt_hearts, wanted_to_be_nice_hailey), 'okay')
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Hailey actually felt about Mika's painting?
+  return {
+    query1: hailey_felt_hearts
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

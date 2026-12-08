@@ -1,0 +1,99 @@
+/* ERROR:
+original-msa-replication/node_modules/webppl/src/transforms/cps.js:74
+        throw new Error('Line ' + line + ': ' + msg);
+        ^
+
+Error: Line 54: Did you mean var found = ?
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:74:15)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at atomize (original-msa-replication/node_modules/webppl/src/transforms/cps.js:50:10)
+    at cps (original-msa-replication/node_modules/webppl/src/transforms/cps.js:197:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/transforms/cps.js:315:14)
+    at Array.<anonymous> (original-msa-replication/node_modules/webppl/src/syntax.js:30:27)
+    at match (original-msa-replication/node_modules/webppl/src/syntax.js:47:27)
+    at cpsFinalStatement (original-msa-replication/node_modules/webppl/src/transforms/cps.js:307:10)
+    at cpsSequence (original-msa-replication/node_modules/webppl/src/transforms/cps.js:260:12)
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Matt actually felt that Larry's monologue deserved some number of hearts (1 = worst to 5 = best).
+    var matt_hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5]);
+    });
+
+    // Helper: find the index of a value in an array (since indexOf is not available in WebPPL).
+    var indexOf = function(arr, val) {
+      var result = -1;
+      var found = false;
+      mapIndexed(function(i, x) {
+        if (!found && x === val) { result = i; found = true; }
+      }, arr);
+      return result;
+    };
+
+    // Given Matt's true feeling (hearts) and goal, compute the probability of saying each word.
+    // Returns a list of probabilities over ['terrible', 'bad', 'okay', 'good', 'amazing'].
+    var wordProbabilities = function(hearts, g) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+      // literal_meaning returns how well each word describes a feeling with the given hearts rating (0 to 1).
+      var lm = map(function(w) { return literal_meaning({word: w, hearts: hearts}) }, words);
+
+      // Scores depend on the goal:
+      // Honest: weight the literal meaning heavily (report true opinion accurately)
+      // Nice: tend toward positive words regardless of true feeling
+      // Mean: tend toward negative words regardless of true feeling
+      var scores = mapIndexed(function(i, l) {
+        return g === 'honest' ? 8 * l :
+               g === 'nice'   ? 2 * l + (i >= 3 ? 3 : 0) :
+                                2 * l - (i <= 1 ? 3 : 0);
+      }, lm);
+
+      // Softmax with numerical stability: subtract max before exponentiating.
+      var maxScore = max(function(x) { return x }, scores);
+      var expScores = map(function(s) { return Math.exp(s - maxScore) }, scores);
+      var totalExp = sum(expScores);
+      var probs = map(function(e) { return e / totalExp }, expScores);
+
+      return probs;
+    };
+
+    // Get the log-probability of saying a specific word given hearts and goal.
+    var logProbOfSaying = function(hearts, g, word) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+      var probs = wordProbabilities(hearts, g);
+      var idx = indexOf(words, word);
+      return Math.log(probs[idx]);
+    };
+
+    // Draw Matt's true feeling and communicative goal.
+    var hearts = matt_hearts('matt');
+    var goal = categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]});
+
+    // CONDITIONS
+    // Matt actually felt that Larry's monologue deserved 5 out of 5 hearts.
+    condition(hearts == 5)
+
+    // "Your monologue was amazing," Matt said to Larry.
+    factor(logProbOfSaying(hearts, goal, 'amazing'))
+
+    // QUERIES
+    // Query 1: Based on what Matt said, how likely do you think it is that Matt's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Matt said, how likely do you think it is that Matt's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Matt said, how likely do you think it is that Matt's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: goal == 'honest',
+      query2: goal == 'nice',
+      query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

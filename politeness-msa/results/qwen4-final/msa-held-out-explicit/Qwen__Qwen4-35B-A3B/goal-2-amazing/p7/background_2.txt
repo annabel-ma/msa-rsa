@@ -1,0 +1,110 @@
+# score: 7.0
+<START_SCRATCHPAD>
+The model describes a pragmatic speaker scenario where Barbara evaluates and communicates her opinion about Stephanie's cello solo.
+
+**Core causal structure:**
+
+Barbara has an internal feeling about the solo, represented as a number of hearts from 1 (worst) to 5 (best). This is conditioned to be 2 hearts in this scenario.
+
+Barbara also has communicative goals that vary by person and situation. She can prioritize being honest (telling the truth), being nice (making Stephanie feel good), or being mean (making Stephanie feel bad). These goals are drawn from some prior distribution over goal types.
+
+Given both her actual feeling (hearts) and her chosen goal, Barbara selects a word from the set {terrible, bad, okay, good, amazing} to describe the solo. The `literal_meaning` function maps each word to how well it describes a given heart level (e.g., "amazing" with 4-5 hearts scores high, but with 1-2 hearts scores low). 
+
+Barbara's word choice depends on:
+1. How well each candidate word matches her true feeling (honesty component via `literal_meaning`)
+2. How well each candidate word would make the listener feel given her goal (niceness/meanness component)
+
+When her goal is "honest," she weights the literal accuracy heavily. When her goal is "nice," she prefers words that would make Stephanie feel good regardless of truth. When her goal is "mean," she prefers words that would make Stephanie feel bad.
+
+We observe that Barbara said "amazing." Given that she actually felt only 2 hearts, we infer which goal was most likely driving her word choice. If she were honest, saying "amazing" for a 2-heart performance would be very unlikely. If she were nice, exaggerating positively becomes plausible. If she were mean, saying something positive contradicts meanness.
+
+The queries ask us to compute the posterior probability of each goal given the observed utterance and the known heart level.
+
+**Key dependencies:**
+- Barbara's hearts felt is conditioned externally (given as evidence)
+- Barbara's goal is drawn from a prior
+- Barbara's utterance depends on both hearts_felt and goal, mediated through word-choice utilities that combine literal meaning and social goals
+- We observe the utterance "amazing"
+- Queries return the posterior distribution over goals
+
+<START_CONCEPT_TRACE>
+- hearts_felt
+- goalPrior
+- wordChoiceUtility
+  - depends on: literal_meaning, hearts_felt, goal
+- barbara_said
+  - depends on: wordChoiceUtility, goal
+</END_CONCEPT_TRACE>
+
+Now let me write the WebPPL model:
+
+```webppl
+// CONDITIONS
+// Barbara actually felt that Stephanie's solo deserved 2 out of 5 hearts.
+condition(hearts_felt == 2)
+// "Your solo was amazing," Barbara said to Stephanie.
+observe(barbara_said, "amazing")
+
+// QUERIES
+// Query 1: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be honest?
+goal == "honest"
+// Query 2: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be nice?
+goal == "nice"
+// Query 3: Based on what Barbara said, how likely do you think it is that Barbara's goal was to be mean?
+goal == "mean"
+```
+
+Wait — I need to write the full model, not just the translated conditions/queries. Let me provide the complete WebPPL program:
+
+```webppl
+var model = function() {
+  
+  // Barbara's actual feeling about the solo (conditioned later)
+  var hearts_felt = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+  
+  // Barbara's communicative goal
+  var goal = mem(function() {
+    return categorical([0.5, 0.3, 0.2], ["honest", "nice", "mean"])
+  })
+  
+  // Utility of saying each word given hearts felt and goal
+  var wordChoiceUtility = function(word, hearts, g) {
+    var words = ["terrible", "bad", "okay", "good", "amazing"]
+    var honestyScore = literal_meaning({word: word, hearts: hearts})
+    
+    // Niceness: how much does this word make the listener feel good?
+    // A word that rates the performance highly makes them feel good
+    var nicenessScore = literal_meaning({word: word, hearts: 5})
+    
+    // Meanness: inverse of niceness
+    var meannessScore = 1 - nicenessScore
+    
+    var h = g === "honest" ? honestyScore : 
+              g === "nice" ? nicenessScore : 
+                             meannessScore
+    return h
+  }
+  
+  // Barbara's utterance depends on her goal and feeling
+  var barbara_said = mem(function() {
+    var words = ["terrible", "bad", "okay", "good", "amazing"]
+    var hearts = hearts_felt("hearts")
+    var g = goal("g")
+    var utilities = map(function(w) { return wordChoiceUtility(w, hearts, g) }, words)
+    var logUtilities = map(function(u) { return u * 5 }, utilities)
+    return softmax(logUtilities, words)
+  })
+  
+  // Apply conditions
+  condition(hearts_felt("hearts") == 2)
+  observe(barbara_said("said"), "amazing")
+  
+  // Return the goal for querying
+  return goal("g")
+}
+
+Infer({method: 'enumerate', model: model})
+```
+<END_SCRATCHPAD>

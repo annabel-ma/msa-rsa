@@ -1,0 +1,107 @@
+/* ERROR:
+ReferenceError: hearts is not defined
+    at /tmp/tmpmc7frsyy.wppl:98
+
+97|     var speaker = function() {
+98|         var h = hearts
+    ----------------^
+99|         var w = goalWeights()
+*/
+<START_WEBPPL_MODEL>
+// Model: Stephanie's utterance about Barbara's cello solo, with goals of honesty, niceness, and meanness.
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // The true feeling about the solo, on a hearts scale from 1 (worst) to 5 (best).
+    var heartsPrior = function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    }
+
+    // Goal weights for honesty, niceness, and meanness. Each is drawn independently from a Beta distribution,
+    // reflecting that these vary from person to person and situation to situation.
+    var goalWeights = mem(function() {
+        return {
+            honest: gamma({a: 2, b: 2}),   // weight for being honest
+            nice: gamma({a: 2, b: 2}),     // weight for being nice
+            mean: gamma({a: 2, b: 2})      // weight for being mean
+        }
+    })
+
+    // The set of possible utterances.
+    var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Compute the utility of each word given the true hearts rating and the goal weights.
+    // - Honesty utility: how well the word literally describes the true feeling (via literal_meaning).
+    // - Niceness utility: how much the word makes Barbara feel better than the truth (word implies higher hearts).
+    // - Meanness utility: how much the word makes Barbara feel worse than the truth (word implies lower hearts).
+    var wordUtility = function(utterance, hearts, weights) {
+        // How well the word describes the true feeling (0 to 1).
+        var honestyScore = literal_meaning({word: utterance, hearts: hearts})
+
+        // Niceness: the word implies a higher hearts value than the truth, making Barbara feel better.
+        // We compute how much "inflated" the word is relative to the truth.
+        var impliedHearts = literal_meaning({word: utterance, hearts: 1}) * 1 +
+                            literal_meaning({word: utterance, hearts: 2}) * 2 +
+                            literal_meaning({word: utterance, hearts: 3}) * 3 +
+                            literal_meaning({word: utterance, hearts: 4}) * 4 +
+                            literal_meaning({word: utterance, hearts: 5}) * 5
+        var totalLiteralMeaning = literal_meaning({word: utterance, hearts: 1}) +
+                                  literal_meaning({word: utterance, hearts: 2}) +
+                                  literal_meaning({word: utterance, hearts: 3}) +
+                                  literal_meaning({word: utterance, hearts: 4}) +
+                                  literal_meaning({word: utterance, hearts: 5})
+        var expectedImpliedHearts = totalLiteralMeaning > 0 ? impliedHearts / totalLiteralMeaning : 3
+        var nicenessScore = Math.max(0, (expectedImpliedHearts - hearts) / 4)
+
+        // Meanness: the word implies a lower hearts value than the truth, making Barbara feel worse.
+        var meannessScore = Math.max(0, (hearts - expectedImpliedHearts) / 4)
+
+        // Overall utility is a weighted combination of the three goals.
+        return weights.honest * honestyScore +
+               weights.nice * nicenessScore +
+               weights.mean * meannessScore
+    }
+
+    // Pragmatic speaker: chooses an utterance via softmax over utilities.
+    var speaker = function() {
+        var h = hearts
+        var w = goalWeights()
+        var utilities = map(function(u) { return wordUtility(u, h, w) }, utterances)
+        // Softmax choice: probability proportional to exp(utility)
+        var maxUtil = max(function(u) { return u }, utilities)
+        var probs = map(function(u) { return Math.exp(u - maxUtil) }, utilities)
+        var probSum = sum(probs)
+        var normalizedProbs = map(function(p) { return p / probSum }, probs)
+        return categorical({vs: utterances, ps: normalizedProbs})
+    }
+
+    // Draw the true hearts rating.
+    var hearts = heartsPrior()
+
+    // CONDITIONS
+    // Stephanie actually felt that Barbara's solo deserved 4 out of 5 hearts.
+    condition(hearts == 4)
+    // "Your solo was good," Stephanie said to Barbara.
+    observe(speaker(), "good")
+
+    // QUERIES
+    // Query 1: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Stephanie said, how likely do you think it is that Stephanie's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    //
+    // We determine which goal was dominant by comparing the goal weights.
+    var w = goalWeights()
+    var dominantGoal = argMax(function(g) { return g === 'honest' ? w.honest : g === 'nice' ? w.nice : w.mean }, ['honest', 'nice', 'mean'])
+
+    return {
+        query1: dominantGoal == 'honest',
+        query2: dominantGoal == 'nice',
+        query3: dominantGoal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 3000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

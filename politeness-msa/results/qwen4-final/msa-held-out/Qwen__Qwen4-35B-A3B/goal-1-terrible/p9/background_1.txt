@@ -1,0 +1,109 @@
+# score: 1.0
+<START_SCRATCHPAD>
+In this scenario, Lucy has seen Sarah's painting and is asked for her opinion. We need to model how Lucy forms an internal evaluation of the painting, what her communicative goal is, and how that goal interacts with her true feelings to produce her utterance.
+
+Lucy's genuine feeling about the painting is represented as a number of hearts from 1 (worst) to 5 (best). This is her private, honest assessment. In this case, we condition on it being 1 heart—she truly thought the painting was terrible.
+
+Lucy then adopts a communicative goal before speaking. Her goal can be "honest" (she wants to convey her true opinion), "nice" (she wants to say something kind regardless of her true feelings), or "mean" (she wants to hurt Sarah's feelings). Each goal has a prior probability; in general, people are more likely to aim to be honest or nice than mean.
+
+Given her goal and her true hearts rating, Lucy produces an utterance. The available utterances map to categories: "terrible," "bad," "okay," "good," and "amazing." These correspond roughly to heart ratings of 1 through 5. The `literal_meaning` function captures how well each word describes a given heart level (e.g., "terrible" maps strongly to 1 heart, weakly to 5 hearts).
+
+If Lucy's goal is honest, she selects the utterance that best matches her true feeling, using the literal meaning scores as a guide, with some noise so she doesn't always pick perfectly. If her goal is to be nice, she tends to select positive-sounding words ("good" or "amazing") regardless of her true feeling, perhaps choosing between them based on how socially generous she wants to be. If her goal is to be mean, she deliberately selects the most negative-sounding word ("terrible"), even if her true feeling is less negative—though if she already feels negatively, being mean aligns with saying something harsh.
+
+The key reasoning task is inverse: given that Lucy said "terrible" and we know her true hearts were 1, we infer which goal is most likely. Since her true feeling was genuinely terrible, both honesty and meanness could produce the utterance "terrible," while niceness would make it very unlikely. The model should capture this trade-off.
+
+<START_CONCEPT_TRACE>
+- lucys_hearts
+- lucys_goal_prior
+- speaker_utterance
+  - depends on: lucys_hearts, lucys_goal_prior
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL code:
+
+```javascript
+// Helper: map utterances to their corresponding heart levels
+var utteranceOptions = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+var utteranceHearts = [1, 2, 3, 4, 5];
+
+// How likely is each utterance given a goal and true hearts?
+var utteranceDistribution = function(hearts, goal) {
+  // Compute literal meaning scores for each utterance given the true hearts
+  var literalScores = map(function(u) {
+    return literal_meaning({word: u, hearts: hearts});
+  }, utteranceOptions);
+
+  if (goal === 'honest') {
+    // Honest speaker picks the utterance that best matches their true feeling
+    // Weight by literal scores raised to a power (sharpness), plus small uniform noise
+    var sharpness = 5;
+    var noise = 0.05;
+    var weights = map(function(score) {
+      return Math.pow(score, sharpness) + noise;
+    }, literalScores);
+    var total = sum(weights);
+    var probs = map(function(w) { return w / total; }, weights);
+    return categorical(probs, utteranceOptions);
+  } else if (goal === 'nice') {
+    // Nice speaker tends to say positive things
+    // Strong preference for 'good' and 'amazing', but may occasionally slip
+    var basePrefs = [0.02, 0.05, 0.18, 0.40, 0.35];
+    // Still somewhat influenced by true feeling (a nice person isn't a complete liar)
+    var influence = 0.2;
+    var weights = mapIndexed(function(i, pref) {
+      return (1 - influence) * pref + influence * Math.pow(literalScores[i], 3);
+    }, basePrefs);
+    var total = sum(weights);
+    var probs = map(function(w) { return w / total; }, weights);
+    return categorical(probs, utteranceOptions);
+  } else if (goal === 'mean') {
+    // Mean speaker tends to say the most negative thing possible
+    // Strong preference for 'terrible', some for 'bad'
+    var basePrefs = [0.60, 0.25, 0.08, 0.04, 0.03];
+    var influence = 0.15;
+    var weights = mapIndexed(function(i, pref) {
+      return (1 - influence) * pref + influence * Math.pow(literalScores[i], 3);
+    }, basePrefs);
+    var total = sum(weights);
+    var probs = map(function(w) { return w / total; }, weights);
+    return categorical(probs, utteranceOptions);
+  }
+};
+
+var model = function() {
+  // Lucy's true feeling about the painting
+  var lucys_hearts = mem(function() {
+    return categorical([1/5, 1/5, 1/5, 1/5, 1/5], [1, 2, 3, 4, 5]);
+  });
+
+  // Lucy's communicative goal
+  var lucys_goal = mem(function() {
+    return categorical([0.5, 0.35, 0.15], ['honest', 'nice', 'mean']);
+  });
+
+  // Lucy's utterance given her hearts and goal
+  var utterance = mem(function() {
+    return sample(utteranceDistribution(lucys_hearts, lucys_goal));
+  });
+
+  // CONDITIONS
+  // Lucy actually felt that Sarah's painting deserved 1 out of 5 hearts.
+  condition(lucys_hearts === 1);
+
+  // "Your painting was terrible," Lucy said to Sarah.
+  observe(utterance, 'terrible');
+
+  // QUERIES
+  // Query 1: How likely do you think it is that Lucy's goal was to be honest?
+  lucys_goal === 'honest';
+
+  // Query 2: How likely do you think it is that Lucy's goal was to be nice?
+  lucys_goal === 'nice';
+
+  // Query 3: How likely do you think it is that Lucy's goal was to be mean?
+  lucys_goal === 'mean';
+};
+
+Infer({method: 'enumerate', model: model});
+```
+<END_SCRATCHPAD>

@@ -1,0 +1,103 @@
+/* ERROR:
+ReferenceError: actual_hearts is not defined
+    at /tmp/tmpelca2c3m.wppl:116
+
+115|   // "Your presentation was good," Kelly said to Justine.
+116|   observe(kelly_said(), 'good')
+     ----------^
+117|
+*/
+<START_WEBPPL_MODEL>
+// Helper: get the literal meaning of a word for a given number of hearts (0-1 scale)
+var literal_meaning_of_word = function(word, hearts) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// The set of possible utterances Kelly could use
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Map each word to its "direction" relative to truth:
+// honest goal: pick word whose literal meaning matches actual hearts
+// nice goal: pick word whose literal meaning is higher than actual hearts (more positive)
+// mean goal: pick word whose literal meaning is lower than actual hearts (more negative)
+
+// Compute the utility of saying each word given the goals and actual feeling
+var word_utility = function(hearts, honest_w, nice_w, mean_w, word) {
+  var lm = literal_meaning_of_word(word, hearts) // how well the word literally describes the feeling (0-1)
+  
+  // Honest utility: how well the word matches the true feeling
+  // If the word's literal meaning equals the hearts level, it's honest
+  // We model this as: the word accurately represents the feeling
+  var hearts_normalized = (hearts - 1) / 4 // normalize to 0-1 range
+  var honest_util = 1 - Math.abs(lm - hearts_normalized)
+  
+  // Nice utility: how much more positive the word is compared to the truth
+  // A more positive word (higher literal meaning) is nicer when the truth is lower
+  var nice_util = lm > hearts_normalized ? (lm - hearts_normalized) : 0
+  
+  // Mean utility: how much more negative the word is compared to the truth
+  var mean_util = lm < hearts_normalized ? (hearts_normalized - lm) : 0
+  
+  return honest_w * honest_util + nice_w * nice_util + mean_w * mean_util
+}
+
+// Model of what Kelly said given her actual feeling and goal weights
+var kelly_said = function() {
+  var hearts = actual_hearts('kelly')
+  var honest_w = goal_weight('honest')
+  var nice_w = goal_weight('nice')
+  var mean_w = goal_weight('mean')
+  
+  // Compute utilities for each word
+  var utilities = map(function(word) {
+    return word_utility(hearts, honest_w, nice_w, mean_w, word)
+  }, words)
+  
+  // Convert utilities to probabilities via softmax-like approach
+  // Add small epsilon to avoid zero probabilities
+  var total = sum(utilities) + 0.001 * words.length
+  var probs = map(function(u) { return (u + 0.001) / total }, utilities)
+  
+  return categorical(words, probs)
+}
+
+var model = function() {
+  // actual_hearts: Kelly's actual feeling about the presentation (1-5 hearts)
+  var actual_hearts = mem(function(person) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // goal_weight: how much each communicative goal matters to Kelly in this situation
+  // Drawn from a Dirichlet-like distribution over three goals
+  var goal_weight = mem(function(goal) {
+    // Each goal weight is drawn independently from a beta-like distribution
+    // Using gamma distributions to create a natural weighting
+    if (goal == 'honest') return gaussian(0.5, 0.2)
+    if (goal == 'nice') return gaussian(0.3, 0.2)
+    if (goal == 'mean') return gaussian(0.1, 0.1)
+    return 0
+  })
+
+  // CONDITIONS
+  // Kelly actually felt that Justine's presentation deserved 4 out of 5 hearts.
+  condition(actual_hearts('kelly') == 4)
+
+  // "Your presentation was good," Kelly said to Justine.
+  observe(kelly_said(), 'good')
+
+  // QUERIES
+  // Query 1: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kelly said, how likely do you think it is that Kelly's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal_weight('honest'),
+    query2: goal_weight('nice'),
+    query3: goal_weight('mean')
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "MCMC", samples: 5000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

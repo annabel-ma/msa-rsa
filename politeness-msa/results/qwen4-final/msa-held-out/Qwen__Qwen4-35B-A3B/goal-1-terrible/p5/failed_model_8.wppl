@@ -1,0 +1,143 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 95: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3609,
+  lineNumber: 95,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Rebecca's true feeling about Cheryl's cookie on a 1-5 heart scale (1=worst, 5=best)
+    var rebecca_hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior over Rebecca's communicative goals
+    // honest: wants to convey the truth; nice: protect feelings; mean: hurt feelings
+    var rebecca_goal_prior = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    })
+
+    // Models how Rebecca chooses her utterance given her true feeling and communicative goal.
+    // Returns a word sampled from the appropriate distribution.
+    var rebecca_said = function() {
+      var hearts = rebecca_hearts('cheryl')
+      var goal = rebecca_goal_prior()
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      // Build probability array based on goal
+      var probs = goal === 'honest' ?
+        map(function(w) { return literal_meaning({word: w, hearts: hearts}) + 0.02 }, words) :
+        goal === 'nice' ?
+          [0.02, 0.08, 0.25, 0.40, 0.25] :
+          [0.40, 0.25, 0.25, 0.08, 0.02]
+
+      var total = sum(probs)
+      var normalizedProbs = map(function(p) { return p / total }, probs)
+
+      // Sample a word from the distribution
+      return categorical({vs: words, ps: normalizedProbs})
+    }
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's cookie deserved 1 out of 5 hearts.
+    condition(rebecca_hearts('cheryl') == 1)
+    // "Your cookie was terrible," Rebecca said to Cheryl.
+    condition(rebecca_said() == 'terrible')
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = rebecca_goal_prior()
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — but the instructions say to use `observe` when evidence is something a person said, not `condition`. Let me reconsider. The real problem is that `observe` expects a distribution object, but `rebecca_said()` already samples from a distribution internally. The correct pattern is to separate the distribution construction from the sampling, so `observe` can score against it.
+
+Let me rewrite properly:
+
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Rebecca's true feeling about Cheryl's cookie on a 1-5 heart scale (1=worst, 5=best)
+    var rebecca_hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Prior over Rebecca's communicative goals
+    // honest: wants to convey the truth; nice: protect feelings; mean: hurt feelings
+    var rebecca_goal_prior = mem(function() {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.6, 0.3, 0.1]})
+    })
+
+    // Returns the probability distribution over words given hearts and goal.
+    var wordDistribution = function(hearts, goal) {
+      var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+      var probs = goal === 'honest' ?
+        map(function(w) { return literal_meaning({word: w, hearts: hearts}) + 0.02 }, words) :
+        goal === 'nice' ?
+          [0.02, 0.08, 0.25, 0.40, 0.25] :
+          [0.40, 0.25, 0.25, 0.08, 0.02]
+
+      var total = sum(probs)
+      var normalizedProbs = map(function(p) { return p / total }, probs)
+
+      return categorical({vs: words, ps: normalizedProbs})
+    }
+
+    // Models how Rebecca chooses her utterance given her true feeling and communicative goal.
+    // Returns a distribution (not a sample) so observe() can score it.
+    var rebecca_said_dist = function() {
+      var hearts = rebecca_hearts('cheryl')
+      var goal = rebecca_goal_prior()
+      return wordDistribution(hearts, goal)
+    }
+
+    // CONDITIONS
+    // Rebecca actually felt that Cheryl's cookie deserved 1 out of 5 hearts.
+    condition(rebecca_hearts('cheryl') == 1)
+    // "Your cookie was terrible," Rebecca said to Cheryl.
+    observe(rebecca_said_dist(), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Rebecca said, how likely do you think it is that Rebecca's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var goal = rebecca_goal_prior()
+    return {
+        query1: goal == 'honest',
+        query2: goal == 'nice',
+        query3: goal == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

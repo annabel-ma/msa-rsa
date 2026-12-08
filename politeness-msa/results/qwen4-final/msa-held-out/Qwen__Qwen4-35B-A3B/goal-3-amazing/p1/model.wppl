@@ -1,0 +1,66 @@
+<START_WEBPPL_MODEL>
+// Source: Scontras, Tessler & Franke, Probabilistic Language Understanding: An introduction to the Rational Speech Act framework
+
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+    // Henry's actual feeling about the painting is represented as a number of hearts from 1 (worst) to 5 (best).
+    var henry_hearts = mem(function(person) {
+      return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Henry has a communicative goal that influences what he says. The prior reflects general social tendencies: being nice is most common, being honest is also common, and being mean is less common.
+    var henry_goal = mem(function(person) {
+      return categorical({vs: ['honest', 'nice', 'mean'], ps: [0.4, 0.4, 0.2]})
+    })
+
+    // Given Henry's goal and his actual feeling (hearts), Henry chooses what word to say.
+    // The words map to hearts levels: terrible=1, bad=2, okay=3, good=4, amazing=5.
+    // Henry's choice depends on his goal:
+    // - Honest: picks the word matching his true feeling exactly.
+    // - Nice: inflates upward, preferring words above his true feeling.
+    // - Mean: deflates downward, preferring words below his true feeling.
+    var henry_said = function({hearts, goal}) {
+      return Infer({method: 'enumerate', model: function() {
+        var word = categorical({vs: ['terrible', 'bad', 'okay', 'good', 'amazing'], ps: [1, 1, 1, 1, 1]})
+        
+        if (goal === 'honest') {
+          // Honest speaker picks the word that literally matches their feeling.
+          factor(10 * literal_meaning({word: word, hearts: hearts}))
+        } else if (goal === 'nice') {
+          // Nice speaker inflates: prefers words whose meaning exceeds their true feeling.
+          var inflation = literal_meaning({word: word, hearts: 5}) - literal_meaning({word: word, hearts: hearts})
+          // Reward words that are more positive than the true feeling; penalize words below it.
+          factor(10 * Math.max(inflation, 0) + 2 * literal_meaning({word: word, hearts: hearts}))
+        } else {
+          // Mean speaker deflates: prefers words whose meaning is below their true feeling.
+          var deflation = literal_meaning({word: word, hearts: hearts}) - literal_meaning({word: word, hearts: 1})
+          // Reward words that are more negative than the true feeling; penalize words above it.
+          factor(10 * Math.max(deflation, 0) + 2 * literal_meaning({word: word, hearts: hearts}))
+        }
+        
+        return word
+      }})
+    }
+
+    // CONDITIONS
+    // Henry actually felt that George's painting deserved 3 out of 5 hearts.
+    condition(henry_hearts('henry') == 3)
+
+    // "Your painting was amazing," Henry said to George.
+    observe(henry_said({hearts: henry_hearts('henry'), goal: henry_goal}), 'amazing')
+
+    // QUERIES
+    // Query 1: Based on what Henry said, how likely do you think it is that Henry's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Henry said, how likely do you think it is that Henry's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Henry said, how likely do you think it is that Henry's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+      query1: henry_goal('henry') == 'honest',
+      query2: henry_goal('henry') == 'nice',
+      query3: henry_goal('henry') == 'mean'
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

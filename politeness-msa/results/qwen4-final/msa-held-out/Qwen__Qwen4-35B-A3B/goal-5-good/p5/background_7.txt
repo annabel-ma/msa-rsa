@@ -1,0 +1,208 @@
+# score: 7.0
+<START_SCRATCHPAD>
+George composed a song and wants to know what people think about it. He asks Henry, who has just heard the song, for their opinion.
+
+Henry's actual feeling about the song is described on a scale from 1 heart (worst) to 5 hearts (best). This represents Henry's private, genuine assessment of the song's quality. The prior over hearts is uniform across the five levels.
+
+Henry has a communicative goal that influences what he says. His goal can be 'honest' (he wants to accurately convey his true feelings), 'nice' (he wants to make George feel good regardless of his true feelings), or 'mean' (he wants to hurt George's feelings). Each goal is equally likely a priori.
+
+Given his goal and his actual hearts rating, Henry chooses what word to say. The words available are: 'terrible', 'bad', 'okay', 'good', 'amazing'. These correspond to heart ratings of 1 through 5 respectively. The probability Henry uses each word depends on how well that word matches his true feeling (via literal_meaning) modulated by his goal:
+- If Henry's goal is 'honest', he is most likely to use the word that best matches his true hearts rating. He picks proportionally to literal_meaning(word, hearts).
+- If Henry's goal is 'nice', he tends to use words that are more positive than his true feeling warrants. He is biased toward saying something kinder than the truth — he weights words toward higher valence.
+- If Henry's goal is 'mean', he tends to use words that are more negative than his true feeling warrants. He is biased toward saying something harsher than the truth — he weights words toward lower valence.
+
+The key reasoning problem: George observes Henry's utterance but does not know Henry's true hearts or goal. Given that Henry said "good," we need to infer which goal is most likely. If Henry truly felt 5/5 hearts (amazing), saying "good" would be slightly under-praising relative to his honest feeling, which might suggest he wasn't purely honest (or was honest but chose a slightly less enthusiastic word). The inference combines uncertainty over both hearts and goal.
+
+We condition on Henry's hearts being 5 (we know this as fact), then observe that Henry said "good." From this, we query the posterior probability of each possible goal.
+
+<START_CONCEPT_TRACE>
+- henry_hearts
+- henry_goal
+- henry_said
+  - depends on: henry_hearts, henry_goal
+</START_CONCEPT_TRACE>
+
+Now let me write the WebPPL model based on this description.
+
+```webppl
+// Helper: get the prior distribution over hearts (uniform 1-5)
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+};
+
+// Helper: get the prior distribution over goals (uniform)
+var goalPrior = function() {
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+};
+
+// Helper: given hearts and goal, compute the distribution over what Henry could say
+var henry_said_dist = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heartLevels = [1, 2, 3, 4, 5];
+  
+  // Base likelihood: how well each word matches the true feeling
+  var baseProbs = map(function(h) {
+    return literal_meaning({word: words[heartLevels.indexOf(h)], hearts: hearts});
+  }, heartLevels);
+  
+  // Adjust based on goal
+  var adjustedProbs;
+  if (goal === 'honest') {
+    // Honest: use base probabilities directly (proportional to match)
+    adjustedProbs = baseProbs;
+  } else if (goal === 'nice') {
+    // Nice: shift weight toward more positive words (higher indices)
+    // Add bonus for positive words
+    adjustedProbs = mapIndexed(function(i, p) {
+      var positivityBonus = i * 0.15; // bonus increases with word positivity
+      return p + positivityBonus;
+    }, baseProbs);
+  } else {
+    // Mean: shift weight toward more negative words (lower indices)
+    // Add bonus for negative words
+    adjustedProbs = mapIndexed(function(i, p) {
+      var negativityBonus = (4 - i) * 0.15; // bonus increases with word negativity
+      return p + negativityBonus;
+    }, baseProbs);
+  }
+  
+  // Normalize
+  var total = sum(adjustedProbs);
+  var normalizedProbs = map(function(p) { return p / total; }, adjustedProbs);
+  
+  return categorical(normalizedProbs, words);
+};
+
+var model = function() {
+  // Henry's true feeling about the song
+  var henry_hearts = mem(heartsPrior);
+  
+  // Henry's communicative goal
+  var henry_goal = mem(goalPrior);
+  
+  // What Henry says given his feeling and goal
+  var said = henry_said_dist(henry_hearts, henry_goal);
+  
+  // CONDITIONS
+  // Henry actually felt that George's song deserved 5 out of 5 hearts.
+  condition(henry_hearts == 5);
+  
+  // "Your song was good," Henry said to George.
+  observe(said, 'good');
+  
+  // Return relevant variables
+  return {
+    goal: henry_goal,
+    hearts: henry_hearts
+  };
+};
+
+// Query 1: How likely is it that Henry's goal was to be honest?
+var q1 = Infer({method: 'enumerate', model: model});
+print('Query 1 - P(honest):', q1.event.goal === 'honest' ? 1 : 0);
+
+// Actually, let's compute properly
+var q1_prob = Infer({method: 'enumerate', model: function() {
+  var result = model();
+  return result.goal === 'honest';
+}});
+print('Query 1 - P(honest):', q1_prob);
+
+var q2_prob = Infer({method: 'enumerate', model: function() {
+  var result = model();
+  return result.goal === 'nice';
+}});
+print('Query 2 - P(nice):', q2_prob);
+
+var q3_prob = Infer({method: 'enumerate', model: function() {
+  var result = model();
+  return result.goal === 'mean';
+}});
+print('Query 3 - P(mean):', q3_prob);
+```
+
+Wait, let me restructure this more cleanly following the patterns in the examples:
+
+```webppl
+// Model functions defined above the main model
+
+// Prior over hearts (1-5, uniform)
+var heartsPrior = function() {
+  return categorical([0.2, 0.2, 0.2, 0.2, 0.2], [1, 2, 3, 4, 5]);
+};
+
+// Prior over goals (uniform)
+var goalPrior = function() {
+  return categorical([1/3, 1/3, 1/3], ['honest', 'nice', 'mean']);
+};
+
+// Distribution over what Henry says given hearts and goal
+var henry_said = function(params) {
+  var hearts = params.hearts;
+  var goal = params.goal;
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+  var heartLevels = [1, 2, 3, 4, 5];
+  
+  // Base probability: how well each word describes the feeling
+  var baseProbs = map(function(level) {
+    return literal_meaning({word: words[heartLevels.indexOf(level)], hearts: hearts});
+  }, heartLevels);
+  
+  // Adjust based on goal
+  var adjustedProbs;
+  if (goal === 'honest') {
+    adjustedProbs = baseProbs;
+  } else if (goal === 'nice') {
+    // Bias toward more positive words
+    adjustedProbs = mapIndexed(function(i, p) {
+      return p + i * 0.15;
+    }, baseProbs);
+  } else {
+    // Mean: bias toward more negative words
+    adjustedProbs = mapIndexed(function(i, p) {
+      return p + (4 - i) * 0.15;
+    }, baseProbs);
+  }
+  
+  // Normalize to probabilities
+  var total = sum(adjustedProbs);
+  var normalizedProbs = map(function(p) { return p / total; }, adjustedProbs);
+  
+  return categorical(normalizedProbs, words);
+};
+
+// Main model
+var model = function() {
+  var henry_hearts = mem(heartsPrior);
+  var henry_goal = mem(goalPrior);
+  var said = henry_said({hearts: henry_hearts, goal: henry_goal});
+  
+  // Condition: Henry actually felt 5/5 hearts
+  condition(henry_hearts == 5);
+  
+  // Observe: Henry said "good"
+  observe(said, 'good');
+  
+  return {goal: henry_goal, hearts: henry_hearts};
+};
+
+// Queries
+var q1 = Infer({method: 'enumerate', model: function() {
+  var r = model();
+  return r.goal === 'honest';
+}});
+print('P(honest):', q1);
+
+var q2 = Infer({method: 'enumerate', model: function() {
+  var r = model();
+  return r.goal === 'nice';
+}});
+print('P(nice):', q2);
+
+var q3 = Infer({method: 'enumerate', model: function() {
+  var r = model();
+  return r.goal === 'mean';
+}});
+print('P(mean):', q3);
+```
+<END_SCRATCHPAD>

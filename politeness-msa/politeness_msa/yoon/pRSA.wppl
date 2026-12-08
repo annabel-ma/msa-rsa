@@ -1,0 +1,96 @@
+var states = [1,2,3,4,5];
+var weightBins = [0.1,0.3,0.5,0.7,0.9];
+
+var utterances = ["terrible","bad","okay","good","amazing"];
+
+var statePrior = function(){
+  return uniformDraw(states);
+};
+
+var utterancePrior = function(){
+  return uniformDraw(utterances)
+  //return utterances[discrete(map(function(u) {return Math.exp(-cost[u]);}, utterances))];
+};
+
+// model parameters
+// var alpha = 1.25;
+// var speakerOptimality = 10;
+
+// measured in Experiment 1
+var literalSemantics = dataFromR.literalSemantics;
+
+var meaning = function(words, state){
+  return flip(literalSemantics[words][state-1]);
+}; 
+
+var listener0 = cache(function(utterance) {
+  Infer({method: "enumerate"}, function(){
+    var state = statePrior();
+    var m = meaning(utterance, state);
+    condition(m);
+    return state;
+  });
+}, 10000);
+
+var speaker1 = cache(function(state, speakerGoals, rsaParameters) {
+  Infer({method: "enumerate"}, function(){
+
+    // unpack parameters
+    var speakerOptimality = rsaParameters.speakerOptimality;
+    var alpha = rsaParameters.alpha;
+
+    var utterance = utterancePrior();
+    
+    var L0 = listener0(utterance);
+    
+    var epistemicUtility = L0.score(state);
+    var socialUtility = expectation(L0, function(s){return alpha*s});
+    
+    var eUtility = speakerGoals.honesty*epistemicUtility;
+    var sUtility = speakerGoals.kindness*socialUtility;
+    var mUtility = speakerGoals.meanness*socialUtility;
+    
+    var speakerUtility = eUtility+sUtility-mUtility;
+    
+    factor(speakerOptimality*speakerUtility);
+    
+    return utterance;
+  })
+}, 10000)
+
+var listener1 = cache(function(exptCondition, rsaParameters) {
+  Infer({method: "enumerate"}, function(){
+    
+    var utterance = exptCondition.utterance;
+    var trueState = exptCondition.state;
+    var knownGoalsWeights = exptCondition.goalWeights;
+    
+    var state = statePrior()
+    
+    // Expt 2. State inference task:
+    // goal weights are known (e.g. "speaker is trying to be nice")
+    var speakerGoals = knownGoalsWeights ?
+    {
+      honesty: knownGoalsWeights.honesty,
+      kindness: knownGoalsWeights.kindness,
+      meanness: knownGoalsWeights.meanness
+    } : // expt 3. goal inference task; listener has uncertainty about weights
+    {
+      honesty: uniformDraw(weightBins),
+      kindness: uniformDraw(weightBins),
+      meanness: uniformDraw(weightBins)
+    }
+    
+    // Expt 3. goal inference, trueState is known.
+    condition(trueState ? trueState == state : true)
+    
+    var S1 = speaker1(state, speakerGoals, rsaParameters)
+    
+    observe(S1, utterance)
+    
+    // CHANGED: was `return state`. For goal inference (Expt 3, trueState known) return
+    // the goal weights instead, as the authors' Jan 2017 version of this listener does.
+    return trueState ? speakerGoals : state
+
+  })
+}, 10000)

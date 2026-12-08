@@ -1,0 +1,139 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+var model = function() {
+
+    // Helper: softmax function to convert utilities to probabilities
+    var softmaxed = function(utilities) {
+        var maxU = max(function(x){return x}, utilities)
+        var exps = map(function(u) { return Math.exp(u - maxU) }, utilities)
+        var total = sum(exps)
+        return map(function(e) { return e / total }, exps)
+    }
+
+    // Diana's true feeling about the presentation (1-5 hearts scale)
+    var diana_hearts = mem(function(person) {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Word valence: how positive (0) to negative (1) each word is as a communication act
+    var word_valence = function(word) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var valences = [0.0, 0.25, 0.5, 0.75, 1.0]
+        var idx = _.indexOf(words, word)
+        return valences[idx]
+    }
+
+    // Honesty utility: how accurately the word reflects Diana's true feeling
+    // Uses literal_meaning which maps a word and heart level to a score in [0,1]
+    var honesty_utility = function(word, hearts) {
+        return literal_meaning({word: word, hearts: hearts})
+    }
+
+    // Niceness utility: how positively the word makes the recipient feel
+    // Independent of true feeling; depends only on the word's valence
+    var niceness_utility = function(word) {
+        return word_valence(word)
+    }
+
+    // Meanness utility: how negatively the word makes the recipient feel
+    // Inverse of niceness
+    var meanness_utility = function(word) {
+        return 1 - word_valence(word)
+    }
+
+    // Draw Diana's goal weights (how much she cares about being honest, nice, and mean)
+    // Each weight is drawn independently from a uniform distribution on [0, 1].
+    var weights = mem(function() {
+        return {
+            honest: uniform(0, 1),
+            nice:   uniform(0, 1),
+            mean:   uniform(0, 1)
+        }
+    })
+
+    // Sample Diana's word choice using softmax over utilities given her goals and feeling
+    // Returns a proper distribution via Infer so that .score() works for observe()
+    var diana_said = function(hearts, w) {
+        return Infer({method: 'enumerate', model: function() {
+            var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+            var utilities = map(function(word) {
+                return w.honest * honesty_utility(word, hearts) +
+                       w.nice * niceness_utility(word) +
+                       w.mean * meanness_utility(word)
+            }, words)
+            var probs = softmaxed(utilities)
+            var word = categorical({vs: words, ps: probs})
+            return word
+        }})
+    }
+
+    // probability_of_goal: infer which goal had the highest weight.
+    // Returns whether this goal's weight was the largest among the three goals.
+    var probability_of_goal = function({goal, w}) {
+        return goal === 'honest' ? (w.honest >= w.nice && w.honest >= w.mean) :
+               goal === 'nice'   ? (w.nice >= w.honest && w.nice >= w.mean) :
+                                   (w.mean >= w.honest && w.mean >= w.nice)
+    }
+
+    // CONDITIONS
+    // Diana actually felt that Ann's presentation deserved 4 out of 5 hearts.
+    condition(diana_hearts('diana') == 4)
+    // "Your presentation was amazing," Diana said to Ann.
+    observe(diana_said(diana_hearts('diana'), weights()), "amazing")
+
+    // QUERIES
+    // Query 1: Based on what Diana said, how likely do you think it is that Diana's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Diana said, how likely do you think it is that Diana's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Diana said, how likely do you think it is that Diana's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: probability_of_goal({goal: 'honest', w: weights()}),
+        query2: probability_of_goal({goal: 'nice', w: weights()}),
+        query3: probability_of_goal({goal: 'mean', w: weights()})
+    }
+}
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

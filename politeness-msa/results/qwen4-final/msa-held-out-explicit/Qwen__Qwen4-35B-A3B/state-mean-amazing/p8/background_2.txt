@@ -1,0 +1,74 @@
+# score: 4.0
+<START_SCRATCHPAD>
+
+The scenario involves a speaker (Fiona) who witnessed a dance performance and is being asked by the performer (Yvonne) how it went. Fiona has an actual feeling about the dance, which can be described on a scale from 1 to 5 hearts. She then chooses a word to communicate her assessment, but this choice is influenced not only by her true feelings but also by social goals: honesty (saying what she truly thinks), niceness (saying something that makes Yvonne feel good), and meanness (saying something that makes Yvonne feel bad). These goals vary in strength from person to person and situation to situation.
+
+**Causal structure:**
+
+1. **True feeling (hearts):** Fiona's genuine assessment of the dance, drawn from some prior distribution over 1–5 hearts. This is determined by how good the dance actually was relative to some baseline expectation. Since we have no information about the quality of the dance, we start with a uniform prior over 1–5 hearts.
+
+2. **Goals:** For each goal (honesty, niceness, meanness), there is a weight drawn from some distribution (e.g., Gaussian or uniform centered around moderate values). The condition tells us Fiona wanted to be mean, so the meanness goal is high. We model this as conditioning on the meanness weight being above a certain threshold, or more directly, conditioning on a boolean variable indicating whether the meanness goal dominated.
+
+3. **Word choice:** Given the true hearts and the goal weights, Fiona selects one of five words (terrible, bad, okay, good, amazing). The probability of choosing each word depends on:
+   - How well the word matches the true feeling (via `literal_meaning`), weighted by the honesty goal.
+   - How much saying the word would make Yvonne feel good (high hearts → nice words like "amazing" when she feels negatively, or low hearts → mean words like "terrible" when she feels positively), weighted by the niceness/meanness goals.
+   
+   Specifically, if Fiona wants to be nice, she picks words whose implied hearts are higher than her true feeling. If she wants to be mean, she picks words whose implied hearts are lower than her true feeling. If she wants to be honest, she picks words close to her true feeling.
+
+4. **Observation:** We observe that Fiona said "amazing." Given that she wanted to be mean, this observation is most consistent with her having a very high true feeling (so even being mean, she might still say something positive, or perhaps she had an extremely high feeling and chose "amazing" despite wanting to be mean — though meanness would push toward negative words). Actually, if she wanted to be mean and said "amazing," this is somewhat surprising. It could mean her true feeling was extremely high (5 hearts) and even the pull of meanness wasn't enough to override it, or the meanness condition interacts with the word choice in a specific way.
+
+Wait — let me reconsider. "Wanted to be mean" means the meanness goal is active/strong. A mean person would choose words that make Yvonne feel bad. So if Fiona's true feeling was, say, 5 hearts (amazing), and she wanted to be mean, she would NOT say "amazing" — she'd say something worse. Conversely, if her true feeling was low (1 heart), and she wanted to be mean, she'd say "terrible" — which aligns with both her feeling and her meanness. 
+
+So hearing "amazing" from someone who wanted to be mean is quite informative. It suggests either: (a) her true feeling was so overwhelmingly positive that even with meanness motivation, she couldn't bring herself to say something negative, or (b) the meanness goal wasn't strong enough to fully override her honest/nice impulses given extreme positive feelings. More likely, the model should allow for gradations: the meanness condition means the meanness weight is high, but the word choice still depends on all three goals combined. If her true feeling was 5 hearts, the honesty and niceness pushes toward "amazing" strongly, and even a mean person might say "amazing" if the other pressures are strong enough. Alternatively, maybe the condition "wanted to be mean" is binary and we need to think about how it enters the utility function.
+
+Let me structure this more carefully:
+
+- Fiona's true hearts ~ Uniform{1,2,3,4,5}
+- Goal weights: honesty_weight, niceness_weight, meanness_weight — each drawn from some distribution. The condition is that Fiona wanted to be mean, meaning meanness_weight is high (or the boolean "wanted_to_be_mean" is true).
+- Word selection: Fiona computes a utility for each possible word based on the three goals and picks the best one (possibly with some noise/softmax).
+
+The utility of saying word w given true hearts h:
+- Honesty component: literal_meaning({word: w, hearts: h}) — how accurately w describes h
+- Niceness component: how much w would make Yvonne feel good. If Fiona says a word implying high hearts, Yvonne feels good. So niceness utility = literal_meaning({word: w, hearts: 5}) or something representing the valence of the word.
+- Meanness component: how much w would make Yvonne feel bad. Meanness utility = 1 - literal_meaning({word: w, hearts: 5}), i.e., saying a negative word makes Yvonne feel bad.
+
+Actually, let me think about niceness and meanness differently:
+- Niceness: want Yvonne to feel good → prefer words with positive valence (good, amazing)
+- Meanness: want Yvonne to feel bad → prefer words with negative valence (terrible, bad)
+
+So the total utility for saying word w:
+utility(w) = honesty_weight * literal_meaning({word: w, hearts: h}) 
+           + niceness_weight * word_valence(w)
+           + meanness_weight * (1 - word_valence(w))
+
+where word_valence(w) maps terrible→low, amazing→high.
+
+Then Fiona picks the word with highest utility (with some softmax noise).
+
+Given the condition that Fiona wanted to be mean (meanness_weight is high), and she said "amazing" (highest valence word), this is surprising under meanness. The inference should update: either her true hearts were very high (making honesty push strongly toward "amazing"), or the meanness wasn't as dominant as expected.
+
+Now for the concept trace:
+
+<START_CONCEPT_TRACE>
+- fiona_heartsPrior
+- goalWeights
+- wordValence
+- said
+  - depends on: fiona_heartsPrior, goalWeights, wordValence
+- wanted_to_be_mean
+  - depends on: goalWeights
+- fiona_hearts
+  - depends on: fiona_heartsPrior
+</START_CONCEPT_TRACE>
+
+More detailed description:
+
+Fiona watched Yvonne's tap dance performance and formed a genuine emotional response, represented as a number of hearts from 1 (worst) to 5 (best). Without additional information about the dance quality, Fiona's true feeling follows a uniform prior over {1, 2, 3, 4, 5}.
+
+Fiona has three communicative goals, each with an associated weight drawn independently from a standard normal distribution (or similar): honesty (wanting to accurately convey her true feeling), niceness (wanting Yvonne to feel good), and meanness (wanting Yvonne to feel bad). The condition states that Fiona wanted to be mean, which we model as conditioning on the meanness weight being high (e.g., above the median or some threshold).
+
+Each of the five possible words (terrible, bad, okay, good, amazing) has a valence — a measure of how positive or negative the word is, ranging from 0 (terrible) to 1 (amazing). When Fiona considers saying a word, she evaluates its utility as a weighted combination of: (1) how honestly the word represents her true feeling (using literal_meaning), scaled by her honesty weight; (2) how nice the word is to Yvonne (proportional to the word's valence), scaled by her niceness weight; and (3) how mean the word is to Yvonne (proportional to 1 minus the word's valence), scaled by her meanness weight. She then selects the word with the highest utility, possibly with some random noise (softmax sampling) to account for imperfect self-control.
+
+We observe that Fiona said "amazing." The listener (Yvonne, or us) reasons backward: given that Fiona wanted to be mean, what must her true feeling have been for her to choose such a positive word? The answer depends on the relative strengths of all three goals and how they interact.
+
+<END_SCRATCHPAD>

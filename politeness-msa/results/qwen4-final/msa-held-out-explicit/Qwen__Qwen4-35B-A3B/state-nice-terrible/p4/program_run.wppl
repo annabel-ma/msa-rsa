@@ -1,0 +1,133 @@
+// Helpers provided by the system prompt
+var argMax = function(f, ar){
+    return maxWith(f, ar)[0]
+};
+
+var max = function(f, ar){ 
+    return maxWith(f, ar)[1]
+}
+
+var argMin = function(f, ar){
+    return minWith(f, ar)[0]
+};
+
+var min = function(f, ar){ 
+    return minWith(f, ar)[1]
+}
+
+var mean = function(ar){ 
+    return sum(ar) / ar.length
+}
+
+var geometric = function(p) {
+    return flip(p) ? 1 + geometric(p) : 1
+};
+
+var any_previous_time_inclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time.
+    return any(function(x) {return x}, mapN(e, current_t))
+}
+
+var any_previous_time_exclusive = function(e , current_t) {
+    // Whether a function e that returns True if a time is before this time, but don't include the current time.
+    return any(function(x) {return x}, mapN(e, current_t - 1))
+}
+
+var __literal_meaning_table = {"terrible": [0.9062, 0.375, 0.0625, 0.0312, 0.0625], "bad": [0.8438, 0.8438, 0.0625, 0.0938, 0.0625], "okay": [0.0312, 0.2812, 0.9688, 0.5938, 0.375], "good": [0.0625, 0.0938, 0.5625, 0.9375, 0.9062], "amazing": [0.0625, 0.0312, 0.0938, 0.625, 0.9688]};
+var literal_meaning = function({word, hearts}) {
+  return __literal_meaning_table[word][hearts - 1];
+};
+
+// The set of possible words Ann could use
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Positivity of each word on a 0-to-1 scale (0 = most negative, 1 = most positive)
+var wordPositivity = {
+  'terrible': 0,
+  'bad': 0.25,
+  'okay': 0.5,
+  'good': 0.75,
+  'amazing': 1
+};
+
+// How desirable saying a given word is under each goal type.
+// Being nice means preferring positive words; being mean means preferring negative words;
+// being honest adds no extra desirability beyond literal fit.
+var goalDesirability = function(goal, word) {
+  return goal === 'nice' ? wordPositivity[word] :
+         goal === 'mean' ? 1 - wordPositivity[word] :
+                           0.5;
+};
+
+// Utility of saying a word given Ann's true feeling and her goal weights.
+// Combines how well the word matches her true feeling (literal_meaning)
+// with how much it serves her social goals.
+var computeUtility = function(hearts, honestyWeight, nicenessWeight, meannessWeight, word) {
+  var literalFit = literal_meaning({word: word, hearts: hearts});
+  var goalScore = goalDesirability('nice', word) * nicenessWeight +
+                  goalDesirability('mean', word) * meannessWeight;
+  return honestyWeight * literalFit + goalScore;
+};
+
+// Ann's word choice as a distribution over words, parameterized by her true feeling and goal weights.
+// Uses Infer to build a proper distribution via softmax over utilities.
+var speaker_ann = function(hearts, honestyWeight, nicenessWeight, meannessWeight) {
+  return Infer({method: 'enumerate', model: function() {
+    var word = uniformDraw(words);
+    var utility = computeUtility(hearts, honestyWeight, nicenessWeight, meannessWeight, word);
+    factor(utility * 5); // temperature-scaled utility acts as log-probability
+    return word;
+  }});
+};
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+  // Ann's true feeling about the app on a scale from 1 heart (worst) to 5 hearts (best).
+  // Prior: uniform over possible heart values since Diana had no idea what people thought.
+  var ann_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5]);
+  });
+
+  // Ann's communicative goal weights drawn from a Beta prior.
+  // Each weight reflects how much that goal matters in this situation.
+  var honestyWeight = mem(function() {
+    return beta(2, 2);
+  });
+  var nicenessWeight = mem(function() {
+    return beta(2, 2);
+  });
+  var meannessWeight = mem(function() {
+    return beta(2, 2);
+  });
+
+  // Which goal dominates determines Ann's primary communicative orientation.
+  var ann_goal = mem(function() {
+    return argMax(function(g) {
+      return g === 'honest' ? honestyWeight() :
+             g === 'nice'   ? nicenessWeight() :
+                              meannessWeight();
+    }, ['honest', 'nice', 'mean']);
+  });
+
+  // CONDITIONS
+  // Ann wanted to be nice.
+  condition(ann_goal() === 'nice');
+
+  // "Your app was terrible," Ann said to Diana.
+  observe(speaker_ann(ann_hearts(), honestyWeight(), nicenessWeight(), meannessWeight()), 'terrible');
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Ann actually felt about Diana's app?
+  return {
+    query1: ann_hearts()
+  };
+};
+
+// Now we run the model and collect an estimate.
+
+var __msa_posterior = Infer({model: model, method: 'SMC', particles: 2000});
+var __msa_support = __msa_posterior.support();
+console.log('__MSA_POSTERIOR_JSON__' + JSON.stringify({
+  support: __msa_support,
+  probs: map(function(x) { return Math.exp(__msa_posterior.score(x)); }, __msa_support)
+}));

@@ -1,0 +1,72 @@
+/* ERROR:
+Error: Parameter "alpha" should be of type "vector (0, Infinity)".
+    at original-msa-replication/node_modules/webppl/src/dists/base.js:119
+
+118|                     if (type && !type.check(ad.valueRec(params[p]))) {
+119|                         throw new Error('Parameter "' + p + '" should be of type "' + type.desc + '".');
+     ------------------------------^
+120|                     }
+
+    at /tmp/tmpknwmm7is.wppl:49
+
+48|     var goal_weights = mem(function() {
+49|         return dirichlet([1.0, 1.0, 1.0])
+    ---------------^
+50|     })();
+*/
+<START_WEBPPL_MODEL>
+var model = function() {
+    // Mika actually felt that Hailey's dance deserved 2 out of 5 hearts.
+    var mika_hearts = 2;
+
+    // Mika draws goal weights for being honest, nice, and mean.
+    // These vary from person to person and situation to situation.
+    // We use a Dirichlet with alpha > 0 (must be strictly positive).
+    var goal_weights = mem(function() {
+        return dirichlet([1.0, 1.0, 1.0])
+    })();
+
+    // Mika selects an utterance based on her hearts rating and goal weights.
+    // She weighs each candidate word by how well it matches her true feeling
+    // (honesty pull), how positive it makes the listener feel (niceness pull),
+    // and how negative them (meanness pull).
+    var speaker_said = function({hearts}) {
+        var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+        var word_hearts = [1, 2, 3, 4, 5]
+
+        var utilities = mapIndexed(function(i, word) {
+            var lm = literal_meaning({word: word, hearts: hearts})
+            var wm = literal_meaning({word: word, hearts: word_hearts[i]})
+            var honesty_utility = -Math.pow(lm - wm, 2) * 10
+            var niceness_utility = wm
+            var meanness_utility = 1 - wm
+            return goal_weights[0] * honesty_utility +
+                   goal_weights[1] * niceness_utility +
+                   goal_weights[2] * meanness_utility
+        }, words)
+
+        return categorical(softmax(utilities), words)
+    }
+
+    // CONDITIONS
+    // Mika actually felt that Hailey's dance deserved 2 out of 5 hearts.
+    condition(mika_hearts == 2)
+
+    // "Your dance was terrible," Mika said to Hailey.
+    observe(speaker_said({hearts: mika_hearts}), "terrible")
+
+    // QUERIES
+    // Query 1: Based on what Mika said, how likely do you think it is that Mika's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // Query 2: Based on what Mika said, how likely do you think it is that Mika's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    // Query 3: Based on what Mika said, how likely do you think it is that Mika's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    return {
+        query1: argMax(function(w) { return w }, goal_weights) === 0,
+        query2: argMax(function(w) { return w }, goal_weights) === 1,
+        query3: argMax(function(w) { return w }, goal_weights) === 2
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

@@ -1,0 +1,172 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:3422
+	        throw this.createError(index, line, col, description);
+	        ^
+Error: Line 107: Unexpected token ILLEGAL
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at ErrorHandler.throwError (original-msa-replication/node_modules/esprima/dist/esprima.js:3422:21)
+    at Scanner.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:3505:28)
+    at Scanner.scanPunctuator (original-msa-replication/node_modules/esprima/dist/esprima.js:4026:19)
+    at Scanner.lex (original-msa-replication/node_modules/esprima/dist/esprima.js:4628:22)
+    at Parser.nextToken (original-msa-replication/node_modules/esprima/dist/esprima.js:634:30)
+    at Parser.parsePrimaryExpression (original-msa-replication/node_modules/esprima/dist/esprima.js:862:70)
+    at Parser.inheritCoverGrammar (original-msa-replication/node_modules/esprima/dist/esprima.js:833:37)
+    at Parser.parseLeftHandSideExpressionAllowCall (original-msa-replication/node_modules/esprima/dist/esprima.js:1388:26) {
+  index: 3907,
+  lineNumber: 107,
+  description: 'Unexpected token ILLEGAL'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: literal_meaning is provided externally.
+// It returns how well a word describes a feeling given {word, hearts}.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Kara's true feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+  var heartsPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  }
+
+  // Kara's communicative goal: honest, nice, or mean — equally likely a priori.
+  var goalPrior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  }
+
+  // The set of possible utterances.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given hearts and goal, compute a distribution over utterances.
+  // An honest speaker uses literal_meaning directly.
+  // A nice speaker shifts hearts up by ~1 (makes Molly feel better).
+  // A mean speaker shifts hearts down by ~1 (hurts Molly's feelings).
+  var utteranceDistribution = function(hearts, goal) {
+    var effective_hearts = goal === 'nice' ? Math.min(hearts + 1, 5) :
+                           goal === 'mean' ? Math.max(hearts - 1, 1) :
+                                             hearts
+    var ps = map(function(word) {
+      return literal_meaning({word: word, hearts: effective_hearts})
+    }, utterances)
+    // Normalize probabilities so they sum to 1.
+    var total = sum(ps)
+    var normalized_ps = map(function(p) { return p / total }, ps)
+    return categorical({vs: utterances, ps: normalized_ps})
+  }
+
+  // The speaker model: given hearts and goal, produce an utterance.
+  var speaker = function(hearts, goal) {
+    return utteranceDistribution(hearts, goal)
+  }
+
+  // Draw latent variables inside the model using mem()
+  var hearts = mem(heartsPrior)
+  var goal = mem(goalPrior)
+
+  // CONDITIONS
+  // Kara actually felt that Molly's solo deserved 3 out of 5 hearts.
+  condition(hearts === 3)
+
+  // "Your solo was good," Kara said to Molly.
+  observe(speaker(hearts, goal), "good")
+
+  // QUERIES
+  // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal === 'honest',
+    query2: goal === 'nice',
+    query3: goal === 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+
+Wait — the problem is that `condition(hearts === 3)` rejects most particles since only 1/5 of them will have hearts=3, but combined with the `observe` call which also has low probability for "good", all particles end up with zero weight. The fix is to use **rejection sampling more efficiently** by conditioning on hearts first via enumeration, or better yet, restructure so that the hard constraint doesn't kill all particles before the observe can contribute.
+
+The best fix: instead of drawing hearts from a prior and then conditioning, we should **enumerate** over the small discrete space. Since hearts is constrained to exactly 3, we can just fix it. But the instructions say not to change the model semantics. Let me restructure to use `Infer` with enumeration over the small joint space, or simply ensure the SMC proposal is smart enough.
+
+Actually, the simplest correct fix: draw hearts conditioned on being 3 from the start (since we know it's 3), and let the observe work normally. But the instructions say conditions must match the translated expressions. Let me instead use `method: "reject"` won't help either.
+
+The real issue: with SMC, when we sample hearts uniformly from {1..5}, only 20% pass the condition. Then among those, the observe for "good" might give very low likelihood. With 2000 particles, ~400 survive the condition, but if the "good" observation gives near-zero weight to all of them... Actually no, `observe` shouldn't zero out weights entirely unless the probability is literally 0.
+
+Let me reconsider: maybe `literal_meaning` returns 0 for some words, making the normalization fail or giving 0 probability to "good". If `literal_meaning({word: 'good', hearts: 3})` returns something like 0.3, that should be fine. But if there's a division by zero in normalization...
+
+Actually, the most likely issue is that `literal_meaning` might return values that don't sum to > 0, or the normalization produces NaN. Let me add safety and also switch to enumeration since the space is tiny.
+
+<START_WEBPPL_MODEL>
+// Helper: literal_meaning is provided externally.
+// It returns how well a word describes a feeling given {word, hearts}.
+
+var model = function() {
+  // BACKGROUND KNOWLEDGE
+
+  // Kara's true feeling about the solo, on a scale from 1 heart (worst) to 5 hearts (best).
+  var heartsPrior = function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  }
+
+  // Kara's communicative goal: honest, nice, or mean — equally likely a priori.
+  var goalPrior = function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  }
+
+  // The set of possible utterances.
+  var utterances = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Given hearts and goal, compute a distribution over utterances.
+  // An honest speaker uses literal_meaning directly.
+  // A nice speaker shifts hearts up by ~1 (makes Molly feel better).
+  // A mean speaker shifts hearts down by ~1 (hurts Molly's feelings).
+  var utteranceDistribution = function(hearts, goal) {
+    var effective_hearts = goal === 'nice' ? Math.min(hearts + 1, 5) :
+                           goal === 'mean' ? Math.max(hearts - 1, 1) :
+                                             hearts
+    var ps = map(function(word) {
+      return literal_meaning({word: word, hearts: effective_hearts})
+    }, utterances)
+    // Normalize probabilities so they sum to 1.
+    var total = sum(ps)
+    var normalized_ps = map(function(p) { return p / total }, ps)
+    return categorical({vs: utterances, ps: normalized_ps})
+  }
+
+  // The speaker model: given hearts and goal, produce an utterance.
+  var speaker = function(hearts, goal) {
+    return utteranceDistribution(hearts, goal)
+  }
+
+  // Draw latent variables inside the model using mem()
+  var hearts = mem(heartsPrior)
+  var goal = mem(goalPrior)
+
+  // CONDITIONS
+  // Kara actually felt that Molly's solo deserved 3 out of 5 hearts.
+  condition(hearts === 3)
+
+  // "Your solo was good," Kara said to Molly.
+  observe(speaker(hearts, goal), "good")
+
+  // QUERIES
+  // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal === 'honest',
+    query2: goal === 'nice',
+    query3: goal === 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "enumerate"});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

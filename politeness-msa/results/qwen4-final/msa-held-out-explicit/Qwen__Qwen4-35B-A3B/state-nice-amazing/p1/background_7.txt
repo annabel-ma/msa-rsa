@@ -1,0 +1,113 @@
+# score: 8.0
+<START_SCRATCHPAD>
+Kelly has just looked at Justine's mobile app and forms a genuine feeling about it. This feeling is described on a scale from 1 heart (worst) to 5 hearts (best). Kelly's true feeling is drawn from some prior distribution over these five levels, reflecting how people generally feel about apps they try — perhaps centered around the middle with some spread.
+
+When Kelly speaks to Justine about the app, she chooses an utterance from the set {terrible, bad, okay, good, amazing}. Each word maps to a range of hearts via its literal meaning: "terrible" best describes 1 heart, "bad" best describes 2 hearts, "okay" best describes 3 hearts, "good" best describes 4 hearts, and "amazing" best describes 5 hearts. The literal meaning function gives the degree to which each word matches each heart level, between 0 and 1.
+
+However, Kelly does not simply say the most literally accurate word. She balances several communicative goals: being honest (saying what she truly feels), being nice (making Justine feel good), and being mean (making Justine feel bad). How much each goal matters varies by person and situation. In this case, we are told Kelly wanted to be nice, meaning her niceness goal was high relative to honesty and meanness.
+
+The speaker model works as follows: given Kelly's true felt hearts and her goal weights (honesty weight, niceness weight, meanness weight), she chooses among the five possible utterances. For each candidate utterance, the probability of choosing it depends on:
+- How literally meaningful that word is for her actual feeling (captured by the literal_meaning function), weighted by her honesty goal.
+- How positive or negative the word would make the listener feel, weighted by her niceness or meanness goals. A word like "amazing" makes the listener feel very good; "terrible" makes them feel very bad.
+
+These goal weights are drawn from a distribution over the simplex (e.g., Dirichlet or similar) representing variation across people and situations. We condition on Kelly wanting to be nice, meaning her niceness weight is high.
+
+Given Kelly's chosen utterance, a pragmatic listener (Justine, or in this case, us the reasoner) infers Kelly's true feeling by reasoning backwards: what feeling and goal combination would have led Kelly to say what she said? Since we know Kelly wanted to be nice, we update our belief about her true hearts accordingly. If someone who wants to be nice says "amazing," the listener should infer that Kelly's true feeling may be lower than "amazing" suggests, because a nice person inflates their praise — but still likely somewhat positive since she didn't say something minimally nice.
+
+Key variables and dependencies:
+- felt_hearts: Kelly's true feeling (1–5 hearts), independent draw.
+- goal_weights: Kelly's weights on honesty, niceness, and meanness goals.
+- wanted_to_be_nice: whether niceness is Kelly's dominant goal (conditioned on true).
+- said_by_kelly: the distribution over utterances Kelly could produce, depending on felt_hearts and goal_weights.
+- The observation is that Kelly said "amazing."
+- The query asks for felt_hearts after conditioning and observing.
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- felt_hearts
+- goal_weights
+  - depends on: (independent)
+- wanted_to_be_nice
+  - depends on: goal_weights
+- said_by_kelly
+  - depends on: felt_hearts, goal_weights
+- felt_hearts('kelly') [query]
+  - depends on: felt_hearts, said_by_kelly, wanted_to_be_nice
+</END_CONCEPT_TRACE>
+
+<START_WEBPPL_CODE>
+// Helper: literal_meaning is provided externally.
+
+var HEARTS = [1, 2, 3, 4, 5];
+var WORDS = ['terrible', 'bad', 'okay', 'good', 'amazing'];
+
+// Map each word to a "valence" score (-1 to 1) representing how positive/negative
+// the word makes the listener feel. Used for niceness/meanness goals.
+var wordValence = function(word) {
+  var valences = {terrible: -1, bad: -0.5, okay: 0, good: 0.5, amazing: 1};
+  return valences[word];
+};
+
+// Draw Kelly's true feeling about the app (1-5 hearts)
+var felt_hearts = function(person) {
+  return categorical([0.1, 0.2, 0.3, 0.25, 0.15], HEARTS);
+};
+
+// Draw Kelly's goal weights: honesty, niceness, meanness
+// Using a Dirichlet-like approach via stick-breaking or normalized gammas
+var goal_weights = function(person) {
+  // Draw three unnormalized weights from gamma distributions
+  var raw = map(function() { return gamma(1, 1); }, [0, 1, 2]);
+  var total = sum(raw);
+  return {
+    honesty: raw[0] / total,
+    niceness: raw[1] / total,
+    meanness: raw[2] / total
+  };
+};
+
+// Whether niceness is the dominant goal
+var wanted_to_be_nice = function(person) {
+  var weights = mem(goal_weights(person));
+  return weights.niceness >= weights.honesty && weights.niceness >= weights.meanness;
+};
+
+// The distribution over what Kelly could say, given her true feeling and goals
+var said_by_kelly = Infer({method: 'enumerate', model: function() {
+  var hearts = mem(felt_hearts('kelly'));
+  var weights = mem(goal_weights('kelly'));
+
+  // Score each word based on goals
+  var scores = map(function(word) {
+    // Literal meaning: how well the word describes the true feeling
+    var lm = literal_meaning({word: word, hearts: hearts});
+    // Valence: how the word makes the listener feel
+    var val = wordValence(word);
+
+    // Combined utility
+    var utility = weights.honesty * lm + weights.niceness * val - weights.meanness * val;
+
+    return utility;
+  }, WORDS);
+
+  // Convert scores to probabilities via softmax
+  var maxScore = max(function(x) { return x; }, scores);
+  var expScores = map(function(s) { return Math.exp(s - maxScore); }, scores);
+  var totalExp = sum(expScores);
+  var probs = map(function(e) { return e / totalExp; }, expScores);
+
+  return categorical(probs, WORDS);
+}});
+
+// CONDITIONS
+// Kelly wanted to be nice.
+condition(wanted_to_be_nice('kelly'));
+
+// "Your app was amazing," Kelly said to Justine.
+observe(said_by_kelly, 'amazing');
+
+// QUERIES
+// Query 1: On a scale from 1 to 5 hearts, how do you think Kelly actually felt about Justine's app?
+felt_hearts('kelly')
+</START_WEBPPL_CODE>
+<END_SCRATCHPAD>

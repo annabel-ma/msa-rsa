@@ -1,0 +1,120 @@
+# score: 5.0
+<START_SCRATCHPAD>
+Sean played a cello solo at a concert. Chris heard the solo and formed a genuine feeling about it, which can be described on a scale from 1 heart (worst) to 5 hearts (best). This true feeling is drawn from some prior distribution over hearts — perhaps centered around a moderate value since most concert performances are neither outstanding nor terrible.
+
+Chris then needs to communicate something to Sean, who asked "How was my solo?" Chris has three competing goals that vary by person and situation: being honest (saying words that accurately reflect their true feeling), being nice (saying words that make Sean feel good), and being mean (saying words that make Sean feel bad). Each goal has a weight that varies across people and situations.
+
+In this scenario, Chris wanted to be mean. This means the "mean" goal dominates Chris's word choice. A mean speaker would want to say something negative regardless of how they actually felt, or might even exaggerate negativity. However, Chris said "amazing," which is a very positive word. This creates an interesting inference problem: if Chris truly wanted to be mean but said "amazing," what does that tell us about Chris's actual feelings?
+
+The mapping from hearts to words works via literal_meaning: each word (terrible, bad, okay, good, amazing) has a different literal meaning score for each possible heart level. A mean speaker chooses words to maximize the distance between the literal meaning of the word and the listener's positive expectations, or more precisely, chooses words that make the person feel bad. But saying "amazing" when wanting to be mean is paradoxical unless there is some other explanation — perhaps Chris's actual feeling was so overwhelmingly positive that even with a strong mean motivation, saying "amazing" was the only credible option, or perhaps Chris is being sarcastic (though we model sincerity here).
+
+Actually, reconsidering: a mean person wants to make Sean feel bad. Saying "amazing" would make Sean feel good, not bad. So if Chris wanted to be mean AND said "amazing," this seems contradictory. But the model should handle this through the probabilistic framework — the mean goal competes with honesty and niceness goals. If Chris's honesty drive is very strong and the solo was truly exceptional, the honesty component might override the mean component enough that Chris still says "amazing." Alternatively, the model could allow for the possibility that "wanted to be mean" doesn't completely eliminate other goals.
+
+The key inference: given that Chris wanted to be mean but said "amazing," we need to reason backward about what hearts Chris actually felt. The observation of "amazing" is surprising under a strong mean motive, so the posterior will depend on how the goals interact.
+
+Structure:
+- chris_felt_hearts: Chris's true feeling about the solo (1-5 hearts), drawn from a prior
+- honesty_weight: how much Chris cares about being truthful (varies per person/situation)
+- niceness_weight: how much Chris cares about making Sean feel good
+- meanness_weight: how much Chris cares about making Sean feel bad (high here since condition says Chris wanted to be mean)
+- chris_said: the word Chris chose, determined by sampling from a distribution that weighs all three goals using literal_meaning
+
+The speaker model: Chris chooses a word from {terrible, bad, okay, good, amazing}. For each candidate word, the utility is a weighted combination of:
+- Honesty: literal_meaning({word: candidate, hearts: chris_felt_hearts}) — higher when the word matches reality
+- Niceness: 1 - literal_meaning({word: candidate, hearts: chris_felt_hearts}) — higher when the word is more positive than reality (makes them feel better)
+- Meanness: literal_meaning({word: candidate, hearts: chris_felt_hearts}) inverted — lower literal meaning makes Sean feel bad... Actually, meanness means wanting the word to NOT match positively. A mean speaker wants to say something that hurts. So meanness utility = 1 - literal_meaning({word: candidate, hearts: high_hearts})? 
+
+Let me think more carefully. Meanness: the speaker wants to make the listener feel bad. If the solo was actually good (say 4 hearts), a mean speaker might say "bad" to bring Sean down. So meanness utility for a word = 1 - literal_meaning({word: candidate, hearts: chris_felt_hearts}). Wait, that's the same as niceness.
+
+Better formulation: 
+- Honesty utility = literal_meaning({word: candidate, hearts: chris_felt_hearts})
+- Niceness utility = literal_meaning({word: 'amazing', hearts: chris_felt_hearts}) - literal_meaning({word: candidate, hearts: chris_felt_hearts})... no.
+
+Simpler: each goal contributes based on how well the word serves that goal:
+- Honesty: the word should match the truth → utility = literal_meaning({word: candidate, hearts: chris_felt_hearts})
+- Niceness: the word should be more positive than the truth → utility = literal_meaning({word: candidate, hearts: 5}) - literal_meaning({word: candidate, hearts: chris_felt_hearts}), i.e., how much more positive the word reads compared to what was true. Or simply: niceness favors positive words regardless of truth. Utility = literal_meaning({word: candidate, hearts: chris_felt_hearts}) mapped inversely... 
+
+Let me use a cleaner approach:
+- Honesty: utility = literal_meaning({word: candidate, hearts: chris_felt_hearts})
+- Niceness: utility = 1 - literal_meaning({word: candidate, hearts: chris_felt_hearts}) + some baseline... Actually niceness just means choosing a more positive word. Utility for niceness = literal_meaning({word: candidate, hearts: 5}) — how positive the word sounds in absolute terms. No, that doesn't capture the contrast.
+
+Simplest clean approach:
+- Honesty utility = literal_meaning({word: candidate, hearts: chris_felt_hearts})  
+- Niceness utility = 1 - literal_meaning({word: candidate, hearts: chris_felt_hearts}) — saying something more positive than warranted
+- Meanness utility = literal_meaning({word: candidate, hearts: chris_felt_hearts}) — wait, this is the same as honesty.
+
+Meanness should be: the speaker wants to hurt the listener. If the performance was great, saying it was terrible hurts. So meanness = choosing a word whose literal meaning is far below the truth. Meanness utility = 1 - literal_meaning({word: candidate, hearts: chris_felt_hearts}). Hmm, same as niceness again.
+
+OK let me think differently. The key distinction:
+- Honest: say what you think → pick word where literal_meaning(word, true_hearts) is maximized
+- Nice: make them feel good → pick the most positive word possible → maximize literal_meaning({word: candidate, hearts: 5}) which is just a constant per word... That's not right either.
+
+Let me use this framing:
+- Honesty: utility proportional to literal_meaning({word: candidate, hearts: chris_felt_hearts})
+- Niceness: utility proportional to (1 - literal_meaning({word: candidate, hearts: chris_felt_hearts})) — i.e., overpraising relative to truth
+- Meanness: utility proportional to literal_meaning({word: candidate, hearts: chris_felt_hearts}) — NO.
+
+Meanness: the speaker wants to UNDERRATE the performance to hurt Sean. So meanness utility = 1 - literal_meaning({word: candidate, hearts: chris_felt_hearts})... but that's the same as niceness.
+
+The difference between niceness and meanness:
+- Niceness: inflate the rating above truth → choose words with HIGH literal meaning regardless of truth
+- Meanness: deflate the rating below truth → choose words with LOW literal meaning regardless of truth
+
+So:
+- Niceness utility = literal_meaning({word: candidate, hearts: 5}) — measures how positive the word is in absolute terms. But this is just a property of the word, not the situation.
+
+Better: think of it as the gap between what the word implies and what's true:
+- Niceness: word implies MORE than truth → niceness_utility = max(0, implied_by_word - true_hearts/5)... 
+
+This is getting complicated. Let me use a simpler, standard pragmatic approach:
+
+For each candidate word w and true hearts h:
+- honesty_score(w, h) = literal_meaning({word: w, hearts: h})
+- niceness_score(w, h) = 1 - literal_meaning({word: w, hearts: h})  [overrating]
+- meanness_score(w, h) = literal_meaning({word: w, hearts: h}) ... no
+
+Actually, I think the clearest way:
+- Niceness: want Sean to feel good → prefer positive words → niceness_score = literal_meaning({word: w, hearts: 5}) (how positive is this word universally). Since this doesn't depend on h, it's just a constant per word. That's fine — it means niceness always pushes toward "amazing" regardless of truth.
+- Meanness: want Sean to feel bad → prefer negative words → meanness_score = 1 - literal_meaning({word: w, hearts: 1}) (how negative is this word universally). Again constant per word. Pushes toward "terrible."
+
+But then these don't interact with the true feeling at all, which seems wrong. Let me try yet another approach:
+
+- Honesty: utility = literal_meaning({word: w, hearts: h})
+- Niceness: utility = literal_meaning({word: w, hearts: h}) shifted up... 
+
+OK, I'll use this final formulation which I think captures the intuition:
+- Honesty utility for word w given hearts h = literal_meaning({word: w, hearts: h})
+- Niceness utility for word w given hearts h = 1 - literal_meaning({word: w, hearts: h}) — rewards saying something more positive than the truth warrants
+- Meanness utility for word w given hearts h = literal_meaning({word: w, hearts: h}) — rewards saying something less positive... 
+
+No wait. Let me just define it as:
+- Meanness: the speaker wants to make the listener feel bad about their performance. They want to UNDERSTATE. So meanness utility = 1 - literal_meaning({word: w, hearts: h}). When h is high and w is low, literal_meaning is low, so 1 - literal_meaning is high → high meanness utility. ✓
+- Niceness: the speaker wants to make the listener feel good. They want to OVERSTATE. So niceness utility = literal_meaning({word: w, hearts: h}). When h is low and w is high, literal_meaning is high → high niceness utility. ✓
+
+Wait, but then niceness and meanness have OPPOSITE formulas, and honesty also uses literal_meaning. Let me reconsider:
+
+If h=2 (bad) and w="amazing": literal_meaning({word:'amazing', hearts:2}) ≈ low (maybe 0.1)
+- Honesty: 0.1 (low, correct — it's not honest)
+- Niceness: 1 - 0.1 = 0.9 (high, correct — overrating is nice)
+- Meanness: 0.1 (low — this doesn't hurt anyone, it helps)
+
+If h=4 (good) and w="terrible": literal_meaning({word:'terrible', hearts:4}) ≈ low (maybe 0.05)
+- Honesty: 0.05 (low, correct)
+- Niceness: 1 - 0.05 = 0.95 (high — but this isn't nice, it's mean!)
+- Meanness: 0.05 (low — but this IS mean!)
+
+So niceness and meanness can't both be 1 - literal_meaning. The issue is that "niceness" and "meanness" aren't just about the gap — they're about the DIRECTION of the gap.
+
+Final clean approach:
+- Niceness: prefer words that are MORE positive than warranted → niceness_score = literal_meaning({word: w, hearts: 5}) - literal_meaning({word: w, hearts: h}). This measures how much the word overstates relative to truth.
+- Meanness: prefer words that are LESS positive than warranted → meanness_score = literal_meaning({word: w, hearts: 1}) - literal_meaning({word: w, hearts: h}). This measures how much the word understates relative to truth.
+
+Hmm, but literal_meaning({word: w, hearts: 5}) is just a constant per word (doesn't depend on h). And literal_meaning({word: w, hearts: 1}) is also constant per word. So:
+- Niceness_score(w, h) = const_w_5 - lm(w, h) where const_w_5 = literal_meaning({word: w, hearts: 5})
+- Meanness_score(w, h) = const_w_1 - lm(w, h) where const_w_1 = literal_meaning({word: w, hearts: 1})
+
+Both decrease with lm(w,h). The difference is the constant offset. For "amazing": const_5 is high (~1), const_1 is low (~0). For "terrible": const_5 is low (~0), const_1 is high (~1).
+
+So for "amazing" with h=2: niceness = 1 - lm(amazing,2) ≈ 1 - 0.1 = 0.9; meanness = 0 - 0.1 = -0.1
+For "terrible" with h=4: niceness = 0 - lm(terrible,4) ≈ 0 - 0.05 = -0.05; meanness =
+<END_SCRATCHPAD>

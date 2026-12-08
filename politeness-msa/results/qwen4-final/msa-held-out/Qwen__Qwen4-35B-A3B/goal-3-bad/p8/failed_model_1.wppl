@@ -1,0 +1,104 @@
+/* ERROR:
+original-msa-replication/node_modules/esprima/dist/esprima.js:552
+	        throw this.unexpectedTokenError(token, message);
+	        ^
+Error: Line 118: Unexpected identifier
+    at ErrorHandler.constructError (original-msa-replication/node_modules/esprima/dist/esprima.js:3396:22)
+    at ErrorHandler.createError (original-msa-replication/node_modules/esprima/dist/esprima.js:3414:27)
+    at Parser.unexpectedTokenError (original-msa-replication/node_modules/esprima/dist/esprima.js:542:39)
+    at Parser.throwUnexpectedToken (original-msa-replication/node_modules/esprima/dist/esprima.js:552:21)
+    at Parser.consumeSemicolon (original-msa-replication/node_modules/esprima/dist/esprima.js:845:23)
+    at Parser.parseVariableStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2067:15)
+    at Parser.parseStatement (original-msa-replication/node_modules/esprima/dist/esprima.js:2551:43)
+    at Parser.parseStatementListItem (original-msa-replication/node_modules/esprima/dist/esprima.js:1818:39)
+    at Parser.parseProgram (original-msa-replication/node_modules/esprima/dist/esprima.js:3061:29)
+    at Object.parse (original-msa-replication/node_modules/esprima/dist/esprima.js:117:24) {
+  index: 4707,
+  lineNumber: 118,
+  description: 'Unexpected identifier'
+}
+
+Node.js v26.13.1
+*/
+<START_WEBPPL_MODEL>
+// Helper: how well each word describes a given heart level (0-1 scale)
+var literalMeanings = {
+  terrible: function(hearts) { return literal_meaning({word: 'terrible', hearts: hearts}) },
+  bad:      function(hearts) { return literal_meaning({word: 'bad', hearts: hearts}) },
+  okay:     function(hearts) { return literal_meaning({word: 'okay', hearts: hearts}) },
+  good:     function(hearts) { return literal_meaning({word: 'good', hearts: hearts}) },
+  amazing:  function(hearts) { return literal_meaning({word: 'amazing', hearts: hearts}) }
+}
+
+// Given Kevin's true feeling (hearts) and goal, choose what word Kevin says.
+// Honest: pick word matching true feeling. Nice: upgrade toward positive. Mean: downgrade toward negative.
+var kevin_said_given = function(hearts, goal) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+  // Compute log-probability scores for each word under each goal
+  var logScores = mapIndexed(function(i, word) {
+    var lm = literalMeanings[word](hearts)
+    if (goal === 'honest') {
+      // Say the word that best matches true feeling
+      return Math.log(lm + 0.05)
+    } else if (goal === 'nice') {
+      // Bias toward more positive words (higher index on hearts scale)
+      var targetHearts = Math.min(5, hearts + 1)
+      var lmTarget = literalMeanings[word](targetHearts)
+      return Math.log(lm * 0.4 + lmTarget * 0.6 + 0.05)
+    } else {
+      // mean: bias toward more negative words (lower index on hearts scale)
+      var targetHearts = Math.max(1, hearts - 1)
+      var lmTarget = literalMeanings[word](targetHearts)
+      return Math.log(lm * 0.4 + lmTarget * 0.6 + 0.05)
+    }
+  }, words)
+
+  // Convert log-scores to valid probabilities via softmax-style exponentiation
+  var maxLogScore = max(function(x) { return x }, logScores)
+  var expScores = map(function(ls) { return Math.exp(ls - maxLogScore) }, logScores)
+  var totalExp = sum(expScores)
+  var probs = map(function(es) { return es / totalExp }, expScores)
+
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Kevin's actual feeling about the presentation (1 heart = worst, 5 hearts = best)
+  var kevin_hearts = mem(function(target) {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Kevin's communicative goal before speaking
+  var kevin_goal = mem(function() {
+    return categorical({vs: ['honest', 'nice', 'mean'], ps: [1/3, 1/3, 1/3]})
+  })
+
+  // What Kevin actually said, determined by his feeling and goal
+  var kevin_said = mem(function() {
+    return kevin_said_given(kevin_hearts('presentation'), kevin_goal())
+  })
+
+  // CONDITIONS
+  // Kevin actually felt that Jake's presentation deserved 3 out of 5 hearts.
+  condition(kevin_hearts('presentation') == 3)
+  // "Your presentation was bad," Kevin said to Jake.
+  observe(kevin_said(), "bad")
+
+  // QUERIES
+  // Query 1: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Kevin said, how likely do you think it is that Kevin's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: kevin_goal() == 'honest',
+    query2: kevin_goal() == 'nice',
+    query3: kevin_goal() == 'mean'
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</END_WEBPPL_MODEL>
+
+**Key fix:** Replaced the broken manual normalization (which could produce negative/NaN probabilities due to `_.findIndex` issues and flawed arithmetic) with a proper **softmax** approach: compute log-scores, subtract the max for numerical stability, exponentiate, then normalize. This guarantees all probabilities are positive and sum to 1, so `categorical` never receives invalid parameters.
+<END_WEBPPL_MODEL>

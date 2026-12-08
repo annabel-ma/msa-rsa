@@ -1,0 +1,94 @@
+<START_WEBPPL_MODEL>
+// Helper: maps an utterance word to its sentiment level in hearts (1=worst to 5=best)
+var utterance_to_hearts = function(word) {
+  var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+  var levels = [1, 2, 3, 4, 5]
+  return words.indexOf(word) + 1
+}
+
+// Utility for the honesty goal: how well the utterance's implied sentiment matches the true feeling
+var honest_utility = function(hearts, word) {
+  return literal_meaning({word: word, hearts: hearts})
+}
+
+// Utility for the niceness goal: higher when the utterance is more positive than the truth
+var nice_utility = function(hearts, word) {
+  var diff = utterance_to_hearts(word) - hearts
+  return Math.max(0, Math.min(1, (diff + 2) / 4))
+}
+
+// Utility for the meanness goal: higher when the utterance is more negative than the truth
+var mean_utility = function(hearts, word) {
+  var diff = hearts - utterance_to_hearts(word)
+  return Math.max(0, Math.min(1, (diff + 2) / 4))
+}
+
+// Pragmatic speaker model: given true feeling (hearts) and goal weights, chooses an utterance.
+// Each word's probability is proportional to the weighted combination of the three goal utilities.
+// Wrapped in Infer so it returns a proper distribution that observe() can use.
+var speaker_said = function({speaker, hearts, honest_weight, nice_weight, mean_weight}) {
+  return Infer({method: 'enumerate', model: function() {
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Combined utility for each possible utterance under the current goal weights
+    var utilities = map(function(word) {
+      return honest_weight * honest_utility(hearts, word)
+           + nice_weight   * nice_utility(hearts, word)
+           + mean_weight   * mean_utility(hearts, word)
+    }, words)
+
+    // Normalize into a proper probability vector, adding a small floor so no entry is zero
+    var total = sum(utilities)
+    var probs = map(function(u) { return (u + 0.001) / (total + 0.005) }, utilities)
+
+    return categorical({vs: words, ps: probs})
+  }})
+}
+
+var model = function() {
+  // Goal weights: how much each of honesty, niceness, and meanness matters to the speaker.
+  // Drawn independently from a discrete uniform over 0.0 to 1.0 in 0.1 increments.
+  var goalWeights = mem(function(speaker) {
+    var weight_options = map(function(i) { return i * 0.1 }, _.range(11))
+    return {
+      honest_weight: uniformDraw(weight_options),
+      nice_weight:   uniformDraw(weight_options),
+      mean_weight:   uniformDraw(weight_options)
+    }
+  })
+
+  // Hailey's actual feeling about the song (1-5 hearts scale)
+  var hearts = mem(function(speaker) { return uniformDraw([1, 2, 3, 4, 5]) })
+
+  // CONDITIONS
+  // Hailey actually felt that Mika's song deserved 2 out of 5 hearts.
+  condition(hearts('hailey') == 2)
+  // "Your song was okay," Hailey said to Mika.
+  observe(speaker_said({speaker: 'hailey', hearts: 2,
+                        honest_weight: goalWeights('hailey').honest_weight,
+                        nice_weight: goalWeights('hailey').nice_weight,
+                        mean_weight: goalWeights('hailey').mean_weight}), "okay")
+
+  // Determine which single goal had the highest weight
+  var w = goalWeights('hailey')
+  var goal = argMax(function(g) {
+    return g === 'honest' ? w.honest_weight :
+           g === 'nice'   ? w.nice_weight   :
+                            w.mean_weight
+  }, ['honest', 'nice', 'mean'])
+
+  // QUERIES
+  // Query 1: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Hailey said, how likely do you think it is that Hailey's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: goal == "honest",
+    query2: goal == "nice",
+    query3: goal == "mean"
+  }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

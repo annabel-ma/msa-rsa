@@ -1,0 +1,82 @@
+<START_WEBPPL_MODEL>
+var model = function() {
+    // BACKGROUND KNOWLEDGE
+
+    // Kara's actual felt hearts about the recital, on a scale from 1 (worst) to 5 (best).
+    var kara_felt_hearts = mem(function(person) {
+        return categorical({ps: [0.1, 0.2, 0.4, 0.2, 0.1], vs: [1, 2, 3, 4, 5]})
+    })
+
+    // Goal weights for each person: how much they prioritize honesty, niceness, and meanness.
+    // These vary from person to person and situation to situation.
+    // We use a Dirichlet-like approach via normalized uniform draws.
+    var goal_weights = mem(function(person) {
+        var raw_honesty = exponential(1)
+        var raw_niceness = exponential(1)
+        var raw_meanness = exponential(1)
+        var total = raw_honesty + raw_niceness + raw_meanness
+        return {
+            honesty: raw_honesty / total,
+            niceness: raw_niceness / total,
+            meanness: raw_meanness / total
+        }
+    })
+
+    // The set of possible words Kara could use.
+    var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+    // Given the felt hearts and goal weights, choose a word.
+    // Honesty pushes toward the word that matches the literal meaning of the felt hearts.
+    // Niceness pushes toward more positive words.
+    // Meanness pushes toward more negative words.
+    var word_from_goal_and_hearts = function(hearts, weights) {
+        return Infer({method: 'enumerate', model: function() {
+            var word = uniformDraw(words)
+            // How well this word literally describes the felt feeling (0 to 1).
+            var fit = literal_meaning({word: word, hearts: hearts})
+            // Niceness bonus: how positive the word is (higher hearts = more positive).
+            var niceness_bonus = literal_meaning({word: word, hearts: 5})
+            // Meanness bonus: how negative the word is (lower hearts = more negative).
+            var meanness_bonus = literal_meaning({word: word, hearts: 1})
+            factor(weights.honesty * fit + weights.niceness * niceness_bonus + weights.meanness * meanness_bonus)
+            return word
+        }})
+    }
+
+    // What Kara actually said to Molly, given her felt hearts and goal weights.
+    var kara_said_to_molly = function() {
+        var hearts = kara_felt_hearts('kara')
+        var weights = goal_weights('kara')
+        return word_from_goal_and_hearts(hearts, weights)
+    }
+
+    // CONDITIONS
+    // Kara actually felt that Molly's recital performance deserved 2 out of 5 hearts.
+    condition(kara_felt_hearts('kara') == 2)
+
+    // "Your recital performance was bad," Kara said to Molly.
+    observe(kara_said_to_molly(), 'bad')
+
+    // QUERIES
+    // Query 1: Based on what Kara said, how likely do you think it is that Kara's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+    // We interpret "goal was to be honest" as the honesty weight being the highest among the three goals.
+    var weights_kara = goal_weights('kara')
+    var query1 = weights_kara.honesty >= weights_kara.niceness && weights_kara.honesty >= weights_kara.meanness
+
+    // Query 2: Based on what Kara said, how likely do you think it is that Kara's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+    var query2 = weights_kara.niceness >= weights_kara.honesty && weights_kara.niceness >= weights_kara.meanness
+
+    // Query 3: Based on what Kara said, how likely do you think it is that Kara's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+    var query3 = weights_kara.meanness >= weights_kara.honesty && weights_kara.meanness >= weights_kara.niceness
+
+    return {
+        query1: query1,
+        query2: query2,
+        query3: query3
+    }
+}
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

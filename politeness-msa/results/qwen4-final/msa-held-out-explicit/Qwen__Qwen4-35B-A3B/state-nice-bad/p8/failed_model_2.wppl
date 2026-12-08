@@ -1,0 +1,106 @@
+/* ERROR:
+Error: All particles have zero weight.
+    at original-msa-replication/node_modules/webppl/src/inference/smc.js:84
+
+83|   SMC.prototype.error = function(errType) {
+84|     var err = new Error(errType);
+    --------------^
+85|     if (this.throwOnError) {
+
+    at /tmp/tmpafy6pk0k.wppl:115
+
+114|   // Matt wanted to be nice.
+115|   condition(wantedToBeNice('matt'))
+     --^
+116|   // "Your movie was bad," Matt said to Larry.
+*/
+<START_WEBPPL_MODEL>
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+var heartLevels = [1, 2, 3, 4, 5]
+
+// Prior over movie quality in hearts (1 = worst, 5 = best)
+var movieQualityPrior = function() {
+  return uniformDraw(heartLevels)
+}
+
+// Matt's true feeling about the movie: correlated with quality but with person-specific noise
+var mattTrueFeeling = function(movie_quality) {
+  var offset = categorical([0.2, 0.6, 0.2], [-1, 0, 1])
+  return Math.max(1, Math.min(5, movie_quality + offset))
+}
+
+// Distribution over goal weights (honesty, niceness, meanness) drawn from a Dirichlet-like distribution
+var goalWeightsDist = function() {
+  var raw = mapN(function(i) { return exponential(1) }, 3)
+  var total = sum(raw)
+  return {
+    honesty: raw[0] / total,
+    niceness: raw[1] / total,
+    meanness: raw[2] / total
+  }
+}
+
+// Whether niceness is the dominant goal among the three
+var wantedToBeNice = function(person) {
+  var weights = mem('matt_weights')
+  return weights.niceness > weights.honesty && weights.niceness > weights.meanness
+}
+
+// How Matt chooses a word given his true feeling and goal weights
+// Balances honesty (word matches feeling), niceness (inflate perception), and meanness (deflate perception)
+var speakerSaid = function(params) {
+  var hearts = params.hearts
+  var weights = mem('matt_weights')
+
+  // Compute utility of each word under the three goals
+  var utilities = map(function(w) {
+    // How well the word literally describes the feeling (0 to 1)
+    var lm = literal_meaning({word: w, hearts: hearts})
+
+    // How much the word inflates or deflates relative to true feeling
+    var wordIndex = _.findIndex(words, function(word) { return word === w })
+    var inflation = (heartLevels[wordIndex] - hearts) / 4.0
+
+    // Combined utility: honesty rewards accuracy, niceness rewards inflation, meanness rewards deflation
+    return weights.honesty * lm +
+           weights.niceness * Math.max(0, inflation) +
+           weights.meanness * Math.max(0, -inflation)
+  }, words)
+
+  // Manual softmax computation
+  var maxU = max(function(x) { return x }, utilities)
+  var expUtilities = map(function(u) { return Math.exp(u - maxU) }, utilities)
+  var sumExp = sum(expUtilities)
+  var probs = map(function(eu) { return eu / sumExp }, expUtilities)
+
+  return categorical({vs: words, ps: probs})
+}
+
+var model = function() {
+  // Movie quality: uniform over 1-5 hearts
+  var movie_quality = movieQualityPrior()
+
+  // Matt's true feeling: noisy function of movie quality
+  var hearts = mattTrueFeeling(movie_quality)
+
+  // Matt's goal weights for this situation
+  var weights = goalWeightsDist()
+  mem('matt_weights', weights)
+
+  // CONDITIONS
+  // Matt wanted to be nice.
+  condition(wantedToBeNice('matt'))
+  // "Your movie was bad," Matt said to Larry.
+  observe(speakerSaid({person: 'matt', hearts: hearts}), "bad")
+
+  // QUERIES
+  // Query 1: On a scale from 1 to 5 hearts, how do you think Matt actually felt about Larry's movie?
+  return {
+    query1: hearts
+  }
+}
+
+var posterior = Infer({model: model, method: "rejection", samples: 10000})
+viz(posterior)
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

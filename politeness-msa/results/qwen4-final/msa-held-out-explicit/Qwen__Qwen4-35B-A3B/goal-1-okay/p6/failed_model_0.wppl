@@ -1,0 +1,140 @@
+/* ERROR:
+TypeError: dist.score is not a function
+    at original-msa-replication/node_modules/webppl/src/header.js:119
+
+118|         };
+119|         return env.factor(s, factorK, a, dist.score(val));
+     ----------------------------------------------^
+120|       } else {
+
+    at /tmp/tmp3f1dpykh.wppl:146
+
+145|   // "Your app was okay," Emma said to Wendy.
+146|   observe(emmaSaidDistribution({goals: goals(), hearts: emma_hearts()}), "okay")
+     --^
+147|
+*/
+<START_WEBPPL_MODEL>
+// Helper: map from word to the number of hearts it represents (1-5 scale)
+var wordHearts = {
+  'terrible': 1,
+  'bad': 2,
+  'okay': 3,
+  'good': 4,
+  'amazing': 5
+}
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Helper: compute how well each word literally describes a given feeling (hearts level)
+// Uses literal_meaning which returns a score between 0 and 1
+var wordFit = function({hearts}) {
+  // For each candidate word, get its literal fit score for this hearts value
+  return map(function(word) {
+    return literal_meaning({word: word, hearts: hearts})
+  }, words)
+}
+
+// Helper: given goals (honesty weight, niceness weight, meanness weight) and hearts,
+// compute the probability distribution over what Emma would say.
+// Honest goal: prefer words whose literal meaning matches true feeling.
+// Nice goal: prefer words that overstate quality (higher hearts than truth).
+// Mean goal: prefer words that understate quality (lower hearts than truth).
+var emmaSaidDistribution = function({goals, hearts}) {
+  var honestyWeight = goals.honest
+  var nicenessWeight = goals.nice
+  var meannessWeight = goals.mean
+
+  // Get literal fit for each word given actual hearts
+  var fits = wordFit({hearts: hearts})
+
+  // Compute utility for each word based on goals
+  // For honest: utility = literal fit (how accurately the word describes the feeling)
+  // For nice: utility = how much the word overstates (difference between word's hearts and actual hearts, normalized)
+  //   A nice speaker prefers words with higher hearts than the truth warrants
+  // For mean: utility = how much the word understates (difference between actual hearts and word's hearts, normalized)
+  //   A mean speaker prefers words with lower hearts than the truth warrants
+
+  var utilities = mapIndexed(function(i, word) {
+    var wordH = wordHearts[word]
+    var fit = fits[i]
+
+    // Honest utility: just the literal fit
+    var honestUtility = fit
+
+    // Nice utility: prefer overstating. If word hearts > actual hearts, that's nice.
+    // Normalize the difference to 0-1 range. Max positive difference is 4 (from 1 to 5).
+    var niceUtility = Math.max(0, (wordH - hearts)) / 4
+
+    // Mean utility: prefer understating. If word hearts < actual hearts, that's mean.
+    // Max negative difference is 4 (from 5 to 1).
+    var meanUtility = Math.max(0, (hearts - wordH)) / 4
+
+    // Combined utility is weighted sum of all three goals
+    return honestyWeight * honestUtility + nicenessWeight * niceUtility + meannessWeight * meanUtility
+  }, words)
+
+  // Convert utilities to probabilities using softmax-like approach
+  // Add small epsilon to avoid zeros
+  var eps = 0.001
+  var adjustedUtilities = map(function(u) { return u + eps }, utilities)
+  var totalUtility = sum(adjustedUtilities)
+  var probs = map(function(u) { return u / totalUtility }, adjustedUtilities)
+
+  return categorical({vs: words, ps: probs})
+}
+
+// The main model
+var model = function() {
+  // Emma's actual feeling: 1 to 5 hearts
+  var emma_hearts = mem(function() {
+    return uniformDraw([1, 2, 3, 4, 5])
+  })
+
+  // Goals: relative weights of honesty, niceness, and meanness
+  // Drawn from a Dirichlet-like distribution over three components
+  var goals = mem(function() {
+    // Each goal weight drawn independently from a gamma-like distribution
+    // We use a simple approach: draw three values and normalize
+    var h = exponential(1)
+    var n = exponential(1)
+    var m = exponential(1)
+    var total = h + n + m
+    return {honest: h / total, nice: n / total, mean: m / total}
+  })
+
+  // Determine which goal dominated (the one with highest weight)
+  var emma_goal = mem(function() {
+    var g = goals()
+    if (g.honest >= g.nice && g.honest >= g.mean) {
+      return 'honest'
+    } else if (g.nice >= g.honest && g.nice >= g.mean) {
+      return 'nice'
+    } else {
+      return 'mean'
+    }
+  })
+
+  // CONDITIONS
+  // Emma actually felt that Wendy's app deserved 1 out of 5 hearts.
+  condition(emma_hearts() == 1)
+
+  // "Your app was okay," Emma said to Wendy.
+  observe(emmaSaidDistribution({goals: goals(), hearts: emma_hearts()}), "okay")
+
+  // QUERIES
+  // Query 1: Based on what Emma said, how likely do you think it is that Emma's goal was to be honest? (from 0 = impossible to 1 = extremely likely)
+  // Query 2: Based on what Emma said, how likely do you think it is that Emma's goal was to be nice? (from 0 = impossible to 1 = extremely likely)
+  // Query 3: Based on what Emma said, how likely do you think it is that Emma's goal was to be mean? (from 0 = impossible to 1 = extremely likely)
+  return {
+    query1: emma_goal() === 'honest',
+    query2: emma_goal() === 'nice',
+    query3: emma_goal() === 'mean'
+  }
+}
+
+// Now we run the model and collect an estimate.
+var posterior = Infer({model: model, method: "SMC", particles: 2000});
+viz(posterior);
+</START_WEBPPL_MODEL>
+<END_WEBPPL_MODEL>

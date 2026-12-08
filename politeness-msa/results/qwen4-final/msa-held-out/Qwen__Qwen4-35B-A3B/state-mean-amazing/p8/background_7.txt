@@ -1,0 +1,66 @@
+# score: 0.0
+<START_SCRATCHPAD>
+In this scenario, Yvonne performed a tap dance and asked Fiona for feedback. We need to model the relationship between Fiona's true internal feeling about the performance, her motivation/disposition during the interaction, and her final verbal utterance.
+
+1.  **Fiona's Actual Feeling**: This is the ground truth variable. It represents how much Fiona genuinely enjoyed the dance. Since it is described on a scale of 1 to 5 hearts, we can model this as a discrete random variable taking values {1, 2, 3, 4, 5}. Absent specific evidence, we assume a uniform prior over these feelings (or a generic distribution representing general appreciation).
+
+2.  **Fiona's Disposition (Wanted to be mean)**: The prompt states Fiona "wanted to be mean". This is a hard constraint or condition on a latent variable `disposition`. This disposition influences how she chooses to express her feelings. Being "mean" implies a desire to give negative feedback, potentially regardless of the actual positive feeling, or perhaps exaggerating a negative feeling if one existed.
+
+3.  **The Utterance**: Fiona says "Your dance was amazing". The set of possible utterances corresponds to the heart scale: {terrible, bad, okay, good, amazing}. These map to hearts {1, 2, 3, 4, 5}.
+    *   The choice of words depends on two factors:
+        *   **Actual Feeling**: Generally, people say things closer to how they feel.
+        *   **Disposition**: If Fiona wants to be mean, she might deviate from her actual feeling to cause distress (if the feeling was good) or confirm a bad feeling. However, since she said "amazing" (the most positive option), and we know she wanted to be mean, this creates an interesting inference problem. Did she actually feel it was amazing (and failed to be mean)? Or is she being sarcastic? Or did she simply not have the opportunity to be mean?
+    *   We use the helper function `literal_meaning` to determine the probability of using a specific word given a heart level. For example, if the feeling is 5 hearts ("amazing"), the probability of saying "amazing" is high. If the feeling is 1 heart ("terrible"), the probability is low.
+    *   The "Mean" disposition acts as a modifier. If `wanted_to_be_mean` is true, Fiona might prefer words that are lower on the scale than her actual feeling would suggest, or she might just be trying to be harsh. However, in this specific observed case ("amazing"), the "mean" constraint combined with the observation suggests we should check if there's any interpretation where "amazing" aligns with meanness (e.g., sarcasm, though standard models usually stick to literal meanings unless specified otherwise) or if it simply overrides the mean intent because the performance was truly great.
+    *   Actually, a simpler pragmatic model for "mean" in this context (often used in these types of reasoning problems) is that the speaker tries to minimize the perceived quality or maximize the distance from the truth in a negative way. But given the output is fixed to "amazing", the most robust modeling approach is:
+        *   Calculate likelihood of saying "amazing" given the Heart Level using `literal_meaning`.
+        *   Incorporate the "Mean" intent. If the intent is to be mean, does it affect the probability of saying "amazing"? If I want to be mean, and I say something nice, it's either very surprising (low probability) or I am being sarcastic. Without explicit sarcasm modeling instructions, we treat the "Mean" condition as a filter on the *intent* variable, but the *utterance generation* relies on the mapping from Hearts to Words.
+        *   Wait, the prompt asks to infer the *Actual Feeling*. If Fiona wanted to be mean, and she said "Amazing", it implies she likely felt it was Amazing (overriding her mean intent) OR she is being sarcastic. Given the tools provided (`literal_meaning`), we focus on the probabilistic link between Hearts and Words. The "Mean" condition is primarily used to establish the context, but if we strictly follow the `literal_meaning` usage pattern from the examples, the inference comes from $P(Word | Hearts)$.
+        *   However, we must account for the "Mean" condition. If Fiona is mean, she might avoid saying "Amazing" even if she liked it. If she *did* say "Amazing" despite wanting to be mean, it strongly points to the Actual Feeling being high (5 hearts), perhaps so high it broke through the mean filter, or the "Mean" parameter shifts the distribution of words downwards.
+    
+    Let's refine the causal chain:
+    - **Actual Feeling (Hearts)**: Drawn from a prior (Uniform 1-5).
+    - **Disposition**: Conditioned to be 'mean'.
+    - **Utterance**: Chosen based on Actual Feeling and Disposition.
+      - Base probability of word $w$ given hearts $h$ is `literal_meaning({word: w, hearts: h})`.
+      - Adjustment for Mean Disposition: If mean, shift probabilities towards worse words? Or perhaps the "Mean" condition is just flavor text for the scenario setup, but the core logic relies on the `literal_meaning` mapping. *Correction*: In many similar "Simpson's Paradox" or "Pragmatics" tasks, the "Mean" intent implies the speaker might lie. But without a specific "Lie" function, we rely on the `literal_meaning` score.
+      - Crucially, if the prompt includes "Fiona wanted to be mean" as a condition, and she says "Amazing", we are observing an event that contradicts the typical expectation of a mean person (who would say "Terrible"). This contradiction increases the posterior probability that the Actual Feeling was indeed 5 Hearts (Amazing), effectively overriding the mean intent in the observer's mind, or suggesting the "Mean" intent didn't result in a negative utterance.
+
+    **Structure:**
+    1.  Define the domain of Hearts (1..5) and Words ('terrible'..'amazing').
+    2.  Model `fiona_actual_feeling`: Sample from Uniform(1..5).
+    3.  Model `fiona_disposition`: Conditioned to be 'mean'.
+    4.  Model `fiona_said`: 
+        - Compute scores for each word using `literal_meaning(word, hearts)`.
+        - Apply categorical distribution over words.
+        - (Optional/Refinement): If we want to strictly model "Mean", we might penalize high-score words when mean. However, usually, in these specific WebPPL prompts, the `literal_meaning` function is the primary driver, and the "Mean" condition serves to test if the model can handle the counter-evidence (Mean person + Positive statement = Very Positive Feeling).
+    5.  **Conditions**: 
+        - `condition(wanted_to_be_mean('fiona'))`
+        - `observe(fiona_said(), 'amazing')`
+    6.  **Query**: Return `fiona_actual_feeling`.
+
+    **Concept Trace Dependencies**:
+    - `hearts_domain`: List of 1-5.
+    - `words_domain`: List of labels.
+    - `fiona_actual_feeling`: Depends on `hearts_domain`.
+    - `wanted_to_be_mean`: Boolean/Categorical factor.
+    - `fiona_said`: Depends on `fiona_actual_feeling`, `words_domain`, and `literal_meaning`.
+    - `fiona_actual_feeling` (Query): The value inferred after conditioning.
+
+    Let's double check the `literal_meaning` usage. It returns 0-1. We normalize these to get probabilities for `categorical`.
+    
+    Refined Plan:
+    - `actual_feeling`: Categorical uniform over [1, 2, 3, 4, 5].
+    - `said`: Categorical over words. Logit/Score for word $w$ is `literal_meaning({word: w, hearts: feeling})`.
+    - Note on "Mean": If the model requires explicit handling of "Mean", we might adjust scores. But typically, `observe(said, 'amazing')` does the heavy lifting. If I assume standard behavior, saying "Amazing" when feeling "Terrible" is impossible. Saying "Amazing" when feeling "Amazing" is likely. The "Mean" condition makes "Amazing" less likely a priori, which boosts the likelihood of "Amazing" implying "Amazing" feeling even more (Bayesian update: $P(H|E) \propto P(E|H)P(H)$. If $P(E|Mean)$ is normally low for "Amazing", but we observe it, and $P(E|H=5)$ is high, then $H=5$ becomes very probable).
+    
+    Actually, looking at the previous examples (e.g., the diving one), conditions are strict.
+    The description should mention:
+    - Fiona has an internal state (1-5 hearts).
+    - Fiona has a disposition (Mean).
+    - Fiona produces an utterance based on the state.
+    - The mapping from State to Utterance is governed by `literal_meaning`.
+    - We observe the utterance and the disposition.
+    - We infer the state.
+
+<END_SCRATCHPAD>

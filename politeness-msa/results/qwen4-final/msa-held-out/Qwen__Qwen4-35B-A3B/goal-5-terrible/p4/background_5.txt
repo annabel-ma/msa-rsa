@@ -1,0 +1,134 @@
+# score: 7.0
+<START_SCRATCHPAD>
+The scenario involves a speaker (Zack) who has observed an event (Steven's monologue) and must communicate their assessment to the asker (Steven). Zack has a true internal evaluation of the monologue on a 1-5 heart scale. Zack also has a goal that influences what they say — they might aim to be honest (reporting their true feelings), nice (saying something positive regardless), or mean (saying something negative, possibly more negative than they feel).
+
+Zack's true feeling is drawn from some distribution over hearts (1-5). Given the true feeling and the goal, Zack chooses an utterance from the set {terrible, bad, okay, good, amazing}. An honest speaker maps their feeling directly through the literal meaning function: the probability of saying each word depends on how well that word describes the feeling at the given heart level. A nice speaker shifts toward positive words regardless of their true feeling. A mean speaker shifts toward negative words, possibly exaggerating negativity.
+
+A listener (or observer) hears the utterance and reasons backward: given what was said, what combination of true feeling and goal is most likely? The observer conditions on the evidence (the utterance) and infers the posterior over goals.
+
+Key causal chain:
+1. Zack's true hearts about the monologue (latent, 1-5)
+2. Zack's communicative goal (latent: honest, nice, mean)
+3. Zack's utterance (observable: terrible, bad, okay, good, amazing) — depends on both hearts and goal
+
+The condition tells us Zack's true hearts = 5. The observation is that Zack said "terrible." We need to infer which goal is most consistent with a person who truly felt 5/5 hearts saying "terrible."
+
+Concepts:
+- zacks_hearts (true feeling, 1-5)
+- zacks_goal (honest, nice, mean)
+- literal_meaning (maps hearts to word probabilities for honest speakers)
+- nice_speech_distribution (word probabilities for nice speakers)
+- mean_speech_distribution (word probabilities for mean speakers)
+- zacks_speech (depends on hearts and goal)
+</START_SCRATCHPAD>
+
+<START_CONCEPT_TRACE>
+- zacks_hearts
+- zacks_goal
+- speech_given_honest
+  - depends on: zacks_hearts, literal_meaning
+- speech_given_nice
+  - depends on: zacks_hearts
+- speech_given_mean
+  - depends on: zacks_hearts
+- zacks_speech
+  - depends on: zacks_hearts, zacks_goal, speech_given_honest, speech_given_nice, speech_given_mean
+</START_CONCEPT_TRACE>
+
+```webppl
+// Helper functions
+
+var words = ['terrible', 'bad', 'okay', 'good', 'amazing']
+
+// Map hearts (1-5) to indices in the words array
+var heartsToWordIndex = function(hearts) {
+    return hearts - 1 // 1->0, 2->1, 3->2, 4->3, 5->4
+}
+
+// For an honest speaker: probability of each word based on literal_meaning
+var speech_given_honest = function(hearts) {
+    var probs = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+    }, words)
+    var total = sum(probs)
+    var normalized = map(function(p) { return p / total }, probs)
+    return categorical(normalized, words)
+}
+
+// For a nice speaker: shift probabilities toward positive words
+var speech_given_nice = function(hearts) {
+    // Nice speakers tend to say good or amazing, even if the truth isn't great
+    // They boost positive words significantly
+    var base_probs = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+    }, words)
+    // Shift toward positive: multiply by a bonus for good/amazing
+    var shifted = mapIndexed(function(i, p) {
+        var bonus = i >= 3 ? 3.0 : (i === 2 ? 1.5 : 0.3)
+        return p * bonus
+    }, base_probs)
+    var total = sum(shifted)
+    var normalized = map(function(p) { return p / total }, shifted)
+    return categorical(normalized, words)
+}
+
+// For a mean speaker: shift probabilities toward negative words
+var speech_given_mean = function(hearts) {
+    // Mean speakers tend to say terrible or bad, even if the truth isn't bad
+    var base_probs = map(function(w) {
+        return literal_meaning({word: w, hearts: hearts})
+    }, words)
+    // Shift toward negative: multiply by a bonus for terrible/bad
+    var shifted = mapIndexed(function(i, p) {
+        var bonus = i <= 1 ? 3.0 : (i === 2 ? 1.5 : 0.3)
+        return p * bonus
+    }, base_probs)
+    var total = sum(shifted)
+    var normalized = map(function(p) { return p / total }, shifted)
+    return categorical(normalized, words)
+}
+
+// Model
+var model = function() {
+    // Zack's true feeling about the monologue
+    var hearts = mem(function() {
+        return uniformDraw([1, 2, 3, 4, 5])
+    })
+
+    // Zack's goal
+    var goal = mem(function() {
+        return categorical([0.6, 0.25, 0.15], ['honest', 'nice', 'mean'])
+    })
+
+    // Zack's utterance depends on hearts and goal
+    var dist = goal() === 'honest' ? speech_given_honest(hearts()) :
+               goal() === 'nice' ? speech_given_nice(hearts()) :
+                                   speech_given_mean(hearts())
+
+    observe(dist, 'terrible')
+
+    // CONDITIONS
+    // Zack actually felt that Steven's monologue deserved 5 out of 5 hearts.
+    condition(hearts() == 5)
+
+    // QUERIES
+    return {
+        goal: goal()
+    }
+}
+
+var samples = Infer({method: 'enumerate', model: model})
+
+// Query 1: likelihood goal was honest
+var prob_honest = samples.condition(function(s) { return s.goal === 'honest' }).probability()
+display('Query 1 - P(honest):', prob_honest)
+
+// Query 2: likelihood goal was nice
+var prob_nice = samples.condition(function(s) { return s.goal === 'nice' }).probability()
+display('Query 2 - P(nice):', prob_nice)
+
+// Query 3: likelihood goal was mean
+var prob_mean = samples.condition(function(s) { return s.goal === 'mean' }).probability()
+display('Query 3 - P(mean):', prob_mean)
+```
+<END_SCRATCHPAD>
