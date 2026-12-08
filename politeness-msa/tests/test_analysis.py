@@ -118,5 +118,5 @@ def test_figures_render(tmp_path):
     (tmp_path / "analysis" / model).mkdir(parents=True)
     analysis.compare(df, n_boot=20).to_csv(tmp_path / "analysis" / model / "comparison.csv", index=False)
     made = plots.make_all(tmp_path, model, tmp_path / "figures")
-    assert {p.name for p in made} == {f"{k}_{model}.png" for k in ("scatter", "r2", "wd", "state")}
+    assert {p.name for p in made} == {f"{k}_{model}.png" for k in ("scatter", "r2", "wd", "state", "scatter_compact")}
     assert all(p.stat().st_size > 10_000 for p in made)

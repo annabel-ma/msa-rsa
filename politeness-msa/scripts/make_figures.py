@@ -7,6 +7,7 @@ as written by scripts/cannon/steps.sh. Figures in the style of Wong et al. (2025
 plus one for politeness:
 
   scatter_<model>.png    people vs. each reasoner, one point per condition (their Fig. 6)
+  scatter_compact_<model>.png  the same, one column per reasoner and one row per experiment
   r2_<model>.png         R^2 between every pair of reasoners (their Fig. 7A-C)
   wd_<model>.png         Wasserstein distance to people, with 95% intervals (their Fig. 7D-F)
   state_<model>.png      inferred feeling by word and goal (Yoon et al.'s Fig. 3)
@@ -32,6 +33,8 @@ from politeness_msa import analysis, data, paths  # noqa: E402
 # Reasoners shown, in palette order (checked for adjacent colorblind separation).
 REASONERS = ["Human", "MSA (held-out)", "LM-CoT", "LM-RSA", "Fitted RSA", "LM-Direct"]
 COLORS = dict(zip(REASONERS, ["#257de0", "#f47230", "#6a4ce2", "#f2a600", "#ee7fac", "#008a17"]))
+# The compact scatter plot's columns: fitted model first, then the reasoners not fit to people.
+COMPACT = ["Fitted RSA", "LM-RSA", "MSA (held-out)", "LM-Direct", "LM-CoT"]
 SHORT = {"Human": "Hu", "MSA (held-out)": "MSA", "LM-RSA": "LM-RSA",
          "Fitted RSA": "Fit", "LM-Direct": "LMd", "LM-CoT": "LMc"}
 INK, MUTED, RULE = "#191919", "#666666", "#d9d9d9"
@@ -113,6 +116,46 @@ def scatter(df: pd.DataFrame, model: str, out: Path, reasoners: list[str]):
     fig.suptitle(f"People vs. each reasoner, one point per condition ({_pretty(model)})", y=1.0, fontsize=11)
     fig.text(0.5, -0.01, "Error bars: standard deviation over people (vertical) and simulated participants (horizontal). "
              "Line: least-squares fit with 95% bootstrap band. Grey: identity.", ha="center", color=MUTED, fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out)
+    plt.close(fig)
+
+
+def scatter_compact(df: pd.DataFrame, model: str, out: Path, reasoners: list[str]):
+    """People vs. each reasoner: one column per reasoner, rows for state and goal inference.
+
+    In the goal row, the marker shows which goal was rated.
+    """
+    rows = [("state", "State inference (hearts)"), ("goal", "Goal inference (0-1)")]
+    fig, axes = plt.subplots(len(rows), len(reasoners), figsize=(1.95 * len(reasoners), 2.05 * len(rows)), squeeze=False)
+    for j, r in enumerate(reasoners):
+        sub = df[df["reasoner"] == r]
+        for i, (e, label) in enumerate(rows):
+            ax = axes[i, j]
+            lo, hi = RANGE[e]
+            _style(ax, lo, hi)
+            hm, _ = item_stats(None, e, human=True)
+            mm, _ = item_stats(sub, e)
+            ok = ~np.isnan(mm)
+            if e == "state":
+                ax.scatter(mm[ok], hm[ok], s=20, color=COLORS[r], edgecolor="white", linewidth=0.7, zorder=3)
+            else:
+                for g in data.GOALS:
+                    k = ok & _panel_mask(e, g)
+                    ax.scatter(mm[k], hm[k], s=18, color=COLORS[r], marker=GOAL_MARKERS[g], edgecolor="white",
+                               linewidth=0.6, zorder=3, label=f"rated {g}")
+            r2 = np.corrcoef(mm[ok], hm[ok])[0, 1] ** 2 if ok.sum() > 2 and np.ptp(mm[ok]) > 0 else np.nan
+            ax.text(0.96, 0.04, f"$R^2$ = {r2:.2f}", transform=ax.transAxes, ha="right", va="bottom", fontsize=8,
+                    bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="none", alpha=0.9), zorder=5)
+            ax.tick_params(labelsize=7)
+            if i == 0:
+                ax.set_title("MSA" if r.startswith("MSA") else r, fontsize=9, weight="bold")
+            if j == 0:
+                ax.set_ylabel(f"People\n{label}", fontsize=8)
+            if i == len(rows) - 1:
+                ax.set_xlabel("Reasoner", fontsize=8, color=MUTED)
+    handles = [plt.Line2D([], [], ls="", marker=GOAL_MARKERS[g], color=MUTED, label=f"rated {g}") for g in data.GOALS]
+    fig.legend(handles=handles, loc="lower center", ncol=3, fontsize=8, bbox_to_anchor=(0.5, -0.05))
     fig.tight_layout()
     fig.savefig(out)
     plt.close(fig)
@@ -247,8 +290,9 @@ def make_all(root: Path, model: str, out: Path) -> list[Path]:
     df = load(root, model)
     shown = [r for r in REASONERS if r == "Human" or r in set(df["reasoner"])]
     tag = _pretty(model)
-    made = [out / f"{k}_{tag}.png" for k in ("scatter", "r2", "wd", "state")]
+    made = [out / f"{k}_{tag}.png" for k in ("scatter", "r2", "wd", "state", "scatter_compact")]
     scatter(df, model, made[0], [r for r in shown if r != "Human"])
+    scatter_compact(df, model, made[4], [r for r in COMPACT if r in shown])
     r2_heatmaps(df, model, made[1], shown)
     wd_bars(pd.read_csv(root / "analysis" / model / "comparison.csv"), model, made[2], shown)
     state_curves(df, model, made[3])
